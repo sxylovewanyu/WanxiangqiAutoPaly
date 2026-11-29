@@ -4084,6 +4084,9 @@ def selection_action(
                 break
             # 无穷镜像、万镜这类牌拖下去就直接生效，不会再弹选择界面。用它
             # 是否从备战席消失来判断有没有用出去，别把“已经用掉”报成失败。
+            # 不在同帧多等 0.6 秒再核对一次（2026-11-29 用户反馈用牌变慢）：
+            # 偶发的“假成功”（拖拽瞬间漏读备战席）由策略层下一帧顺路监视，
+            # 牌还在备战席就封 60 秒不再用。
             remaining = read_hand_cards(image, hand_band(config), load_catalogs())
             if not any(_same_card_name(card.get("text"), used) for card in remaining):
                 print(f"已使用“{used}”（拖到战场后从备战席消失，没有选择界面）。")

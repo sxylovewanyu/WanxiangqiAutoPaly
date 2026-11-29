@@ -3739,6 +3739,13 @@ class Player:
         # 锁的商店；玩家手动锁的不动。两个都空表示没有我们自己锁的商店。
         self.lock_round: int | None = None
         self.hold_target: str | None = None
+        # 刚点过“购买”的牌：生效与否交给**下一帧顺路核对**（店牌/备战席这一帧
+        # 本来就要认），不在点击的同一帧里连拍核对——同步验证让买牌/用牌
+        # 慢了 1.5~4 秒（2026-11-29 用户反馈“刷新/购卡/使用卡牌变慢”）。
+        self.pending_buy: dict[str, Any] | None = None
+        # 拖到英雄身上用掉的锦囊：防“假成功”（拖拽瞬间备战席漏读被报成
+        # 已使用、牌其实还在），下一帧顺路看它有没有真消失，还在就封 60 秒。
+        self.watch_used: tuple[str, float] | None = None
         # 本局已经拥有（买到、或看到在备战席/场上）的额外英雄（如弈星）：
         # 每局最多一只，有了就不再买。
         self.extra_owned: set[str] = set()
@@ -5133,26 +5140,6 @@ class Player:
             self.board.save(BOARD_STATE_PATH, self.rounds)
         return True
 
-    def _buy_took_effect(self, name: str) -> bool:
-        """买牌生效判据：牌出现在备战席，或者店牌换掉了。0.2 秒后看一次。
-
-        和出售的 ``_sold_from_bench`` 同一套思路（2026-11-29 用户要求买牌也
-        要验证）：单击购买没有反馈，买到没有全靠下一帧核对。整排店牌都
-        未识别时多半是买牌动画没走完，不算“离店”，等 0.2 秒再看。
-        """
-        for attempt in range(2):
-            after = Frame(True, read_state=False)
-            items = bench_cards(after, self.config)
-            if name in [_name(item) for item in items]:
-                return True
-            heroes = art.shop_heroes(after.view, self.shop_slots())
-            shop_names = [str(hero.get("name") or "") for hero in heroes]
-            if name not in shop_names and any(shop_names):
-                return True
-            if attempt == 0:
-                time.sleep(0.2)
-        return False
-
     def buy(
         self,
         frame: Frame,
@@ -5161,33 +5148,108 @@ class Player:
         price: int | None = None,
         energy: int | None = None,
     ) -> bool:
-        """点购买并确认生效：牌进备战席或店牌换掉才算买到。
+        """点购买；生效与否交给下一帧顺路核对（``settle_pending_buy``）。
 
-        2026-11-29 实机“弈星”连点 3 次都没买到（单击没有反馈，旧代码只靠
-        3 秒冷却挡连点，买到没有全不知道）。现在点完立刻重截一帧核对，
-        没生效就再点一次；**连试 2 次都没买到就放弃或锁店**——能量不够
-        （或读不到价）时锁店等下回合能量够了再买，其他情况本回合先放弃
-        这张牌（30 秒内不再点）。演练模式没有反馈，点完按买到处理。
+        单击购买没有反馈（2026-11-29 实机“弈星”连点 3 次都没买到），所以
+        买牌要验证；但**同帧同步核对**（连拍 2 张截图查备战席/店牌）让一次
+        购买拖到 4 秒还多点一下（用户同日反馈“购卡变慢”）。现在只点一次、
+        记进 ``pending_buy``：下一帧的店牌/备战席本来就要认，拿现成读数核对
+        （零额外截图）；没生效补点一次（第二击），**两次都没买到才放弃或
+        锁店**。演练模式没有反馈，点完按买到处理。
         """
         label = str(name or entry.get("text") or "?")
         if self._blocked(f"购买{label}"):
             return False
-        for attempt in (1, 2):
-            self.click(frame, (entry["x"], SHOP_CLICK_Y), f"购买 {entry['text']}")
-            if not self.execute:
+        self.click(frame, (entry["x"], SHOP_CLICK_Y), f"购买 {entry['text']}")
+        if not self.execute:
+            return True
+        now = time.time()
+        self.pending_buy = {
+            "name": label,
+            "price": price,
+            "energy": energy,
+            "attempts": 1,
+            "clicked_at": now,
+            "started_at": now,
+        }
+        return True
+
+    def settle_pending_buy(
+        self,
+        cards: list[dict[str, Any]],
+        heroes: list[dict[str, Any]] | None = None,
+        frame: "Frame | None" = None,
+    ) -> bool:
+        """用这一帧**现成的**店牌/备战席读数核对刚点过的购买（零额外截图）。
+
+        牌进备战席或离店就算买到；还挂在店里就补点一次（第二击），两次
+        都没生效就放弃或锁店（2026-11-29 用户要求“失败 2 次放弃或锁店”）。
+        买牌动画没走完（点完 0.8 秒内）不算数。返回 True 表示这一帧又发了
+        鼠标动作（补点/锁店），调用方应当结束本帧。
+        """
+        pending = self.pending_buy
+        if pending is None:
+            return False
+        name = str(pending["name"])
+        now = time.time()
+        if now - float(pending["clicked_at"]) < 0.8:
+            return False
+        bench_names = [_name(item) for item in cards]
+        shop_names = (
+            [str(hero.get("name") or "") for hero in heroes]
+            if heroes is not None
+            else None
+        )
+        on_bench = any(wa._same_card_name(bench, name) for bench in bench_names)
+        left_shop = (
+            shop_names is not None
+            and not any(wa._same_card_name(shop, name) for shop in shop_names)
+            and any(shop_names)
+        )
+        if on_bench or left_shop:
+            self.pending_buy = None
+            self._block(f"购买{name}", 3.0)
+            self.talk(
+                f"购买 {name} 已生效（牌{'进了备战席' if on_bench else '已离店'}）"
+            )
+            return False
+        timed_out = now - float(pending["started_at"]) > 8.0
+        if shop_names is None and not timed_out:
+            return False  # 这帧看不到店牌，下帧再核对
+        if int(pending["attempts"]) < 2 and not timed_out and frame is not None:
+            hit = next(
+                (
+                    hero
+                    for hero in (heroes or [])
+                    if wa._same_card_name(
+                        str(hero.get("name") or ""), name
+                    )
+                ),
+                None,
+            )
+            if hit is not None:
+                pending["attempts"] = 2
+                pending["clicked_at"] = now
+                self.talk(f"购买 {name} 没生效，补点一次（第二击）")
+                self.click(
+                    frame,
+                    (float(hit["x"]), SHOP_CLICK_Y),
+                    f"购买 {hit.get('name') or name}",
+                )
                 return True
-            if self._buy_took_effect(label):
-                return True
-            self.talk(f"购买 {label} 没生效（第 {attempt} 次），核对后再点")
+        self.pending_buy = None
+        price = pending.get("price")
+        energy = pending.get("energy")
         if (
             price is not None
             and energy is not None
-            and energy < price
+            and int(energy) < int(price)
+            and frame is not None
         ):
-            self.hold_shop(frame, label, price, energy)
-        else:
-            self._block(f"购买{label}", 30.0)
-            self.talk(f"购买 {label} 连试 2 次都没生效，本回合先放弃")
+            self.hold_shop(frame, name, int(price), int(energy))
+            return True
+        self._block(f"购买{name}", 30.0)
+        self.talk(f"购买 {name} 连试 2 次都没生效，本回合先放弃")
         return False
 
     # -- 商店经济 ---------------------------------------------------------
@@ -5419,6 +5481,26 @@ class Player:
             "备战席："
             + ("、".join(_display_name(card) for card in cards) if cards else "空")
         )
+        # 刚点过的购买顺路核对（2026-11-29）：牌进备战席/离店就记成功，用的是
+        # 这一帧现成读数，零额外截图——同步核对会让购卡慢 1.5~4 秒。
+        if self.pending_buy is not None and self.settle_pending_buy(cards):
+            return True
+        # 上一帧拖到英雄身上的锦囊防“假成功”：牌还在备战席说明根本没用出去
+        # （拖拽瞬间漏读会报“已使用”），60 秒内不再用它。
+        if self.watch_used is not None:
+            watch_name, watched_at = self.watch_used
+            now_ts = time.time()
+            if now_ts - watched_at > 15.0:
+                self.watch_used = None
+            elif now_ts - watched_at > 1.5 and any(
+                wa._same_card_name(item, watch_name) for item in names
+            ):
+                self.watch_used = None
+                self._block(watch_name, 60.0)
+                self.talk(
+                    f"{watch_name} 上次拖到英雄身上没有生效（牌还在备战席），"
+                    "60 秒内不再用"
+                )
 
         # 0. 天赋选完后的单卡预览：整屏只剩刚选中的那一张卡，点空白处关掉
         #    （那张卡只是展示，不关掉会一直挡住备战操作）。卡名能落回目录
@@ -5681,6 +5763,11 @@ class Player:
                 self._block(name)
                 self.talk(f"跳过：{exc}")
             else:
+                if target is not None:
+                    # 拖到英雄身上的牌防“假成功”（2026-11-29 复印机）：下一帧
+                    # 顺路看它有没有真从备战席消失，还在就封 60 秒。不在这里
+                    # 同步再截帧核对——同步核对让用牌慢 1 秒以上（用户反馈）。
+                    self.watch_used = (name, time.time())
                 if "遗志" in name and target_hero is not None:
                     # 遗志把目标英雄从场上移除：棋盘状态同步删掉，空出的格
                     # 之后可以给别的英雄。
@@ -5747,6 +5834,12 @@ class Player:
             if heroes is None:
                 heroes = art.shop_heroes(frame.view, self.shop_slots())
             self.talk("商店：" + "、".join(_shop_text(hero) for hero in heroes))
+            # 刚点过的购买：店牌读数也在手上，一起核对（补点第二击/放弃或
+            # 锁店都在这里决断）。
+            if self.pending_buy is not None and self.settle_pending_buy(
+                cards, heroes, frame
+            ):
+                return True
             # 必拿英雄优先：从左到右找第一张。
             must_hit = next(
                 (hero for hero in heroes if hero["name"] in must), None
@@ -6031,15 +6124,9 @@ class Player:
             label, centre = found
             self.talk(f"没有可执行的动作，点击{label}")
             self.click(frame, centre, label)
-            if self.execute:
-                # 点完验证、失效补点一次（2026-11-29 用户要求）：开战偶发
-                # 要点两次（实机 17:28:36/41）。成功时按钮会变（准备→取消/
-                # 消失、开战→进战斗）；同一标签还在就是没点上，补点一次。
-                after = Frame(True, read_state=False)
-                again = ready_button(after.view)
-                if again is not None and again[0] == label:
-                    self.talk(f"{label} 点完按钮还在，补点一次")
-                    self.click(after, again[1], label)
+            # 不在同帧再截图验证（2026-11-29 用户反馈变慢）：下一帧的按钮
+            # 检测就是验证——生效了会变“取消准备/消失”，没生效同一按钮还在
+            # 就自然再点一次（17:28 开战双击就是这么补上的）。
             return True
         # 战斗里游戏本身就不显示准备/开战按钮（只有备战才显示），所以这句
         # 会连着出现很久；限流到 30 秒一次，免得日志被刷屏。

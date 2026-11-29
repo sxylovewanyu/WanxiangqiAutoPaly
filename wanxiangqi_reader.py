@@ -980,14 +980,25 @@ def _first_digit(
     *,
     maximum: int,
 ) -> str:
+    """多个 psm 的读数里挑一个。
+
+    不能先到先得：OCR 常丢位，2026-11-29 实机能量“11”psm 8 读成“1”、
+    psm 7 才是“11”，先到先得拿了“1”，和售价 3 一比误判“买不起”阿轲、
+    白锁一回合商店。**位数最完整的读数先赢**（丢位比凭空多位常见），
+    位数一样时按 psm 顺序取。
+    """
+    best = "未识别"
+    best_digits = -1
     for psm in psms:
         raw = texts.get(f"{key}:{psm}", "")
         if not raw.strip():
             continue
         value = first_number(raw, maximum=maximum)
-        if value != "未识别":
-            return value
-    return "未识别"
+        if value == "未识别":
+            continue
+        if len(value) > best_digits:
+            best, best_digits = value, len(value)
+    return best
 
 
 def _refresh_count_tasks(
