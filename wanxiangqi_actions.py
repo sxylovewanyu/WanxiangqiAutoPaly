@@ -909,6 +909,23 @@ def start_output_log(note: str = "") -> None:
 
 
 NEUTRAL_CURSOR_REGION = (0.4, 0.6, 0.75, 0.85)
+# 最近一次点击使用的游戏画面点数矩形 (left, top, width, height)。点击后的
+# 光标归位优先用它：CLI 单条命令不一定量过/记住 cached_game_box，只靠 box
+# 缓存会拿不到位置、看起来“移动无效”（2026-11-29 实机反馈）。
+_LAST_VIEW_RECT: tuple[float, float, float, float] | None = None
+
+
+def neutral_point_from_rect(
+    rect: tuple[float, float, float, float],
+    rng: random.Random | None = None,
+) -> tuple[float, float]:
+    """游戏画面点数矩形 → 中下部空白处的屏幕点。"""
+    picker = rng or random
+    x0, x1, y0, y1 = NEUTRAL_CURSOR_REGION
+    return (
+        rect[0] + picker.uniform(x0, x1) * rect[2],
+        rect[1] + picker.uniform(y0, y1) * rect[3],
+    )
 
 
 def neutral_cursor_point(
@@ -935,11 +952,19 @@ def neutral_cursor_point(
 
 
 def _move_cursor_to_neutral() -> None:
-    try:
-        bounds, scale = cached_window_geometry()
-        point = neutral_cursor_point(bounds, scale, cached_game_box(bounds, scale))
-    except Exception:
-        return
+    point = (
+        neutral_point_from_rect(_LAST_VIEW_RECT)
+        if _LAST_VIEW_RECT is not None
+        else None
+    )
+    if point is None:
+        try:
+            bounds, scale = cached_window_geometry()
+            point = neutral_cursor_point(
+                bounds, scale, cached_game_box(bounds, scale)
+            )
+        except Exception:
+            return
     if point is None:
         return
     try:
@@ -3836,6 +3861,8 @@ def click_action(
             f"点击 {label} ({point[0]:.0f},{point[1]:.0f})"
             + (f" {detail}" if detail else "")
         )
+        global _LAST_VIEW_RECT
+        _LAST_VIEW_RECT = rect
         _mouse("click", round(point[0]), round(point[1]))
 
 
@@ -5157,6 +5184,8 @@ def equip_action(
             f"点成装 {detected['name']} "
             f"({click_point[0]:.0f},{click_point[1]:.0f})"
         )
+        global _LAST_VIEW_RECT
+        _LAST_VIEW_RECT = rect
         _mouse("click", round(click_point[0]), round(click_point[1]))
         time.sleep(0.35)
     else:
