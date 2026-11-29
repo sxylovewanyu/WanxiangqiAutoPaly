@@ -2948,20 +2948,17 @@ def lineup_panel_open(view: Image.Image) -> bool:
     return any("阵营组合" in text for text in titles)
 
 
-def pregame_lineup_panel(
-    rounds: int | None, state: str, view: Image.Image
-) -> bool:
-    """这一帧是不是“对局开始前的阵容预选”面板（不是对战画面）。
+def pregame_lineup_panel(state: str, view: Image.Image) -> bool:
+    """这一帧是不是盖住战场的“官方/玩家/我的”阵容预选面板。
 
-    2026-11-29 实机：第 1 回合刚进去时左侧弹出“官方/玩家/我的”阵容库，
-    顶栏还有“第1回合”，画面被颜色判成战斗，机器人一直不动。这个面板
-    只在开局第 1 回合出现（之后用户手动打开时备战流程会关它），所以
-    只在战斗/对局准备、回合号是 1 时花一次 OCR 去认。
+    2026-11-29 实机：**进入战斗后**（第 2 回合，顶栏还在走秒）左侧弹出
+    阵容库，画面被颜色判成战斗，机器人一直不动。它不是对战画面，点战场
+    空白处关掉即可；面板可能在战斗/对局准备状态下停留几秒，所以只要状态
+    是这两类，就用“官方/玩家/我的”三个标签或“阵营组合”标题确认一下
+    （备战状态由备战流程自己关）。
     """
     return bool(
-        rounds == 1
-        and state in (STATE_BATTLE, STATE_PREGAME)
-        and lineup_panel_open(view)
+        state in (STATE_BATTLE, STATE_PREGAME) and lineup_panel_open(view)
     )
 
 
@@ -6012,14 +6009,13 @@ def main(argv: list[str] | None = None) -> int:
                     break
                 pace(frame_started)
                 continue
-            # 对局开始前会弹出“官方/玩家/我的”阵容预选面板（2026-11-29 实机）：
-            # 顶栏还有“第1回合”，左侧面板盖住战场，很容易被判成“战斗”而
-            # 什么都不做。它不是对战画面，点战场空白处关掉即可。
-            lineup_open = pregame_lineup_panel(
-                frame.round, frame.state, frame.view
-            )
+            # 进入战斗后会弹出“官方/玩家/我的”阵容预选面板（2026-11-29
+            # 实机第 1、2 回合都有）：顶栏还在走秒，左侧面板盖住战场，很
+            # 容易被当成“战斗”画面什么都不做。它不是对战画面，点战场空白
+            # 处关掉即可。
+            lineup_open = pregame_lineup_panel(frame.state, frame.view)
             label = (
-                "对局准备·阵容预选"
+                "战斗·阵容预选"
                 if lineup_open
                 else (str(frame.screen["name"]) if frame.screen else frame.state)
             )
@@ -6056,7 +6052,7 @@ def main(argv: list[str] | None = None) -> int:
                 if not player._blocked("关闭阵容预选"):
                     player._block("关闭阵容预选", 2.0)
                     player.talk(
-                        "对局开始的阵容预选面板挡住了画面，点击战场空白处关闭"
+                        "阵容预选面板挡住了战场（战斗中），点击战场空白处关闭"
                     )
                     player.click(frame, LINEUP_CLOSE_POINT, "关闭阵容预选面板")
                 if args.once:
