@@ -2944,6 +2944,23 @@ def lineup_panel_open(view: Image.Image) -> bool:
     return any("阵营组合" in text for text in titles)
 
 
+def pregame_lineup_panel(
+    rounds: int | None, state: str, view: Image.Image
+) -> bool:
+    """这一帧是不是“对局开始前的阵容预选”面板（不是对战画面）。
+
+    2026-11-29 实机：第 1 回合刚进去时左侧弹出“官方/玩家/我的”阵容库，
+    顶栏还有“第1回合”，画面被颜色判成战斗，机器人一直不动。这个面板
+    只在开局第 1 回合出现（之后用户手动打开时备战流程会关它），所以
+    只在战斗/对局准备、回合号是 1 时花一次 OCR 去认。
+    """
+    return bool(
+        rounds == 1
+        and state in (STATE_BATTLE, STATE_PREGAME)
+        and lineup_panel_open(view)
+    )
+
+
 def confirm_bench_name(
     frame: Frame, config: dict[str, Any], centre: float, name: str
 ) -> bool:
@@ -5966,7 +5983,17 @@ def main(argv: list[str] | None = None) -> int:
                     break
                 pace(frame_started)
                 continue
-            label = str(frame.screen["name"]) if frame.screen else frame.state
+            # 对局开始前会弹出“官方/玩家/我的”阵容预选面板（2026-11-29 实机）：
+            # 顶栏还有“第1回合”，左侧面板盖住战场，很容易被判成“战斗”而
+            # 什么都不做。它不是对战画面，点战场空白处关掉即可。
+            lineup_open = pregame_lineup_panel(
+                frame.round, frame.state, frame.view
+            )
+            label = (
+                "对局准备·阵容预选"
+                if lineup_open
+                else (str(frame.screen["name"]) if frame.screen else frame.state)
+            )
             if (
                 label == "对局准备·角色选择"
                 and not str(last_state or "").startswith("对局准备")
@@ -5995,6 +6022,18 @@ def main(argv: list[str] | None = None) -> int:
                     player.hinted.discard("equip")
                     player.stuck.clear()
                 last_state = label
+            if lineup_open:
+                # 预览面板不是对战：只点战场空白处关掉，别进入战斗/备战流程。
+                if not player._blocked("关闭阵容预选"):
+                    player._block("关闭阵容预选", 2.0)
+                    player.talk(
+                        "对局开始的阵容预选面板挡住了画面，点击战场空白处关闭"
+                    )
+                    player.click(frame, LINEUP_CLOSE_POINT, "关闭阵容预选面板")
+                if args.once:
+                    break
+                pace(frame_started)
+                continue
             try:
                 if frame.state == STATE_PREP:
                     player.prep_step(frame)
