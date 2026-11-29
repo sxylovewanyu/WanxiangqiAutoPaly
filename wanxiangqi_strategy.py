@@ -4313,6 +4313,113 @@ class Player:
             hero: hero_equipment_type(hero, strategy) for hero in sorted(heroes)
         }
 
+    def _combinable_equipment(
+        self,
+    ) -> tuple[BoardHero, dict[str, Any], tuple[float, float] | None] | None:
+        """找一名身上还带着**基础装备**的场上英雄，返回 (英雄, 目录项, 点击点)。
+
+        基础装备可以点英雄打开成装四选一（和把备战席基础装备拖上去一样）；
+        已经合成过的“普通/成装/特殊/天赋装备”不再处理。英雄必须是在画面
+        上确认过的（``seen is not False``），否则点的是一个空位。
+        """
+        basic = {
+            wa.normalize(str(item.get("name") or "")): item
+            for item in self.catalogs.get("装备", [])
+            if str(item.get("subtype") or "") == "基础装备"
+            and item.get("relatedCards")
+        }
+        if not basic:
+            return None
+        for hero in self.board.heroes.values():
+            if hero.seen is False:
+                continue
+            for name in hero.equipment:
+                item = basic.get(wa.normalize(name))
+                if item is None:
+                    continue
+                point = (
+                    (float(hero.screen_point[0]), float(hero.screen_point[1]))
+                    if hero.screen_point
+                    else wa.cell_center(self.config, *hero.cell)
+                )
+                return hero, item, point
+        return None
+
+    def combine_hero_equipment(self, frame: Frame) -> bool:
+        """点英雄打开成装扇形，把身上的基础装备合成成装（返回是否处理了）。
+
+        2026-11-29 用户要求：场上英雄带的是基础装备时，点该英雄周围会弹出
+        成装挑选（和拖基础装备上去一样），选一件合成。点英雄 → 等扇形 →
+        按缩略图认四件 → 按英雄优先成装/类型选一件 → 点它。
+        """
+        target = self._combinable_equipment()
+        if target is None:
+            return False
+        hero, item, point = target
+        if point is None:
+            return False
+        key = f"合成{hero.name}"
+        if self._blocked(key):
+            return False
+        self._block(key, 20.0)
+        self.talk(
+            f"策略③：{hero.name} 身上有基础装备 {item['name']}，"
+            "点击英雄打开成装选择"
+        )
+        wa.click_action(
+            frame.rect,
+            point,
+            "打开成装选择",
+            self.execute,
+            self.owner,
+            detail=f"{hero.name}（{item['name']}）",
+        )
+        if not self.execute:
+            return True
+        time.sleep(0.5)
+        strategy = wa.equipment_strategy()
+        options = wa.equipment_fan_options(
+            wa.fresh_game_view(),
+            point,
+            wa.equip_option_offsets(self.config),
+            threshold=float(strategy["threshold"]),
+            margin=float(strategy["margin"]),
+        )
+        if not options:
+            self.talk(
+                f"点击 {hero.name} 后没有认出成装图标（可能面板没弹/画面未刷新），"
+                "先跳过这次合成"
+            )
+            return True
+        try:
+            chosen, why = wa.choose_equipment_option(
+                options,
+                self.catalogs,
+                hero=hero.name,
+                hero_types=self._hero_equip_types(),
+                priority=strategy["priority"],
+                fallbacks=strategy["fallbacks"],
+            )
+        except ValueError as exc:
+            self.talk(f"成装图标已弹出，但没有可点的选项：{exc}")
+            return True
+        wa.click_action(
+            frame.rect,
+            chosen["point"],
+            f"合成成装 {chosen['name']}",
+            self.execute,
+            self.owner,
+            detail=f"{hero.name}：{item['name']} → {chosen['name']}（{why}）",
+        )
+        # 立刻把棋盘状态里的基础装备换成合成结果；下一回合刷新会再核对。
+        hero.equipment = [
+            chosen["name"] if wa.normalize(name) == wa.normalize(item["name"]) else name
+            for name in hero.equipment
+        ]
+        self.board.save(BOARD_STATE_PATH, self.rounds)
+        self.talk(f"棋盘：{hero.name} 的 {item['name']} 合成为 {chosen['name']}")
+        return True
+
     def _equipable_heroes(self) -> list[BoardHero]:
         """场上还能穿装备的英雄：画面确认在场、身上装备 < 3 件。
 
@@ -5526,6 +5633,11 @@ class Player:
         #    免得先穿装备占了备战席动作的顺序（2026-11-16 用户要求）。
         # 装备按牌面缩略图认（名称行 OCR 只用来预筛英雄/效果牌）：OCR 读错
         # 装备名时以前整张牌会被跳过，读对了也可能把起点定在名称行上。
+        # 6.5 场上英雄身上还带着基础装备：点英雄打开成装扇形，先合成成装
+        #     （和把备战席的基础装备拖上去是同一套四选一）。
+        if self.combine_hero_equipment(frame):
+            return True
+
         equipment = self.equipment_cards(frame, cards)
         if equipment:
             # 只有“场上有英雄、且目标英雄装备未满”时才拖：没有可穿装备的
