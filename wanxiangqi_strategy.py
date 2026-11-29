@@ -478,6 +478,10 @@ HERO_CLASS_EQUIP_TYPE = {
     "坦克": "防御",
     "辅助": "防御",
 }
+# 每名英雄最多穿 3 件装备（“武装分解”按摧毁 1/2/3 件给奖励；神兵描述
+# 也写“至多添加3件”）。到 3 件就不再往它身上拖装备，拖了游戏也不会收。
+MAX_EQUIP_SLOTS = 3
+
 # 装备牌类型 → 适合的英雄装备类型。通用/防御装优先给防御英雄，其次法术。
 EQUIP_KIND_TYPES = {
     "物理装备": ("攻击",),
@@ -4312,6 +4316,18 @@ class Player:
             hero: hero_equipment_type(hero, strategy) for hero in sorted(heroes)
         }
 
+    def _equipable_heroes(self) -> list[BoardHero]:
+        """场上还能穿装备的英雄：画面确认在场、身上装备 < 3 件。
+
+        ``seen is False`` 是上一回合刷新时画面上没找到它（可能已卖掉/根本没
+        上阵），不要再往空位拖装备；``None`` 表示还没刷新过，按在场上处理。
+        """
+        return [
+            hero
+            for hero in self.board.heroes.values()
+            if hero.seen is not False and len(hero.equipment) < MAX_EQUIP_SLOTS
+        ]
+
     def equip_target(
         self, card: dict[str, Any]
     ) -> tuple[str | None, tuple[float, float] | None]:
@@ -4322,8 +4338,9 @@ class Player:
         类型先看 策略/装备 的“英雄类型”，没有就按 策略/固定站位 的职业推。
 
         返回 (英雄名, 该英雄的席位)。场上有多名同类英雄时按固定站位的序号
-        挑（序号小优先）；一个适配的都没上阵时按原来的优先表兜底，落点交给
-        血条检测；类型认不出来时返回 (None, None)。
+        挑（序号小优先）。**只有场上确实有英雄、而且目标英雄装备未满
+        （< 3 件）时才返回目标**：没有可穿装备的英雄就返回 (None, None)，
+        这次不拖装备；不再退回“优先表里没上阵的英雄/血条第一个单位”。
         """
         match = card.get("match") or {}
         if str(match.get("category") or "") != "装备":
@@ -4335,7 +4352,10 @@ class Player:
         )
         if not priority and not EQUIP_KIND_TYPES.get(kind):
             return None, None
-        on_field = list(self.board.heroes) or list(self.dropped)
+        equipable = self._equipable_heroes()
+        if not equipable:
+            return None, None
+        on_field = [hero.name for hero in equipable]
         order = {hero: index for index, hero in enumerate(hero_priority_order())}
         ordered: list[str] = [hero for hero in priority if hero in on_field]
         wanted = EQUIP_KIND_TYPES.get(kind, ())
@@ -4345,13 +4365,8 @@ class Player:
             if hero_equipment_type(hero, strategy) in wanted:
                 ordered.append(hero)
         if not ordered:
-            ordered = priority
-        if not ordered:
             return None, None
         pick = ordered[0]
-        if pick not in on_field:
-            # 适配的英雄一个都没上阵：沿用旧行为，落点交给血条检测。
-            return pick, None
         cell = (
             self.board.cell_of(pick)
             or fixed_cells().get(pick)
@@ -5516,14 +5531,28 @@ class Player:
         # 装备名时以前整张牌会被跳过，读对了也可能把起点定在名称行上。
         equipment = self.equipment_cards(frame, cards)
         if equipment:
-            card = equipment[0]
-            name = _name(card)
-            hero, point = self.equip_target(card)
-            if hero is None:
-                hero = next((item for item in reversed(self.dropped) if item in must), None)
-            if self.equip_card(frame, name, hero, card, point):
-                return True
-            # 没装上：equip_card 已经把这张牌设为 20 秒内不再尝试。
+            # 只有“场上有英雄、且目标英雄装备未满”时才拖：没有可穿装备的
+            # 英雄就把装备留在备战席，别往空地/满装备的英雄身上拖
+            # （2026-11-29 用户要求）。
+            picked: tuple[dict[str, Any], str, tuple[float, float] | None] | None = None
+            for candidate in equipment:
+                hero, point = self.equip_target(candidate)
+                if hero is not None:
+                    picked = (candidate, hero, point)
+                    break
+            if picked is None:
+                key = "装备暂不穿"
+                if key not in self.hinted:
+                    self.hinted.add(key)
+                    self.talk(
+                        "提示：场上没有可穿装备的英雄（或目标英雄装备已满），"
+                        "装备先留在备战席"
+                    )
+            else:
+                card, hero, point = picked
+                if self.equip_card(frame, _name(card), hero, card, point):
+                    return True
+                # 没装上：equip_card 已经把这张牌设为 20 秒内不再尝试。
 
         # 没有可执行的动作：点击准备 / 开战（见 ready_button）。
         found = ready_button(frame.view)
