@@ -908,6 +908,46 @@ def start_output_log(note: str = "") -> None:
     sys.stderr = _OutputTee(sys.stderr, handle)
 
 
+NEUTRAL_CURSOR_REGION = (0.4, 0.6, 0.75, 0.85)
+
+
+def neutral_cursor_point(
+    bounds: tuple[float, float, float, float],
+    scale: float,
+    box: tuple[int, int, int, int] | None,
+    rng: random.Random | None = None,
+) -> tuple[float, float] | None:
+    """点击后光标要停的位置（屏幕点）：游戏画面 x 0.4~0.6、y 0.75~0.85。
+
+    ``box`` 是游戏画面在截图里的像素框（``cached_game_box``），换算成
+    屏幕点要除以截图缩放 ``scale``。没量过画面框时返回 None（不移动）。
+    """
+    if not box or scale <= 0:
+        return None
+    picker = rng or random
+    x0, x1, y0, y1 = NEUTRAL_CURSOR_REGION
+    nx = picker.uniform(x0, x1)
+    ny = picker.uniform(y0, y1)
+    return (
+        (box[0] + nx * box[2]) / scale,
+        (box[1] + ny * box[3]) / scale,
+    )
+
+
+def _move_cursor_to_neutral() -> None:
+    try:
+        bounds, scale = cached_window_geometry()
+        point = neutral_cursor_point(bounds, scale, cached_game_box(bounds, scale))
+    except Exception:
+        return
+    if point is None:
+        return
+    try:
+        _mouse("move", round(point[0]), round(point[1]))
+    except Exception:
+        pass
+
+
 def _mouse(*arguments: Any) -> str:
     global _PENDING_AFTER, _LAST_ACTION_AT, _LAST_ACTION_GAP
     verb = str(arguments[0]) if arguments else ""
@@ -926,6 +966,12 @@ def _mouse(*arguments: Any) -> str:
     )
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or "鼠标助手执行失败。")
+    if verb == "click":
+        # 全局规则（2026-11-29 用户要求）：每次点击完把光标移到战场中下部
+        # 的空白处（x 0.4~0.6、y 0.75~0.85），别停在刚点过的按钮/英雄上，
+        # 免得悬浮提示、按钮高亮影响下一帧识别。拖拽不移动：装备拖到英雄
+        # 身上后成装扇形围着光标展开，挪开就消失了。
+        _move_cursor_to_neutral()
     if record_shot:
         # “后”图不当场截：记下动作名，等策略下一帧截好画面时直接复用
         # （note_frame_view），省掉稳定等待和约 0.3 秒的整屏截图。
@@ -2194,6 +2240,100 @@ def equipment_strategy(path: Path | None = None) -> dict[str, Any]:
     return strategy
 
 
+EQUIP_CLASS_PATH = ROOT / "策略" / "装备优先级"
+# 英雄职业（固定站位的 type）→ 装备优先级表的 hero_position 前缀。
+EQUIP_CLASS_GROUPS = {
+    "物理坦克": "坦克",
+    "战士": "战士",
+    "刺客": "刺客",
+    "法师": "法师",
+    "法坦": "法师",
+    "法刺": "法师",
+    "法战": "法师",
+    "法射": "法师",
+    "射手": "射手",
+    "416射手": "射手",
+    "普通射手": "射手",
+    "辅助": "辅助",
+}
+
+
+def hero_class_type(hero: str) -> str:
+    """英雄的职业（策略/固定站位的 type）；表里没有返回空。"""
+    try:
+        raw = json.loads(FIXED_POSITION_PATH.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return ""
+    if not isinstance(raw, list):
+        return ""
+    for item in raw:
+        if isinstance(item, dict) and str(item.get("name") or "") == hero:
+            return str(item.get("type") or "")
+    return ""
+
+
+def equipment_class_table() -> list[dict[str, Any]]:
+    """读 策略/装备优先级 的职业装备表；文件坏/空时返回空列表。"""
+    try:
+        raw = json.loads(EQUIP_CLASS_PATH.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(raw, list):
+        return []
+    return [row for row in raw if isinstance(row, dict)]
+
+
+def equipment_class_priority(
+    hero: str, table: list[dict[str, Any]] | None = None
+) -> tuple[list[str], list[str]]:
+    """英雄职业对应的装备优先级：``(base_equip, 成装优先顺序)``。
+
+    职业取 策略/固定站位 的 type，映射到 策略/装备优先级 的 hero_position
+    （如“物理坦克”→“坦克（前排承伤）”）。成装顺序按表里的档位
+    full_equip → special_equip → exclusive_equip → artifact，每档再按 priority
+    升序；同一件重复出现只保留最靠前的一次。没有职业/表项时返回两个空表，
+    调用方退回原来的“优先成装 + 效果类型”逻辑。
+    """
+    klass = EQUIP_CLASS_GROUPS.get(hero_class_type(hero))
+    if not klass:
+        return [], []
+    rows = table if table is not None else equipment_class_table()
+    row = next(
+        (
+            item
+            for item in rows
+            if str(item.get("hero_position") or "").startswith(klass)
+        ),
+        None,
+    )
+    if row is None:
+        return [], []
+    base = [
+        str(item.get("name"))
+        for item in row.get("base_equip") or []
+        if isinstance(item, dict) and item.get("name")
+    ]
+    formed: list[str] = []
+    for key in ("full_equip", "special_equip", "exclusive_equip", "artifact"):
+        items = [
+            item
+            for item in row.get(key) or []
+            if isinstance(item, dict) and item.get("name")
+        ]
+        items.sort(
+            key=lambda item: (
+                int(item.get("priority"))
+                if str(item.get("priority", "")).isdigit()
+                else 999
+            )
+        )
+        for item in items:
+            name = str(item["name"])
+            if name not in formed:
+                formed.append(name)
+    return base, formed
+
+
 def load_effect_priority(path: Path) -> dict[str, dict[str, Any]]:
     """Read ``锦囊牌排序_按优先度csv.csv`` into name → row information.
 
@@ -3167,6 +3307,7 @@ def choose_equipment_option(
     fallbacks: dict[str, list[str]] | None = None,
     option: int | None = None,
     default_type: str | None = None,
+    class_priority: Sequence[str] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """在扇形里认出来的几件成装中挑一件。
 
@@ -3201,6 +3342,14 @@ def choose_equipment_option(
     by_name: dict[str, dict[str, Any]] = {}
     for candidate in options:
         by_name.setdefault(normalize(str(candidate["name"])), candidate)
+
+    # 职业装备优先级（策略/装备优先级）排在旧“优先成装”前面：同职业的
+    # 第一件成装若在扇形里，直接选它。
+    if class_priority:
+        for name in class_priority:
+            candidate = by_name.get(normalize(str(name)))
+            if candidate is not None:
+                return typed(candidate), f"{hero or '职业'}优先级{name}"
 
     if hero is not None and priority:
         wanted = normalize(hero)
@@ -3251,6 +3400,7 @@ def choose_equipment_recipe(
     option: int | None = None,
     default_type: str | None = None,
     priority: list[str] | None = None,
+    class_priority: Sequence[str] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Pick one of the four completed items.
 
@@ -3266,8 +3416,13 @@ def choose_equipment_recipe(
         if not 1 <= option <= len(recipes):
             raise ValueError(f"成装只有 {len(recipes)} 件，--option 应为 1–{len(recipes)}。")
         return recipes[option - 1], f"指定第{option}件"
+    by_name = {normalize(recipe["name"]): recipe for recipe in recipes}
+    if class_priority:
+        for name in class_priority:
+            wanted = by_name.get(normalize(str(name)))
+            if wanted is not None:
+                return wanted, f"{hero or '职业'}优先级{name}"
     if priority:
-        by_name = {normalize(recipe["name"]): recipe for recipe in recipes}
         for name in priority:
             wanted = by_name.get(normalize(name))
             if wanted is not None:
@@ -3348,23 +3503,48 @@ def choose_equipment_component(
     components: list[dict[str, Any]],
     hero_types: dict[str, str],
     hero: str,
+    *,
+    class_base: Sequence[str] | None = None,
+    class_priority: Sequence[str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], str]:
-    """Bench component (and its best recipe) for ``hero``'s preferred type."""
+    """Bench component (and its best recipe) for ``hero``'s class/type.
+
+    ``class_base`` / ``class_priority`` 来自 策略/装备优先级：基础装备按该
+    职业的 base_equip 先行；否则看它的四件成装里有没有该职业的优先成装。
+    都没有才退回原来的效果类型匹配。
+    """
     preferred = equipment_hero_type(hero, hero_types)
     if not components:
         raise ValueError(
             "备战席上没有可铸造成装的基础装备；请先买一张，或用 --name 指定卡牌。"
         )
-    best = min(
-        enumerate(components),
-        key=lambda pair: (
+    base_order = [normalize(str(name)) for name in class_base or ()]
+    formed_order = [normalize(str(name)) for name in class_priority or ()]
+
+    def rank(pair: tuple[int, dict[str, Any]]) -> tuple[int, int, int]:
+        index, component = pair
+        item_name = normalize(str(component.get("item", {}).get("name") or ""))
+        if item_name in base_order:
+            return (0, base_order.index(item_name), index)
+        hits = [
+            formed_order.index(normalize(str(choice.get("name") or "")))
+            for choice in component.get("choices", ())
+            if normalize(str(choice.get("name") or "")) in formed_order
+        ]
+        if hits:
+            return (1, min(hits), index)
+        return (
+            2,
             equipment_type_rank(
-                choose_equipment_recipe(pair[1]["choices"], hero_types, hero)[0]["type"],
+                choose_equipment_recipe(
+                    component["choices"], hero_types, hero
+                )[0]["type"],
                 preferred,
             ),
-            pair[0],
-        ),
-    )
+            index,
+        )
+
+    best = min(enumerate(components), key=rank)
     component = best[1]
     recipe, reason = choose_equipment_recipe(component["choices"], hero_types, hero)
     return component, recipe, reason
@@ -4819,6 +4999,11 @@ def equip_action(
         **(hero_equip_types or {}),
         **strategy["hero_types"],
     }
+    # 策略/装备优先级：同职业的基础装备和成装顺序。表里没有这个职业时
+    # 返回两个空表，后面的“优先成装/效果类型”逻辑照常兜底。
+    class_base, class_formed = (
+        equipment_class_priority(hero) if hero else ([], [])
+    )
 
     if name is not None:
         tile: dict[str, Any] | None = None
@@ -4842,6 +5027,7 @@ def equip_action(
             option,
             default_type,
             priority=strategy["priority"].get(hero) if hero else None,
+            class_priority=class_formed,
         )
     else:
         if hero is None:
@@ -4852,14 +5038,22 @@ def equip_action(
         resolve_names({"live": geometry}, {"live": screenshot}, load_catalog_items())
         components = equipment_bench_components(geometry["tiles"], catalogs)
         component, recipe, reason = choose_equipment_component(
-            components, hero_types, hero
+            components,
+            hero_types,
+            hero,
+            class_base=class_base,
+            class_priority=class_formed,
         )
         tile = component["tile"]
         item = component["item"]
         component_name = str(item.get("name") or "")
         if option is not None:
             recipe, reason = choose_equipment_recipe(
-                component["choices"], hero_types, hero, option
+                component["choices"],
+                hero_types,
+                hero,
+                option,
+                class_priority=class_formed,
             )
         elif hero is not None:
             recipe, reason = choose_equipment_recipe(
@@ -4867,6 +5061,7 @@ def equip_action(
                 hero_types,
                 hero,
                 priority=strategy["priority"].get(hero),
+                class_priority=class_formed,
             )
 
     offsets = equip_option_offsets(config)
@@ -4946,6 +5141,7 @@ def equip_action(
                 fallbacks=strategy["fallbacks"],
                 option=option,
                 default_type=default_type,
+                class_priority=class_formed,
             )
         except ValueError as exc:
             raise RuntimeError(f"成装图标已弹出，但没有可点的选项：{exc}") from exc

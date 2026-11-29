@@ -4419,6 +4419,7 @@ class Player:
             )
             return True
         try:
+            _class_base, class_formed = wa.equipment_class_priority(hero.name)
             chosen, why = wa.choose_equipment_option(
                 options,
                 self.catalogs,
@@ -4426,6 +4427,7 @@ class Player:
                 hero_types=self._hero_equip_types(),
                 priority=strategy["priority"],
                 fallbacks=strategy["fallbacks"],
+                class_priority=class_formed,
             )
         except ValueError as exc:
             self.talk(f"成装图标已弹出，但没有可点的选项：{exc}")
