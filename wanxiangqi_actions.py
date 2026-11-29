@@ -569,6 +569,41 @@ _LAST_ACTION_AT = 0.0
 _LAST_ACTION_GAP = 0.0
 ACTION_CAPTURE_GAP_SECONDS = 0.4
 DRAG_CAPTURE_GAP_SECONDS = 1.5 * ACTION_CAPTURE_GAP_SECONDS
+# 点击后的截图等待按动作分三档（2026-11-29 时延报告）：纯 UI 切换短等，
+# 卡片动画中档，场景切换（准备/开战/结算/匹配）长等。实测画面收敛中位
+# 1.0s、P90 3.4s，0.4 秒一刀切对场景切换不够、对关弹窗又太多。
+CLICK_WAIT_SECONDS = {"short": 0.25, "medium": 0.45, "long": 0.8}
+CLICK_WAIT_LONG_WORDS = (
+    "准备",
+    "开战",
+    "结算",
+    "现在退出",
+    "立即结算",
+    "再来一局",
+    "再来一次",
+    "开始匹配",
+    "开始游戏",
+    "下一步",
+    "确定棋手",
+)
+CLICK_WAIT_SHORT_WORDS = (
+    "关闭",
+    "空白",
+    "展开商店",
+    "预览",
+    "取消",
+)
+_CLICK_GAP_OVERRIDE: float | None = None
+
+
+def click_wait_seconds(label: str = "") -> float:
+    """按点击标签给出截图等待档位（长/短/中）。"""
+    text = str(label or "")
+    if any(word in text for word in CLICK_WAIT_LONG_WORDS):
+        return CLICK_WAIT_SECONDS["long"]
+    if any(word in text for word in CLICK_WAIT_SHORT_WORDS):
+        return CLICK_WAIT_SECONDS["short"]
+    return CLICK_WAIT_SECONDS["medium"]
 # 窗口位置/缩放很少变，几秒内共用一份，省掉每帧两次助手进程调用。
 _WINDOW_GEOMETRY: tuple[tuple[float, float, float, float], float] | None = None
 _WINDOW_GEOMETRY_AT = 0.0
@@ -974,7 +1009,7 @@ def _move_cursor_to_neutral() -> None:
 
 
 def _mouse(*arguments: Any) -> str:
-    global _PENDING_AFTER, _LAST_ACTION_AT, _LAST_ACTION_GAP
+    global _PENDING_AFTER, _LAST_ACTION_AT, _LAST_ACTION_GAP, _CLICK_GAP_OVERRIDE
     verb = str(arguments[0]) if arguments else ""
     # 只有真正改动游戏画面的点击/拖拽才留痕；查窗口、切前台这些不算动作。
     record_shot = verb in ("click", "drag")
@@ -1003,9 +1038,15 @@ def _mouse(*arguments: Any) -> str:
         _PENDING_AFTER = (_ACTION_SHOT_LABEL or verb, time.monotonic())
         # 下一张截图至少要等这么久（见 action_capture_gap）：
         # 拖拽比点击多一倍，因为拖拽指令本身要走完。
-        _LAST_ACTION_GAP = (
-            DRAG_CAPTURE_GAP_SECONDS if verb == "drag" else ACTION_CAPTURE_GAP_SECONDS
-        )
+        if verb == "drag":
+            _LAST_ACTION_GAP = DRAG_CAPTURE_GAP_SECONDS
+        else:
+            _LAST_ACTION_GAP = (
+                _CLICK_GAP_OVERRIDE
+                if _CLICK_GAP_OVERRIDE is not None
+                else ACTION_CAPTURE_GAP_SECONDS
+            )
+            _CLICK_GAP_OVERRIDE = None
         _LAST_ACTION_AT = monotonic_shared()
     return result.stdout.strip()
 
@@ -3851,6 +3892,7 @@ def click_action(
     execute: bool,
     owner: str | None = None,
     detail: str = "",
+    wait: str | float | None = None,
 ) -> None:
     point = normalized_point(rect, *normalized)
     if execute:
@@ -3861,8 +3903,13 @@ def click_action(
             f"点击 {label} ({point[0]:.0f},{point[1]:.0f})"
             + (f" {detail}" if detail else "")
         )
-        global _LAST_VIEW_RECT
+        global _LAST_VIEW_RECT, _CLICK_GAP_OVERRIDE
         _LAST_VIEW_RECT = rect
+        _CLICK_GAP_OVERRIDE = (
+            CLICK_WAIT_SECONDS.get(str(wait))
+            if isinstance(wait, str)
+            else (float(wait) if wait is not None else click_wait_seconds(label))
+        )
         _mouse("click", round(point[0]), round(point[1]))
 
 
@@ -4020,16 +4067,15 @@ def selection_action(
             round(end[1]),
             f"{DRAG_SECONDS:.2f}",
         )
-        time.sleep(0.35)
+        # 拖完按判据轮询，不再死等：每截一帧看“选择框出现了吗/牌离开备战席
+        # 了吗”，命中立刻继续；总时长用 hand_use_delay（默认 1.5s）兜底。
+        # 实测画面收敛中位约 1.0s，但多数锦囊 0.4～0.7s 就出选择框；旧代码
+        # 固定先 sleep 0.35、再睡满 1.5s，一次用牌白等 1.85s（2026-11-29
+        # 用户时延报告）。
         delay = hand_use_delay(config)
-        # 无穷镜像、万镜拖下去立刻生效、不弹选择界面：先等 0.5 秒看它是不是
-        # 已经离开备战席，确认不了再按原来的时长等一次。别的锦囊要留足动画
-        # 时间，不能提前去看（对话框淡入时可能还没画全）。
-        waits = [delay]
-        if any(marked in str(used) for marked in NO_DIALOG_CARDS):
-            waits = [NO_DIALOG_USE_DELAY, max(delay - NO_DIALOG_USE_DELAY, 0.0)]
-        for wait in waits:
-            time.sleep(wait)
+        deadline = time.monotonic() + delay
+        options: list[dict[str, Any]] = []
+        while True:
             image = open_view(recapture(), box)
             # 这次重截就是“用牌”动作之后的画面：动作“后”截图直接复用它。
             note_frame_view(image)
@@ -4042,10 +4088,14 @@ def selection_action(
             if not any(_same_card_name(card.get("text"), used) for card in remaining):
                 print(f"已使用“{used}”（拖到战场后从备战席消失，没有选择界面）。")
                 return {"use": card, "options": []}
-        else:
+            now = time.monotonic()
+            if now >= deadline:
+                break
+            time.sleep(min(0.15, deadline - now))
+        if len(options) < 2:
             seen = "、".join(_option_label(option) for option in options) or "无"
             raise RuntimeError(
-                f"已把“{used}”拖到战场，但 {delay:g} 秒后没有读到选择界面"
+                f"已把“{used}”拖到战场，但 {delay:g} 秒内没有读到选择界面"
                 f"（读到：{seen}），这张牌也还在备战席；未点击候选卡牌。"
                 "请确认这张牌是否需要先选目标，或稍后再试。"
             )
@@ -5184,8 +5234,9 @@ def equip_action(
             f"点成装 {detected['name']} "
             f"({click_point[0]:.0f},{click_point[1]:.0f})"
         )
-        global _LAST_VIEW_RECT
+        global _LAST_VIEW_RECT, _CLICK_GAP_OVERRIDE
         _LAST_VIEW_RECT = rect
+        _CLICK_GAP_OVERRIDE = CLICK_WAIT_SECONDS["medium"]
         _mouse("click", round(click_point[0]), round(click_point[1]))
         time.sleep(0.35)
     else:

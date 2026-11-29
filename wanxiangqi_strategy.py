@@ -3288,6 +3288,8 @@ PREVIEW_BLIND_SECONDS = 4.0
 # (0.35, 0.12) 是卡面上方的空地。
 TALENT_BLANK_POINT = (0.35, 0.12)
 TALENT_STUCK_SECONDS = 8.0
+# 选完天赋后的界面切换保护：这段时间内不再点第二张天赋。
+TALENT_CLICK_GUARD_SECONDS = 5.0
 # 点完刷新后，商店要换牌：新牌摆好之前，这一帧的读数不能拿来决定“再刷一次”
 # 或者“买哪一格”。判断按**画面内容**做，不再干等固定秒数：记下点刷新时的
 # 卡图指纹，牌面确实变了、而且这一帧的四张牌都认得出（至多一张认不出、
@@ -4306,6 +4308,31 @@ class Player:
             hero_equip_types=self._hero_equip_types(),
         )
 
+    def _equip_point_for_hero(
+        self,
+        frame: Frame,
+        hero: str,
+        cell_point: tuple[float, float],
+    ) -> tuple[float, float]:
+        """装备要拖到英雄身体的哪个点：格子内最近血条，找不到用格心。"""
+        cell = self.board.cell_of(hero)
+        if cell is None:
+            return cell_point
+        left, right, top, bottom = self._field_bar_bounds()
+        bars = [
+            bar
+            for bar in board_heroes(
+                frame.view,
+                top_fraction=top,
+                bottom_fraction=bottom,
+                bar_offset=0.10,
+                left_fraction=left,
+                right_fraction=right,
+            )
+            if self._bar_in_cell(bar, cell)
+        ]
+        return self._nearest_bar_point(bars, cell_point) or cell_point
+
     def equip_points(
         self, frame: Frame, point: tuple[float, float] | None = None
     ) -> list[tuple[float, float]]:
@@ -4571,6 +4598,12 @@ class Player:
         point: tuple[float, float] | None = None,
     ) -> bool:
         """试几个位置把装备装上；装备卡从备战席消失才算成功。"""
+        if hero is not None and point is not None:
+            # 落点别用格子中心：单位模型相对格子有半格偏移，拖到空地时
+            # 装备会退回备战席、成装扇形根本不弹（2026-11-29 时延报告里
+            # 装备 45% 动作“画面没变”就是这种）。改用离该格最近的血条
+            # 身体点，和出售/唤醒一致。
+            point = self._equip_point_for_hero(frame, hero, point)
         for target in self.equip_points(frame, point):
             self.talk(
                 f"策略③：把 {name} 拖到英雄位置"
@@ -5722,6 +5755,14 @@ class Player:
     # -- 天赋 -------------------------------------------------------------
     def talent_step(self, frame: Frame) -> None:
         now = time.time()
+        # 刚选完天赋的几秒内画面可能还在淡出/预览，state 仍被判成强化选择；
+        # 旧逻辑会再点一次同一张天赋（2026-11-29 14:50 连点两次“刻舟减蓝”）。
+        # 这里先等界面自己切走，超过 5 秒还停着再按“卡在展示页”处理。
+        if (
+            self.talent_selected_at
+            and now - self.talent_selected_at < TALENT_CLICK_GUARD_SECONDS
+        ):
+            return
         if self.talent_screen_since <= 0.0:
             self.talent_screen_since = now
         elif (
