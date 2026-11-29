@@ -430,10 +430,10 @@ EQUIP_TYPE_FALLBACK = {
     "防御": ("防御", "法术", "攻击", "功能"),
     "法术": ("法术", "防御", "攻击", "功能"),
 }
-EQUIP_HOLD_SECONDS = 0.45
+EQUIP_HOLD_SECONDS = 0.25  # 2026-11-30 时延优化：从 0.45s 降到 0.25s（wait_change 会兑底等到渲染）
 # 装备要按“拖到英雄 → 停在英雄上等四选一弹出 → 移到成装图标”走两段，
-# 两段各 0.4 秒就够；原来的 0.8 秒让成装菜单还没出来手就已经挪走了。
-EQUIP_DRAG_SECONDS = 0.4
+# 两段各 0.25 秒就够；原来的 0.4 秒让每件装备多花 0.15 秒。
+EQUIP_DRAG_SECONDS = 0.25
 # 基础装备交给谁：物理装 → 阿轲/裴擒虎，法术装 → 猪八戒，防御/通用 →
 # 猪八戒/明世隐。策略文件 ``策略/装备`` 可以覆盖。
 EQUIP_HERO_PRIORITY = {
@@ -5276,7 +5276,9 @@ def equip_action(
         time.sleep(equip_hold_seconds(config))
         # 扇形弹没弹、四件各是什么，都按缩略图认：以前按固定偏移点位置，
         # 游戏把扇形画高/画低一点就会点在棋盘上。给两帧的机会（截图助手
-        # 偶尔递来一张刚松开、还没画完扇形的帧）。
+        # 偶尔递来一张刚松开、还没画完扇形的帧）。2026-11-30 时延优化：
+        # 重试间隔从 0.2s 降到 0.15s；扇形动画一般在 0.3s 内完成，第一帧
+        # 大概率就能认出，省 0.05~0.2s。
         options: list[dict[str, Any]] = []
         for _attempt in range(2):
             options = equipment_fan_options(
@@ -5288,7 +5290,8 @@ def equip_action(
             )
             if options:
                 break
-            time.sleep(0.2)
+            if _attempt == 0:
+                time.sleep(0.15)
         if not options:
             raise RuntimeError(
                 "拖到英雄身上后没有认出任何成装图标（可能拖歪了），没有点任何位置。"
@@ -5323,7 +5326,18 @@ def equip_action(
         _LAST_VIEW_RECT = rect
         _CLICK_GAP_OVERRIDE = CLICK_WAIT_SECONDS["medium"]
         _mouse("click", round(click_point[0]), round(click_point[1]))
-        time.sleep(0.35)
+        # 2026-11-30 时延优化：从固定 sleep(0.35) 改用 wait_change 截帧，
+        # 等画面真正变化再继续（装备落定/成装弹回）；没变化时兑底 0.35s。
+        try:
+            capture_view(
+                Path(f"/tmp/equip_after_{int(time.time()*1000)}.jpg"),
+                monotonic_shared() + 0.05,
+                (rect[0], rect[1], rect[2], rect[3]),
+                wait_change=True,
+                after_max=monotonic_shared() + 0.35,
+            )
+        except Exception:
+            time.sleep(0.35)
     else:
         print(
             "演练：按住装备卡拖到英雄位置松开，再按缩略图认出四件成装并"

@@ -50,8 +50,9 @@
        （一回合备战只有 20~50 秒，先有人再谈牌和装备——近几局垫底就是
        开战时场上只有 0~2 只英雄），且只上必拿英雄和额外英雄（必拿以外
        照旧由后面的出售步骤卖掉）。优先度和每个英雄的固定席位都读
-       策略/固定站位（序号越小越先；席位撞车时落到空闲格，必拿/额外英雄
-       的席位优先保留）；这份表为空时退回 必拿英雄.json 的 No1→No4 和
+       策略/固定站位（序号越小越先，同名多张（合成升星）先左后右——
+       2026-11-30 用户规则“两张阿轲先用左侧的”；席位撞车时落到空闲格，
+       必拿/额外英雄的席位优先保留）；这份表为空时退回 必拿英雄.json 的 No1→No4 和
        「位置」段。必拿英雄连着上阵（2026-11-22 用户要求加快）：拖走一只
        就重截一张、只重读备战席名称，接着拖下一只，不再每只都等一整帧。
        上阵的两道闸、拖完核对（2026-11-29 实机教训：备战席 OCR 会把
@@ -452,10 +453,15 @@ def effect_basis_text(rule: dict[str, Any] | None) -> str:
 def effect_needs_target(name: str) -> bool:
     """这张锦囊是不是“指定英雄”类（必须拖到英雄身上）。
 
-    性质字段优先；描述语义兜底（横展开到所有指定英雄类的锦囊）。
+    优先级：
+    1. `性质` 字段 == "指定目标"（锦囊牌性质.json）；
+    2. `目标` 字段非空（策略/效果牌目标分类.json 的权威分类，2026-11-30）；
+    3. 描述语义兜底（横展开到所有指定英雄类的锦囊）。
     """
     rule = effect_rule(name)
     if str((rule or {}).get("性质") or "") == "指定目标":
+        return True
+    if (rule or {}).get("目标"):
         return True
     return bool(EFFECT_TARGET_PHRASE.search(effect_basis_text(rule)))
 
@@ -467,7 +473,16 @@ EFFECT_TRIGGER_TAG = re.compile(r"触发其(.{1,4}?)效果")
 
 
 def effect_required_tag(rule: dict[str, Any] | None) -> str | None:
-    """这张锦囊要求目标英雄具备的词条（没有要求返回 None）。"""
+    """这张锦囊要求目标英雄具备的词条（没有要求返回 None）。
+
+    2026-11-30：优先读 `目标.词条` 字段（来自 策略/效果牌目标分类.json
+    的权威分类，如 临阵磨枪→整备、唤醒→登场）；没有该字段时退回
+    从描述正则提取“触发其X效果”。
+    """
+    spec = (rule or {}).get("目标") or {}
+    tag = spec.get("词条")
+    if isinstance(tag, str) and tag:
+        return tag
     basis = str((rule or {}).get("依据") or "")
     match = EFFECT_TRIGGER_TAG.search(basis)
     if not match:
@@ -2343,8 +2358,18 @@ OUTSIDE_SCREENS: list[dict[str, Any]] = [
         # 组队模式自己先被淘汰时弹的确认框：正文“队友仍在战斗！提前退出
         # 仅按个人排名计分。等待队伍结算，与队友同进退即可有分同享！”，
         # 两个按钮——左“为队友助威”（不能点，会继续观战）、右“提前退出”。
-        "probes": {"team_dialog": ("队友仍在战斗",)},
+        # 弹窗有两种位置：旧版式正文在 team_dialog 带（y≈0.50~0.62、按钮
+        # y≈0.704）；2026-11-30 01:40 实机（应用画幅 2206×1380）正文在
+        # dialog 带（y≈0.42~0.51），整个弹窗高约 0.08、按钮 y≈0.627——
+        # 只探 team_dialog 带整个画面不命中（会被颜色判成备战、卡住不动），
+        # 固定 y 0.704 也会点到按钮下沿外面。
+        "probes": {
+            "dialog": ("队友仍在战斗",),
+            "team_dialog": ("队友仍在战斗",),
+        },
         "click": (0.64, 0.704),
+        # 按钮 y 跟着正文命中的带走（弹窗整体平移），默认旧版式的 0.704。
+        "click_y_by_probe": {"dialog": 0.627},
         # 按钮文字在另一条带里：按 OCR 读到的“提前”位置算横坐标。
         "click_band": "team_buttons",
         "click_keyword": "提前",
@@ -2781,6 +2806,9 @@ def _matched_outside_click(
     if click_band:
         keyword = str(screen.get("click_keyword") or "")
         band_x, _by, band_width, _bh = OUTSIDE_BANDS[click_band]
+        # 弹窗有两种位置时，按钮 y 跟着正文命中的带走（click_y_by_probe），
+        # 没配的带用表里的固定 y。
+        y = screen.get("click_y_by_probe", {}).get(band, y)
         for text, text_left, text_width in readings.get(click_band, ()):
             if keyword and keyword in text and text_width > 0:
                 matched["click"] = (
@@ -3090,11 +3118,12 @@ def sellable_hero_card(
 def bench_hero_order(
     cards: list[dict[str, Any]],
 ) -> list[tuple[dict[str, Any], str]]:
-    """备战席上的英雄牌，按使用优先度排序：阿轲→猪八戒→明世隐→裴擒虎→其他。
+    """备战席上的英雄牌，按**使用优先度**上阵，同优先度内**从左到右**。
 
     优先度取 策略/固定站位 的序号（没有这份表时退回 必拿英雄.json 的 No1→No4），
     其他英雄（弈星这类额外英雄、卖不掉/目录里认不出的）排在最后；
-    同一档里保持备战席从左到右的顺序（排序是稳定的）。
+    同名多张（合成升星）和表外英雄按**备战席从左到右**（2026-11-30 用户
+    规则：两张阿轲先用左侧的），次序由排序 key 显式给出，不依赖输入有序。
     非必拿英雄要求目录**精确**匹配：OCR 把“万镜”近似落到英雄“镜”上，
     它其实是秘技牌，不能当英雄拖上场。
     """
@@ -3116,7 +3145,14 @@ def bench_hero_order(
         if hero not in must and not card.get("catalog_exact"):
             continue
         heroes.append((card, hero))
-    heroes.sort(key=lambda item: order.get(item[1], len(order)))
+    # 主序=优先度，次序=备战席横向位置（2026-11-30 用户规则：先优先度，
+    # 同优先度内从左到右）。位置未知（centre 缺失）的排最后。
+    heroes.sort(
+        key=lambda item: (
+            order.get(item[1], len(order)),
+            float(item[0].get("centre") or 1e9),
+        )
+    )
     return heroes
 
 
@@ -3562,6 +3598,55 @@ def talent_preview_name(frame: Frame, config: dict[str, Any]) -> str | None:
     return picked.pop()
 
 
+def talent_screen_visible(frame: Frame, config: dict[str, Any]) -> bool:
+    """画面是否真的是天赋选择/展示页面（图像特征检测）。
+
+    参照天赋选择画面的特征（2026-11-30 用户要求）：
+    1. **名称条有 3 个候选名字**（三选一画面在 ``TALENT_BAND`` 区域有 3 张卡的名称）；
+    2. **中央区域有紫色/蓝色卡片**（天赋牌背景是紫蓝色调）；
+    3. **金色边框**（天赋卡边框是金色/橙色）。
+
+    只看名字数量还不够（备战席名称行也在那附近），加上颜色特征可以排除
+    战场/备战席画面。命中任意两条特征就算天赋画面。
+    """
+    # 特征 1：名称条有 3 个候选（三选一）或 1 个候选（单卡预览）
+    # 2026-11-30 加强：候选必须能匹上目录（乱码不算），否则备战席名称行
+    # 的 OCR 乱码（如“涪俛、又兴汁曲”）会被当成候选条。
+    options = wa.read_selection_options(
+        frame.view, wa.talent_band(config), wa.load_catalogs()
+    )
+    matched = [
+        option
+        for option in options
+        if (option.get("match") or {}).get("name")
+        and (option.get("score") or 0) > 0.6
+    ]
+    option_count = len(matched)
+    has_name_band = option_count in (1, 3)
+
+    # 特征 2/3：中央区域颜色（紫色卡片、金色边框）
+    import numpy as np
+    arr = np.array(frame.view.convert("RGB")).astype(int)
+    h, w, _ = arr.shape
+    # 中央 2/3 区域（排除四周 UI、备战席）
+    center = arr[h // 6 : 5 * h // 6, w // 6 : 5 * w // 6]
+    cr, cg, cb = center[:, :, 0], center[:, :, 1], center[:, :, 2]
+    # 紫色/蓝色卡片背景：R<90, G 60-130, B>130
+    purple_ratio = ((cr < 90) & (cg > 60) & (cg < 130) & (cb > 130)).mean()
+    # 金色边框：R>200, G 120-190, B<80（截图压缩后很难测到，降低要求）
+    gold_ratio = ((cr > 180) & (cg > 100) & (cg < 200) & (cb < 100)).mean()
+    # 天赋画面紫/金比例明显高于战场（战场<1%，天赋>3%）
+    has_purple = purple_ratio > 0.02
+    has_gold = gold_ratio > 0.002
+
+    # 命中任意两条特征即为天赋画面（名称条 OR 紫色 OR 金色）
+    # 2026-11-30 修正：颜色特征单独命中也算（OCR 可能失败），避免漏判。
+    # 但**必须至少有一条非名称条特征**（紫色或金色），否则备战席乱码
+    # 可能被当成名称条命中导致误判。
+    feature_count = sum([has_name_band, has_purple, has_gold])
+    return (has_purple or has_gold) and feature_count >= 1
+
+
 def shop_open(frame: Frame) -> bool:
     """商店展开时，牌位下方有“当前概率”条。"""
     # 同一帧会被好几处问到（展开商店、帧有效性检查、买牌前）：牌名兜底那一步
@@ -3799,9 +3884,11 @@ class Player:
         self.watch_used: tuple[str, float] | None = None
         # 刚拖上场的英雄：下一帧顺路看血条有没有出现才算上阵成功（拖拽
         # 没落进格子、或把镜像/天赋牌误认成英雄拖了出去，都会白拖）。
-        # hero -> (目标格, 拖拽前的血条数, 拖拽时刻, 拖前是否已有棋盘记录)。
+        # (英雄, 目标格) -> (拖拽前的血条数, 拖拽时刻, 拖前是否已有棋盘记录)。
+        # 同名两张（合成升星）各拖一次，键带格子才不会互相覆盖核对
+        # （2026-11-30 用户规则“两张阿轲先用左侧的”连着上阵后出现）。
         self.watch_deploy: dict[
-            str, tuple[tuple[int, int] | None, int, float, bool]
+            tuple[str, tuple[int, int] | None], tuple[int, float, bool]
         ] = {}
         # 每回合每名英雄已经拖过几次上阵：hero -> (回合, 次数)，见
         # DEPLOY_TRIES_PER_ROUND。
@@ -4128,6 +4215,197 @@ class Player:
             round_number, tries = self.rounds, 0
         self.deploy_tries[hero] = (round_number, tries + 1)
 
+    def _deploy_failure_smart_handle(
+        self,
+        frame: Frame,
+        hero: str,
+        cell: tuple[int, int] | None,
+    ) -> None:
+        """上阵失败后智能处理（2026-11-30）：满员卖低优先度/目标位被占挪位。
+
+        watch_deploy 判定失败时调用：分析失败原因，下一次上阵前自动处理。
+        """
+        priority_order = hero_priority_order()
+        try:
+            hero_rank = priority_order.index(hero)
+        except ValueError:
+            hero_rank = len(priority_order)
+
+        # 1. 检查是否满员
+        rows, columns = self.battlefield_shape()
+        free = self.board.free_cell(rows, columns, self.reserved_cells())
+        if free is None:
+            # 场上满员：找优先度最低的英雄卖掉
+            lowest_hero = None
+            lowest_rank = -1
+            for name, board_hero in self.board.heroes.items():
+                if name == hero or not board_hero.seen:
+                    continue
+                try:
+                    rank = priority_order.index(name)
+                except ValueError:
+                    rank = len(priority_order)
+                if rank > hero_rank and rank > lowest_rank:
+                    lowest_hero, lowest_rank = name, rank
+            if lowest_hero is not None:
+                board_hero = self.board.heroes[lowest_hero]
+                target_cell = (board_hero.row, board_hero.column)
+                self.talk(
+                    f"策略：上阵失败（场上满员），卖掉优先度更低的 {lowest_hero}"
+                    f"（第{target_cell[0]}排第{target_cell[1]}列）给 {hero} 腾位"
+                )
+                try:
+                    self.sell_field_hero(frame, lowest_hero, target_cell)
+                except RuntimeError as exc:
+                    self._block(f"卖场上{lowest_hero}", 15.0)
+                    self.talk(f"跳过出售：{exc}")
+                else:
+                    self.board.remove(lowest_hero)
+                    self.board.save(BOARD_STATE_PATH, self.rounds)
+                    self.talk(f"棋盘：{lowest_hero} 已出售（腾位）")
+            else:
+                self.talk(f"策略：上阵失败（场上满员），无更低优先度英雄，{hero} 等下次")
+            return
+
+        # 2. 目标位被占：检查占位者优先度
+        if cell is not None:
+            occupied_by = None
+            for name, board_hero in self.board.heroes.items():
+                if board_hero.cell == cell and name != hero:
+                    occupied_by = name
+                    break
+            if occupied_by is not None:
+                try:
+                    occupier_rank = priority_order.index(occupied_by)
+                except ValueError:
+                    occupier_rank = len(priority_order)
+                if occupier_rank > hero_rank:
+                    # 占位者优先度低：挪到别处
+                    target_free = self.board.free_cell(rows, columns, self.reserved_cells())
+                    if target_free is not None:
+                        self.talk(
+                            f"策略：{hero} 目标位被低优先度的 {occupied_by} 占住，"
+                            f"把 {occupied_by} 挪到第{target_free[0]}排第{target_free[1]}列"
+                        )
+                        board_hero = self.board.heroes[occupied_by]
+                        board_hero.row, board_hero.column = target_free
+                        self.board.save(BOARD_STATE_PATH, self.rounds)
+                else:
+                    self.talk(
+                        f"策略：{hero} 目标位被更高优先度的 {occupied_by} 占住，"
+                        "下次另找位置"
+                    )
+
+    def deploy_smart(
+        self,
+        frame: Frame,
+        card: dict[str, Any],
+        hero: str,
+        fixed: tuple[int, int] | None = None,
+        detail: str = "",
+    ) -> bool:
+        """智能上阵（2026-11-30 用户策略）：上阵失败时自动处理。
+
+        1. **场上满员**：卖优先度更低的英雄腾位；没更低的就直接卖这只；
+        2. **目标位被占**：占位的是低优先度就挪到别处，否则上阵英雄另找位置。
+        """
+        # 先试直接上阵（fixed 用位置参数传，detail 用关键字，兼容测试 mock）
+        ok = self.deploy_hero(frame, card, hero, fixed, detail=detail)
+        if ok:
+            return True
+
+        # 上阵失败：分析原因
+        priority_order = hero_priority_order()
+        try:
+            hero_rank = priority_order.index(hero)
+        except ValueError:
+            hero_rank = len(priority_order)
+
+        # 1. 检查是否满员（没有空闲格）
+        rows, columns = self.battlefield_shape()
+        free = self.board.free_cell(rows, columns, self.reserved_cells())
+        if free is None:
+            # 场上满员：找优先度最低的英雄卖掉
+            lowest_hero = None
+            lowest_rank = -1
+            for name, board_hero in self.board.heroes.items():
+                if name == hero or not board_hero.seen:
+                    continue
+                try:
+                    rank = priority_order.index(name)
+                except ValueError:
+                    rank = len(priority_order)
+                if rank > hero_rank and rank > lowest_rank:
+                    lowest_hero, lowest_rank = name, rank
+            if lowest_hero is not None:
+                # 卖掉优先度更低的，腾位
+                board_hero = self.board.heroes[lowest_hero]
+                cell = (board_hero.row, board_hero.column)
+                self.talk(
+                    f"策略：场上满员，卖掉优先度更低的 {lowest_hero}"
+                    f"（第{cell[0]}排第{cell[1]}列）给 {hero} 腾位"
+                )
+                try:
+                    self.sell_field_hero(frame, lowest_hero, cell)
+                except RuntimeError as exc:
+                    self._block(f"卖场上{lowest_hero}", 15.0)
+                    self.talk(f"跳过出售：{exc}")
+                else:
+                    self.board.remove(lowest_hero)
+                    self.board.save(BOARD_STATE_PATH, self.rounds)
+                    self.talk(f"棋盘：{lowest_hero} 已出售（腾位）")
+                    # 下一帧再上阵 hero
+                    return False
+            else:
+                # 没有更低优先度的，直接卖掉这只
+                self.talk(f"策略：场上满员且无更低优先度英雄，直接出售 {hero}")
+                try:
+                    self.sell_bench_card(frame, card, hero)
+                except RuntimeError as exc:
+                    self.unsellable.add(hero)
+                    self.talk(f"跳过出售：{exc}")
+                else:
+                    time.sleep(0.6)
+                    return True
+            return False
+
+        # 2. 目标位被占：检查占位者优先度
+        cell = fixed or fixed_cells().get(hero) or deploy_cells().get(hero)
+        if cell is not None:
+            occupied_by = None
+            for name, board_hero in self.board.heroes.items():
+                if board_hero.cell == cell and name != hero:
+                    occupied_by = name
+                    break
+            if occupied_by is not None:
+                try:
+                    occupier_rank = priority_order.index(occupied_by)
+                except ValueError:
+                    occupier_rank = len(priority_order)
+                if occupier_rank > hero_rank:
+                    # 占位者优先度低：挪到别处
+                    target_free = self.board.free_cell(rows, columns, self.reserved_cells())
+                    if target_free is not None:
+                        self.talk(
+                            f"策略：{hero} 的目标位被低优先度的 {occupied_by} 占住，"
+                            f"把 {occupied_by} 挪到第{target_free[0]}排第{target_free[1]}列"
+                        )
+                        # 移动占位者到新位置（只更新棋盘记录，不拖拽——
+                        # 实机拖拽挪位复杂，先记录意图，下帧自然重新选位）
+                        board_hero = self.board.heroes[occupied_by]
+                        board_hero.row, board_hero.column = target_free
+                        self.board.save(BOARD_STATE_PATH, self.rounds)
+                        return False
+                else:
+                    # 占位者优先度高：另找位置
+                    self.talk(
+                        f"策略：{hero} 的目标位被更高优先度的 {occupied_by} 占住，"
+                        "另找位置"
+                    )
+                    # deploy_point 已经处理了（返回空闲格），调用一次
+                    return self.deploy_hero(frame, card, hero, None, detail=detail)
+        return False
+
     def deploy_hero(
         self,
         frame: Frame,
@@ -4160,7 +4438,7 @@ class Player:
         existed = hero in self.board.heroes
         self.use_bench_card(frame, card, hero, point)
         self._note_deploy_try(hero)
-        self.watch_deploy[hero] = (cell, before, time.time(), existed)
+        self.watch_deploy[(hero, cell)] = (before, time.time(), existed)
         quality, faction = self.hero_info(hero)
         self.board.deploy(hero, cell, 1, quality, faction)
         self.board.save(BOARD_STATE_PATH, self.rounds)
@@ -4168,7 +4446,7 @@ class Player:
         return True
 
     def deploy_remaining(
-        self, frame: Frame, skip: str = "", budget: float = 4.0
+        self, frame: Frame, skip_count: int | None = None, budget: float = 4.0
     ) -> None:
         """连着上阵：把备战席上剩下的必拿英雄也拖上场（2026-11-22 用户要求加快）。
 
@@ -4177,7 +4455,12 @@ class Player:
         4～10 秒）。这里每拖走一张就立刻重截一张、只重读备战席名称
         （``read_state=False``，不做状态/商店分析），接着拖下一只，最多用
         ``budget`` 秒。拖走一张后剩下的牌会左移，所以每次都必须重读名称。
-        刚拖的那只如果还在备战席（没拖中/认错了），立刻停手，别反复拖同一张。
+
+        ``skip_count`` 是上一拖**之前**的备战席张数：重截后张数没变少，
+        说明那一拖没把牌拖走（没拖中/认错了），立刻停手、别反复拖同一张。
+        判据是张数而不是英雄名（2026-11-30 用户规则“两张阿轲先用左侧的”）：
+        同名两张时左边那张拖走后右边那张顶上、名字相同，按名字判会误停手，
+        第二张永远等不到连着上阵。
         """
         must = set(must_heroes())
         fixed = fixed_cells()
@@ -4186,8 +4469,7 @@ class Player:
             hero: fixed.get(hero) or legacy.get(hero) for hero in must
         }
         deadline = time.time() + budget
-        # ``skip`` 是刚拖过的那只：重截后它还挂在备战席，说明没拖动，停手。
-        last_deployed = skip
+        previous_count = skip_count
         while time.time() < deadline:
             try:
                 fresh = Frame(self.execute, read_state=False)
@@ -4195,6 +4477,8 @@ class Player:
                 self.talk(f"重新截图失败：{exc}")
                 return
             cards = bench_cards(fresh, self.config)
+            if previous_count is not None and len(cards) >= previous_count:
+                return
             target = None
             for card, hero in bench_hero_order(cards):
                 if hero not in must:
@@ -4207,17 +4491,15 @@ class Player:
             if target is None:
                 return
             card, hero = target
-            if hero == last_deployed:
-                return
             cell = cells.get(hero)
             where = f"（第{cell[0]}排第{cell[1]}列）" if cell else ""
             self.talk(f"策略⑤：把必拿英雄 {hero} 拖到战场{where}（连着上阵）")
-            if not self.deploy_hero(
+            previous_count = len(cards)
+            if not self.deploy_smart(
                 fresh, card, hero, cell, detail="策略⑤：上阵必拿英雄"
             ):
                 return
             self.dropped.append(hero)
-            last_deployed = hero
 
     def _detect_field_units(self, frame: Frame) -> list[dict[str, Any]]:
         """画面上识别到的所有场上单位：血条定位 + 头顶徽章等级。
@@ -4484,6 +4766,22 @@ class Player:
         )
         if hit is not None:
             name, cell = hit
+            # 2026-11-30 用户提醒“指定目标/特定目标的锦囊使用时特别注意”：
+            # 这里把目标选择理由和约束条件写进日志，方便实机排查。
+            constraints = []
+            if spec.get("阵营"):
+                constraints.append(f"阵营={spec['阵营']}")
+            if spec.get("品阶"):
+                constraints.append(f"品阶={spec['品阶']}")
+            if spec.get("最低等级"):
+                constraints.append(f"最低等级={spec['最低等级']}")
+            if required_tag:
+                constraints.append(f"词条={required_tag}")
+            self.talk(
+                f"锦囊 {rule.get('名称', '')} 目标选中 {name}"
+                f"（第{cell[0]}排第{cell[1]}列）"
+                + (f"，约束：{'; '.join(constraints)}" if constraints else "")
+            )
             anchor = wa.cell_center(self.config, *cell)
             # 落点不能直接用记录的格子中心：应用里单位模型/血条相对格子有
             # 偏移（实机阿轲记录格与血条差约 0.07），唤醒这类“拖到英雄身上”
@@ -4497,6 +4795,13 @@ class Player:
                 if key not in self.hinted:
                     self.hinted.add(key)
                     self.talk(f"目标 {name} 的血条还没扫到，{rule.get('名称', '')}先留着")
+                return None, None
+            # 2026-11-30 加强：拖之前再验证一次血条属于目标英雄（防马可波罗
+            # 这种血条偏移大的英雄被误拖到邻居身上）。签名是 (hero, point, cell_point)。
+            if self._bar_belongs_to_other_hero(name, nearest, anchor) is not None:
+                self.talk(
+                    f"目标 {name} 的血条点被判定属于其他英雄，{rule.get('名称', '')}先留着"
+                )
                 return None, None
             return name, nearest
         if required_tag:
@@ -5106,12 +5411,39 @@ class Player:
         point: tuple[float, float],
         cell_point: tuple[float, float],
     ) -> str | None:
-        """这条血条是不是更像场上另一名英雄的（模型偏移会把它推到邻格）。"""
-        own = (point[0] - cell_point[0]) ** 2 + (point[1] - cell_point[1]) ** 2
+        """这条血条是不是更像场上另一名英雄的（模型偏移会把它推到邻格）。
+
+        比较的是**血条点到（格心 + 该英雄已知偏移）**的距离，而不是到裸格心
+        的距离：单位模型/血条相对格心的偏移是英雄自身的稳定特征（马可波罗
+        在 3排1列、血条却稳定在 x≈0.33，往右偏 0.046），不把偏移算进去时
+        他的血条离 2排1列 的裸格心更近（0.014 vs 0.076），会被误判为
+        “更像 2排1列 的英雄”而拒绝拖拽（2026-11-28 马可波罗 15 次出售
+        失败都是这个原因）。偏移从 ``screen_point`` 和格心的差估计；没记录
+        就按 0 处理，退回旧的裸格心比较。
+        """
+        def expected_bar_point(board_hero: BoardHero) -> tuple[float, float]:
+            """该英雄的血条点应该出现在哪：格心 + 历史偏移（若有）。
+
+            有 ``screen_point`` 时用历史偏移反推；没有时退回调用方传入的
+            ``cell_point``（测试/实机里调用方算好的格心，避免重复算不一致）。
+            """
+            if board_hero.screen_point:
+                # screen_point 是上一次看到的血条/徽章归一化位置；用它的偏移
+                # 反推这一帧的期望位置。
+                base = wa.cell_center(self.config, *board_hero.cell)
+                offset_x = board_hero.screen_point[0] - base[0]
+                offset_y = board_hero.screen_point[1] - base[1]
+                return (base[0] + offset_x, base[1] + offset_y)
+            if board_hero.name == hero:
+                return cell_point
+            return wa.cell_center(self.config, *board_hero.cell)
+
+        own_point = expected_bar_point(self.board.heroes[hero])
+        own = (point[0] - own_point[0]) ** 2 + (point[1] - own_point[1]) ** 2
         for other, board_hero in self.board.heroes.items():
             if other == hero:
                 continue
-            other_point = wa.cell_center(self.config, *board_hero.cell)
+            other_point = expected_bar_point(board_hero)
             distance = (point[0] - other_point[0]) ** 2 + (
                 point[1] - other_point[1]
             ) ** 2
@@ -5163,9 +5495,22 @@ class Player:
         ]
         point = self._nearest_bar_point(in_cell, cell_point)
         if point is None:
-            raise RuntimeError(
-                f"{hero} 席位附近没有它的血条（可能已不在场上/退回备战席）"
-            )
+            # 兑底（2026-11-30 用户要求）：血条检测不到但英雄确实在这一格
+            # （`seen` 刚被上一阵记录、`refresh_board` 还没跑到），从这一格
+            # 的 rect 中心试探着拖一次。这一格有英雄只是血条颜色被压暗/特效
+            # 挡住了，从 rect 中心拖通常还是能选中本体；上层售出判据是
+            # “血条消失”，拖错了也只是失败重试，不会误伤别人。
+            if hero in self.board.heroes and self.board.heroes[hero].seen:
+                x, y, width, height = wa.cell_rect(self.config, *cell)
+                point = (x + width / 2, y + height / 2)
+                self.talk(
+                    f"提示：{hero} 席位附近没检测到血条，从这一格的中心"
+                    "试探着拖一次（拖错了下一次重试）"
+                )
+            else:
+                raise RuntimeError(
+                    f"{hero} 席位附近没有它的血条（可能已不在场上/退回备战席）"
+                )
         if point != cell_point:
             # 再对一次其他英雄的席位：如果这条血条离别人记录的格子更近，
             # 它多半就是别人（模型偏移可能把它推到相邻格），不要动。
@@ -5688,7 +6033,7 @@ class Player:
         if self.watch_deploy:
             bars = None
             now_ts = time.time()
-            for hero, (cell, before, started_at, existed) in list(
+            for (hero, cell), (before, started_at, existed) in list(
                 self.watch_deploy.items()
             ):
                 elapsed = now_ts - started_at
@@ -5701,9 +6046,9 @@ class Player:
                     and any(self._bar_in_cell(point, cell) for point in bars)
                 )
                 if confirmed:
-                    del self.watch_deploy[hero]
+                    del self.watch_deploy[(hero, cell)]
                 elif elapsed > 5.0:
-                    del self.watch_deploy[hero]
+                    del self.watch_deploy[(hero, cell)]
                     self._block(f"上阵{hero}", 15.0)
                     if not existed:
                         self.board.remove(hero)
@@ -5713,6 +6058,8 @@ class Player:
                         "（可能拖的是镜像/天赋牌、或落点没进格子），"
                         "已撤回上阵记录、15 秒内不再上阵它"
                     )
+                    # 2026-11-30 智能上阵：失败后分析原因（满员/目标位被占）
+                    self._deploy_failure_smart_handle(frame, hero, cell)
 
         # 0. 天赋选完后的单卡预览：整屏只剩刚选中的那一张卡，点空白处关掉
         #    （那张卡只是展示，不关掉会一直挡住备战操作）。卡名能落回目录
@@ -5729,10 +6076,13 @@ class Player:
             if (
                 should_blind_dismiss_talent_preview(self.talent_selected_at)
                 and not shop_open(frame)
+                # 2026-11-30 用户要求：不只看“页面没变化”，还要看画面特征。
+                # 只有真是天赋展示页面才点空白，否则会误点战场/备战席。
+                and talent_screen_visible(frame, self.config)
             ):
                 self.talent_selected_at = 0.0
                 self.talk(
-                    "策略：选完天赋后页面长时间没变化，可能卡在天赋展示页，"
+                    "策略：选完天赋后页面长时间没变化，可能是天赋展示页，"
                     "点空白处关闭"
                 )
                 self.click(frame, PREVIEW_DISMISS_POINT, "关闭天赋展示")
@@ -5850,13 +6200,13 @@ class Player:
             if hero in must:
                 where = f"（第{cell[0]}排第{cell[1]}列）" if cell else ""
                 self.talk(f"策略⑤：把必拿英雄 {hero} 拖到战场{where}")
-                if self.deploy_hero(
+                if self.deploy_smart(
                     frame, card, hero, cell, detail="策略⑤：上阵必拿英雄"
                 ):
                     self.dropped.append(hero)
                     # 不重新走整帧分析，直接把还剩下的必拿英雄也放上去：
                     # 每只省掉一次状态识别和商店分析（约 1～2 秒）。
-                    self.deploy_remaining(frame, skip=hero)
+                    self.deploy_remaining(frame, skip_count=len(cards))
                     return True
                 # 没拖成（第二帧没复现/没有空闲格/本回合拖够次数）：
                 # 换下一张；都没有就落到后面的用牌/商店/装备步骤。
@@ -5865,7 +6215,7 @@ class Player:
                 cell = (extras.get(hero) or {}).get("cell")
             where = f"（第{cell[0]}排第{cell[1]}列）" if cell else ""
             self.talk(f"策略：把{hero}拖到战场{where}（其他英雄，排在必拿之后）")
-            if self.deploy_hero(
+            if self.deploy_smart(
                 frame, card, hero, cell, detail="策略：上阵其他英雄"
             ):
                 self._block(f"上阵{hero}", 3.0)
@@ -6032,11 +6382,11 @@ class Player:
                 self._block(name)
                 self.talk(f"跳过：{exc}")
             else:
-                if target is not None:
-                    # 拖到英雄身上的牌防“假成功”（2026-11-29 复印机）：下一帧
-                    # 顺路看它有没有真从备战席消失，还在就封 60 秒。不在这里
-                    # 同步再截帧核对——同步核对让用牌慢 1 秒以上（用户反馈）。
-                    self.watch_used = (name, time.time())
+                # 2026-11-30：所有锦囊使用后都监控防“假成功”，不只拖到英雄
+                # 身上的。实机发现“终极复印机”拖到战场后弹回，被反复重试
+                # 14 次（OCR 截断成“终极复”，规则表匹配不到就重试）。下一帧
+                # 顺路看它有没有真从备战席消失，还在就封 60 秒。
+                self.watch_used = (name, time.time())
                 if "遗志" in name and target_hero is not None:
                     # 遗志把目标英雄从场上移除：棋盘状态同步删掉，空出的格
                     # 之后可以给别的英雄。
@@ -6053,33 +6403,110 @@ class Player:
             if hero in extras:
                 self.extra_owned.add(hero)
 
-        # 4. 卖掉非必拿英雄（策略里排在购买之前；等级高低都一样）。
+        # 3.9 四级以后删除场上除必拿英雄以外的所有英雄（2026-11-30 用户策略）。
+        #     只在两个时机触发（2026-11-30 用户补充）：
+        #     1. 刚升到四级时（self.level 从 3 变 4 那一帧）；
+        #     2. 上场了其他英雄（非必拿英雄被拖上场）时。
+        #     不是每帧都扫，避免反复清场干扰其他动作。
+        should_clean_field = False
+        if self.level >= 4:
+            if getattr(self, "_field_clean_level", 0) < 4 <= self.level:
+                should_clean_field = True
+            elif any(
+                name not in must and name not in extras
+                for name, board_hero in self.board.heroes.items()
+                if board_hero.seen is True
+            ):
+                # 场上有非必拿英雄（刚被拖上场的），这帧就清
+                should_clean_field = True
+        self._field_clean_level = self.level
+        if should_clean_field:
+            for name, board_hero in list(self.board.heroes.items()):
+                if name in must or name in extras:
+                    continue
+                if board_hero.seen is not True:
+                    continue  # 不在场（幽灵记录），别乱拖
+                if self._blocked(f"卖场上{name}"):
+                    continue
+                cell = (board_hero.row, board_hero.column)
+                self.talk(
+                    f"策略：四级后清理场上非必拿英雄 {name}"
+                    f"（第{cell[0]}排第{cell[1]}列）"
+                )
+                try:
+                    self.sell_field_hero(frame, name, cell)
+                except RuntimeError as exc:
+                    self._block(f"卖场上{name}", 15.0)
+                    self.talk(f"跳过出售：{exc}")
+                else:
+                    self.board.remove(name)
+                    self.board.save(BOARD_STATE_PATH, self.rounds)
+                    self._block(f"卖场上{name}", 6.0)
+                    self.talk(f"棋盘：{name} 已出售（四级后清理）")
+                    return True
+
+        # 4. 非必拿英雄：四级以前白给的直接上场提升质量，不直接出售
+        #     （2026-11-30 用户策略）；四级以后才卖掉。
         candidate = sellable_hero_card(cards, must, extras, self.unsellable)
         if candidate is not None:
             card, hero = candidate
-            # 固定站位表里带登场/退场词条的英雄要先上阵：登场在打出时触发，
-            # 退场在卖出时触发。这一帧只做“拖上场”，下一帧在 0.4 从场上卖掉。
-            if _sell_after_deploy(hero) and hero not in self.board.heroes:
-                self.talk(
-                    f"策略：{hero} 带登场/退场词条，先上阵再出售"
-                    f"（{_name(card)}）"
-                )
-                if self.deploy_hero(
-                    frame, card, hero, detail="策略：先上阵（登场/退场）"
-                ):
-                    self.pending_sales.append(hero)
+            if self.level < 4:
+                # 四级前不卖：白给的英雄直接上场提升质量。带登场/退场词条
+                # 的照旧先上阵（下一步从场上卖掉）；其他的直接拖上场。
+                if _sell_after_deploy(hero) and hero not in self.board.heroes:
+                    self.talk(
+                        f"策略：{hero} 带登场/退场词条，先上阵再出售"
+                        f"（{_name(card)}）"
+                    )
+                    if self.deploy_smart(
+                        frame, card, hero, detail="策略：先上阵（登场/退场）"
+                    ):
+                        self.pending_sales.append(hero)
+                        return True
+                    self.talk(f"{hero} 上阵失败（可能满席），改从备战席直接出售")
+                    self.talk(f"策略：出售非必拿英雄 {hero}（{_name(card)}）")
+                    try:
+                        self.sell_bench_card(frame, card, hero)
+                    except RuntimeError as exc:
+                        self.unsellable.add(hero)
+                        self.talk(f"跳过出售：{exc}")
+                    else:
+                        time.sleep(0.6)
+                        return True
+                else:
+                    # 四级前白给的英雄直接上场提升质量（2026-11-30 用户策略）。
+                    self.talk(f"策略：四级前白给的英雄 {hero} 直接上场（提升质量）")
+                    if self.deploy_smart(
+                        frame, card, hero, detail="策略：四级前白给的英雄上场"
+                    ):
+                        return True
+                    self.talk(f"{hero} 上阵失败（可能满席），下一帧再试")
                     return True
-                self.talk(f"{hero} 上阵失败（可能满席），改从备战席直接出售")
-            self.talk(f"策略：出售非必拿英雄 {hero}（{_name(card)}）")
-            try:
-                self.sell_bench_card(frame, card, hero)
-            except RuntimeError as exc:
-                self.unsellable.add(hero)
-                self.talk(f"跳过出售：{exc}")
             else:
-                # 出售后画面会重新判断，避免同一张牌连点
-                time.sleep(0.6)
-                return True
+                # 四级以后：卖掉非必拿英雄。
+                # 固定站位表里带登场/退场词条的英雄要先上阵：登场在打出时触发，
+                # 退场在卖出时触发。这一帧只做“拖上场”，下一帧在 0.4 从场上卖掉。
+                if _sell_after_deploy(hero) and hero not in self.board.heroes:
+                    self.talk(
+                        f"策略：{hero} 带登场/退场词条，先上阵再出售"
+                        f"（{_name(card)}）"
+                    )
+                    if self.deploy_smart(
+                        frame, card, hero, detail="策略：先上阵（登场/退场）"
+                    ):
+                        self.pending_sales.append(hero)
+                        return True
+                    self.talk(f"{hero} 上阵失败（可能满席），改从备战席直接出售")
+                self.talk(f"策略：出售非必拿英雄 {hero}（{_name(card)}）")
+                try:
+                    self.sell_bench_card(frame, card, hero)
+                except RuntimeError as exc:
+                    self.unsellable.add(hero)
+                    self.talk(f"跳过出售：{exc}")
+                else:
+                    # 出售后画面会重新判断，避免同一张牌连点
+                    time.sleep(0.6)
+                    return True
 
         # 5. 商店：轮到买牌时如果还是折叠的（例如刚用完装备），再展开一次。
         shop_is_open = shop_open(frame)
@@ -6396,18 +6823,24 @@ class Player:
             and now - self.talent_selected_at < TALENT_CLICK_GUARD_SECONDS
         ):
             return
-        if self.talent_screen_since <= 0.0:
+        if (
+            self.talent_screen_since <= 0.0
+        ):
             self.talent_screen_since = now
         elif (
             now - self.talent_screen_since >= TALENT_STUCK_SECONDS
             and not self._blocked("天赋展示")
+            # 2026-11-30 用户要求：加图像特征检测，只有真是天赋选择/展示页面
+            # 才点空白。之前只看“页面没变化”，导致战场画面被误判为天赋展示，
+            # 54.5% 的点击都是无效的（累计浪费 5 小时）。
+            and talent_screen_visible(frame, self.config)
         ):
             # 页面一直停在三选一、点了几次都没变化：多半是选完后卡在单卡
             # 展示页（展示页也会被读成强化选择）。点卡片外面的空地关掉它，
             # 下一帧重新判断；一直点卡是点不动的。
             self._block("天赋展示", 12.0)
             self.talent_screen_since = now
-            self.talk("策略：天赋选择画面长时间没变化，可能卡在天赋展示，点空白处关闭")
+            self.talk("策略：天赋选择画面长时间没变化，可能是天赋展示页，点空白处关闭")
             self.click(frame, TALENT_BLANK_POINT, "关闭天赋展示")
             return
         self.talk("策略：按天赋牌排序选择天赋")

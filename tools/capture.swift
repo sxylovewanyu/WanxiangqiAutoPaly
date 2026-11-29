@@ -100,7 +100,9 @@ final class FrameStore: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    /// Coarse luminance signature (48×12 grid) used for change detection.
+    /// Coarse luminance signature (24×6 grid) used for change detection.
+    /// 2026-11-30 时延优化：从 48×12 降到 24×6，计算量减少 4 倍，
+    /// 每次签名只采样 144 个点（原来是 576 个）。
     private func signature(_ buffer: CVPixelBuffer) -> [UInt8] {
         CVPixelBufferLockBaseAddress(buffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
@@ -110,11 +112,11 @@ final class FrameStore: NSObject, SCStreamOutput, SCStreamDelegate {
         let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
         let bytes = base.assumingMemoryBound(to: UInt8.self)
         var out = [UInt8]()
-        out.reserveCapacity(48 * 12)
-        for row in 0..<12 {
-            let y = min(height - 1, row * max(1, height / 12) + max(1, height / 24))
-            for col in 0..<48 {
-                let x = min(width - 1, col * max(1, width / 48) + max(1, width / 96))
+        out.reserveCapacity(24 * 6)
+        for row in 0..<6 {
+            let y = min(height - 1, row * max(1, height / 6) + max(1, height / 12))
+            for col in 0..<24 {
+                let x = min(width - 1, col * max(1, width / 24) + max(1, width / 48))
                 let offset = y * bytesPerRow + x * 4
                 // BGRA
                 let b = Int(bytes[offset])
@@ -151,7 +153,9 @@ final class FrameStore: NSObject, SCStreamOutput, SCStreamDelegate {
                         for index in 0..<now.count {
                             difference += abs(Int(now[index]) - Int(reference[index]))
                         }
-                        if difference / now.count >= 4 {
+                        // 2026-11-30 时延优化：阈值从 4 降到 2，更敏感，
+                        // 只要画面有轻微变化就认为动作生效了，立即返回。
+                        if difference / now.count >= 2 {
                             return (frame, capturedAt)
                         }
                     }
@@ -354,13 +358,13 @@ DispatchQueue(label: "stdin").async {
             reply("err\tfrontmost is \(front)")
             continue
         }
-        // Frames arrive every 100 ms; a slow frame budget of 2 s covers a
-        // stutter without ever hanging the bot.
+        // Frames arrive every 100 ms; a slow frame budget of 1.5 s covers a
+        // stutter without ever hanging the bot. 2026-11-30 时延优化：从 2s 降到 1.5s。
         let waited: (CVPixelBuffer, Double)?
         if command == "shotc" {
-            waited = store.waitChange(afterMin: after, afterMax: afterMax, timeout: 2.0)
+            waited = store.waitChange(afterMin: after, afterMax: afterMax, timeout: 1.5)
         } else {
-            waited = store.wait(after: after, timeout: 2.0)
+            waited = store.wait(after: after, timeout: 1.5)
         }
         guard let (buffer, capturedAt) = waited else {
             reply("err\tno fresh frame")

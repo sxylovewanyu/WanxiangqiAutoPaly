@@ -1471,7 +1471,7 @@ def capture_screen(output: Path) -> Path:
 
 CAPTURE_SOURCE = ROOT / "tools" / "capture.swift"
 CAPTURE_BINARY = ROOT / ".cache" / "capture"
-CAPTURE_OWNER = "BlueStacks"
+CAPTURE_OWNER = "腾讯应用宝-移动应用引擎"  # 2026-11-30：应用宝 Mac 版运行王者万象棋（ScreenCaptureKit 报告的完整名，CGWindowList 里被截断为“引”）
 
 
 def monotonic_shared() -> float:
