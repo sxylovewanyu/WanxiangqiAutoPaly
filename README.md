@@ -7,7 +7,7 @@
 - macOS（实时截图用 ScreenCaptureKit 助手 `tools/capture.swift`，首次运行时用 `swiftc` 编译到 `.cache/capture`；编译不了时退回系统自带的 `screencapture`）
 - Python 3.9+
 - Tesseract OCR，且安装了简体中文 `chi_sim` 语言数据
-- Pillow、numpy、OpenCV（`requirements.txt` 已包含）
+- Pillow、numpy、OpenCV（运行依赖）和 pytest（测试依赖，均由 `requirements.txt` 安装）
 
 确认 OCR 语言已安装：
 
