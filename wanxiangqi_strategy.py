@@ -42,14 +42,25 @@
        鼠标事件，立即重拍一帧。
     4.5 额外上阵英雄（策略/额外上阵.json，目前是弈星）：四级以前商店出现就买
        一只（每局最多一只，场上/备战席已有就不再买），上阵放到第 5 步
-    4.6 商店里的锦囊牌：每个星级（1星～6星）优先度前四的买下来（2026-11-19
-       用户指定，优先度见 策略/锦囊牌排序_按优先度csv.csv 的“序号”）。
+    4.6 商店里的锦囊牌：优先度前 20 位的买下来（2026-11-30 用户指定，替换
+       2026-11-19 的“每个星级前四”规则；所有锦囊牌在
+       策略/锦囊牌排序_按优先度csv.csv 里整体排一张表，优先度完全按行号）。
        能量不够就不点购买、锁定商店等下一回合；买到的牌下一帧从备战席用掉
-    5. 备战席英雄按使用优先度上阵。优先度和每个英雄的固定席位都读
+    5. 备战席英雄按使用优先度上阵。**2026-11-29 起先于用牌/装备执行**
+       （一回合备战只有 20~50 秒，先有人再谈牌和装备——近几局垫底就是
+       开战时场上只有 0~2 只英雄），且只上必拿英雄和额外英雄（必拿以外
+       照旧由后面的出售步骤卖掉）。优先度和每个英雄的固定席位都读
        策略/固定站位（序号越小越先；席位撞车时落到空闲格，必拿/额外英雄
        的席位优先保留）；这份表为空时退回 必拿英雄.json 的 No1→No4 和
        「位置」段。必拿英雄连着上阵（2026-11-22 用户要求加快）：拖走一只
-       就重截一张、只重读备战席名称，接着拖下一只，不再每只都等一整帧
+       就重截一张、只重读备战席名称，接着拖下一只，不再每只都等一整帧。
+       上阵的两道闸、拖完核对（2026-11-29 实机教训：备战席 OCR 会把
+       镜像迷离瞬时读成“猪八戒/猪人弄”，20:44~20:46 一回合空拖 10+ 次、
+       还把技能牌消耗掉）：镜像/万镜原文的牌永远不当英雄；每回合每名英雄
+       最多拖 3 次；拖完由下一帧顺路看血条核对（目标格出现血条/血条变多
+       才算上成），5 秒没上成**撤回上阵记录**、封 15 秒不再拖。拖前不再
+       截帧做“第二帧复现”复核（B4：同步复核一只要多花约 1 秒，改由拖后
+       顺路核对+次数封顶兜住）
     不论等级，备战席上非必拿英雄都会卖掉（弈星不卖）：席满之后新牌会掉进
     右边“开战后删除”的溢出格，必拿英雄买进来也会被顶掉。
        带“登场/退场”词条的非必拿英雄（表里的 tags）要先上阵再卖：这一帧
@@ -59,6 +70,10 @@
     6. 最后才穿装备牌（物理装→阿轲/裴擒虎，法术装→猪八戒，防御装→猪八戒/
        明世隐，落点用该英雄的固定席位）：买牌、刷新、上阵都做完、没有别的
        动作要做了才穿。
+    开战前收手（2026-11-29 用户要求）：本回合备战超过 60 秒
+    （PREP_LOWVALUE_STOP_SECONDS）就不再开始用牌/升级/卖牌/刷牌/装备，
+    直接去点“准备/开战”——20:37:53 还在关天赋预览、展开商店，20:37:58
+    战斗已经开打。上阵排在收手检查之前，人照常先上齐。
     以上都没有可执行的动作时，点击“准备”（按钮收成剑图标、紧靠右侧时
     点图标，效果一样；识别用 图标/准备/准备就绪1~4.png）。
 
@@ -77,8 +92,13 @@
 `wa.release_match_memory()`——清 OCR/图鉴缓存、让常驻识别进程退场、准备新一局的
 临时状态，最后 gc；只清内存，不删任何文件。
 
-拍卖：对“必拿英雄”以外的英雄牌出价（多张时按 策略/固定站位 的序号挑最靠前的
-一张），价格超过 3 能量即放弃。
+拍卖：有必选的英雄牌（必拿英雄，或还没拥有的弈星）就正常竞拍它——多张时按
+策略/固定站位 的序号挑最靠前的一张，3 能量上限内跟价，超过 3 能量即放弃
+（2026-11-29 用户确认“必选=必拿”：旧规则“必拿一律不拍、只拍非必拿”作废，
+拍卖里见到猪八戒要抢的是它，不是拍大乔）。没有必选牌的场次走**抬价算法**
+（2026-11-29 用户要求）：专挑他人已出价 1 能量的卡（出价按钮下一口 2）
+加价到 2 能量，对方再加价（下一口 ≥ 4）就立刻换另一个目标、以此循环；
+永远只出到 2、被超不跟，不追求赢牌。
 结束时的那一屏（RANKING + “第N名” + 现在退出/继续观战）先记录名次，
 再按“局外·结算选择”点左侧按钮。
 
@@ -139,10 +159,11 @@ SHOP_CLICK_Y = 0.33
 SHOP_CARD_CENTRES = (0.125, 0.375, 0.625, 0.875)
 SHOP_CARD_WINDOW = 0.065
 
-# 商店里的锦囊牌：每个星级（1星～6星）优先度前四的买下来（2026-11-19
-# 用户指定）。优先度看 策略/锦囊牌排序_按优先度csv.csv 的“序号”；秘技、S2
-# 不算星级，不在这条规则里（万镜另有使用规则，见 MIRROR_USE_CARDS）。
-SHOP_EFFECT_TOP_RANK = 4
+# 商店里的锦囊牌：优先度前 20 位的买下来（2026-11-30 用户指定，替换
+# 2026-11-19 的“每个星级序号前四”规则）。策略/锦囊牌排序_按优先度csv.csv
+# 是所有锦囊牌的一张整体排序表，优先度完全按行号（第一行最高），“秘技”
+# “S2”两档也排在表里、只是位次靠后（万镜另有使用规则，见 MIRROR_USE_CARDS）。
+SHOP_EFFECT_TOP_ORDER = 20
 
 
 # ---------------------------------------------------------------------------
@@ -1908,20 +1929,34 @@ ROUND_BAND = (0.44, 0.005, 0.12, 0.037)
 # 放大 1 倍只读出“27s”，放大 3 倍才读出“第2回合”。逐级放大重试，哪一级
 # 先读到算哪一级——实测 1× 能读 50%，补到 4× 能读 66%，再往上几乎不再涨。
 ROUND_OCR_SCALES = (1, 2, 3, 4)
+# read_round 的结果缓存：键是裁剪块像素（同像素同读数，和 annotate_bench 的
+# OCR 缓存同一假设），顶栏没变就不再 OCR。
+_ROUND_CACHE: dict = {}
+_ROUND_CACHE_MAX = 32
 
 
 def read_round(view: Image.Image) -> int | None:
-    """顶栏“第N回合”里的回合数；读不到时返回 None。"""
+    """顶栏“第N回合”里的回合数；读不到时返回 None。
+
+    只读带里**左侧 70%**（“第N回合”那半边）：右侧是倒计时“| 63s”，每秒
+    都在变，还经常把 OCR 的注意力抢走（同一帧放大 1 倍只读出“27s”）。
+    裁掉倒计时后第 1 级放大就能读中，逐级放大只做兜底（2026-11-29 时延
+    分析：read_round 每帧 175ms，一半花在放大重试）。结果按裁剪像素缓存。
+    """
     width, height = view.size
     x, y, w, h = ROUND_BAND
     crop = view.crop(
         (
             int(width * x),
             int(height * y),
-            int(width * (x + w)),
+            int(width * (x + w * 0.7)),
             int(height * (y + h)),
         )
     )
+    key = art.image_key(crop)
+    if key in _ROUND_CACHE:
+        return _ROUND_CACHE[key]
+    result: int | None = None
     for scale in ROUND_OCR_SCALES:
         piece = (
             crop
@@ -1936,8 +1971,14 @@ def read_round(view: Image.Image) -> int | None:
         for text, _, _ in readings:
             match = re.search(r"第\s*(\d{1,2})\s*回", text)
             if match:
-                return int(match.group(1))
-    return None
+                result = int(match.group(1))
+                break
+        if result is not None:
+            break
+    _ROUND_CACHE[key] = result
+    while len(_ROUND_CACHE) > _ROUND_CACHE_MAX:
+        del _ROUND_CACHE[next(iter(_ROUND_CACHE))]
+    return result
 
 
 def level_for_round(rounds: int) -> int:
@@ -2897,7 +2938,9 @@ class Frame:
                     flush=True,
                 )
         else:
-            cropped = wa._capture(self.path, after=wa.capture_deadline(), box=box)
+            cropped = wa._capture(
+                self.path, after=wa.capture_deadline(), box=box, wait_change=True
+            )
             image = Image.open(self.path).convert("RGB")
         # 点击和裁剪永远用同一个框：像素框换成屏幕点数矩形给 click_action/
         # 拖拽用，画面按同一个框裁——两套坐标不会再各算各的。
@@ -3062,6 +3105,12 @@ def bench_hero_order(
         hero = _hero_name(card)
         if not hero:
             continue
+        # 镜像/万镜/无穷镜像这类变身牌永远不进英雄匹配（2026-11-29 实机：
+        # 备战席 OCR 把镜像迷离瞬时读成“猪八戒/猪人弄”，被当成必拿英雄
+        # 反复拖上场）。和出售侧的排除规则一致，按**文字原文**判断。
+        raw = _name(card)
+        if "无穷" in raw or "镜像" in raw or "万镜" in raw:
+            continue
         # 必拿英雄的 OCR 容错照旧；其余英雄必须目录精确匹配——固定站位表里
         # 也有“镜”，“万镜”近似落到它上面时仍然不能当英雄上场。
         if hero not in must and not card.get("catalog_exact"):
@@ -3074,13 +3123,13 @@ def bench_hero_order(
 def shop_effect_top(
     heroes: list[dict[str, Any]], config: dict[str, Any]
 ) -> list[dict[str, Any]]:
-    """商店里“每个星级优先度前四”的锦囊牌（2026-11-19 用户指定要买）。
+    """商店里“优先度前 20 位”的锦囊牌（2026-11-30 用户指定要买）。
 
-    ``策略/锦囊牌排序_按优先度csv.csv`` 按星级分表，表里的“序号”就是同星级
-    里的优先度：只买 1星～6星、序号 ≤ ``SHOP_EFFECT_TOP_RANK`` 的效果牌。
-    “秘技”“S2”两档不是星级，不在这条规则里。
-    排序：高星级先买，同星级按序号先后；买到手的牌下一帧就从备战席用掉，
-    商店没刷新时剩下的还在店里，之后几帧接着买。
+    ``策略/锦囊牌排序_按优先度csv.csv`` 是所有锦囊牌的一张整体排序表：
+    优先度完全按行号（第一行最高），买行号 ≤ ``SHOP_EFFECT_TOP_ORDER``
+    的效果牌（2026-11-30 起替换 2026-11-19 的“每个星级序号前四”规则）。
+    排序：位次靠前的先买；买到手的牌下一帧就从备战席用掉，商店没刷新时
+    剩下的还在店里，之后几帧接着买。
     """
     effects = [hero for hero in heroes if hero.get("kind") == "效果牌"]
     if not effects:
@@ -3091,19 +3140,11 @@ def shop_effect_top(
         info = priority.get(str(hero.get("match_name") or ""))
         if info is None:
             continue
-        star = str(info.get("star") or "")
-        rank = str(info.get("rank") or "").strip()
-        if not star.endswith("星") or not rank.isdigit():
+        order = info.get("order")
+        if not isinstance(order, int) or order >= SHOP_EFFECT_TOP_ORDER:
             continue
-        tier = star[:-1]
-        if not tier.isdigit() or not 1 <= int(tier) <= 6:
-            continue
-        if int(rank) > SHOP_EFFECT_TOP_RANK:
-            continue
-        picked.append(
-            {**hero, "effect_star": int(tier), "effect_rank": int(rank)}
-        )
-    picked.sort(key=lambda card: (-card["effect_star"], card["effect_rank"]))
+        picked.append({**hero, "effect_order": order})
+    picked.sort(key=lambda card: card["effect_order"])
     return picked
 
 
@@ -3461,6 +3502,15 @@ TALENT_CLICK_GUARD_SECONDS = 5.0
 # 牌面一直没变化时最多等 3 秒兜底，免得卡死。
 REFRESH_SETTLE_DISTANCE = 6.0
 REFRESH_SETTLE_TIMEOUT = 3.0
+# 备战段收手（2026-11-29 用户要求“开战前收手”）：备战段实测 20~50 秒不等，
+# 从本回合备战开始算超过这么多秒，就不再开始用牌/刷新/装备这类低价值动作，
+# 直接去点“准备/开战”——20:37:53 还在关天赋预览、展开商店，20:37:58 战斗
+# 已经开打，牌没用完、准备也没点。上阵不算低价值，收手后照样先上人。
+PREP_LOWVALUE_STOP_SECONDS = 60.0
+# 每回合每名英雄最多拖几次上阵（含合成/升星的重复拖）。上阵没有即时反馈，
+# 备战席 OCR 又会把镜像/天赋牌瞬时误读成英雄名（2026-11-29 20:44~20:46
+# 实机“猪八戒”被拖 10+ 次，多数其实是镜像迷离），不封顶就会整回合空拖。
+DEPLOY_TRIES_PER_ROUND = 3
 # 商店折叠时点右下角能量按钮展开（每回合最多试两次，免得一直乱点）。
 # 点完要等它打开，别在同一两帧里就去点“准备/开战”。
 SHOP_EXPAND_TRIES = 2
@@ -3742,10 +3792,23 @@ class Player:
         # 刚点过“购买”的牌：生效与否交给**下一帧顺路核对**（店牌/备战席这一帧
         # 本来就要认），不在点击的同一帧里连拍核对——同步验证让买牌/用牌
         # 慢了 1.5~4 秒（2026-11-29 用户反馈“刷新/购卡/使用卡牌变慢”）。
-        self.pending_buy: dict[str, Any] | None = None
+        # 连着买（C8）时会排多笔：按顺序一笔一笔核对。
+        self.pending_buys: list[dict[str, Any]] = []
         # 拖到英雄身上用掉的锦囊：防“假成功”（拖拽瞬间备战席漏读被报成
         # 已使用、牌其实还在），下一帧顺路看它有没有真消失，还在就封 60 秒。
         self.watch_used: tuple[str, float] | None = None
+        # 刚拖上场的英雄：下一帧顺路看血条有没有出现才算上阵成功（拖拽
+        # 没落进格子、或把镜像/天赋牌误认成英雄拖了出去，都会白拖）。
+        # hero -> (目标格, 拖拽前的血条数, 拖拽时刻, 拖前是否已有棋盘记录)。
+        self.watch_deploy: dict[
+            str, tuple[tuple[int, int] | None, int, float, bool]
+        ] = {}
+        # 每回合每名英雄已经拖过几次上阵：hero -> (回合, 次数)，见
+        # DEPLOY_TRIES_PER_ROUND。
+        self.deploy_tries: dict[str, tuple[int, int]] = {}
+        # 本回合备战段是从什么时候开始的（回合号变化时刷新）；超过
+        # PREP_LOWVALUE_STOP_SECONDS 就收手，见 _prep_running_out。
+        self.prep_since: float = 0.0
         # 本局已经拥有（买到、或看到在备战席/场上）的额外英雄（如弈星）：
         # 每局最多一只，有了就不再买。
         self.extra_owned: set[str] = set()
@@ -3762,6 +3825,9 @@ class Player:
         # 本场拍卖里我们自己出到多少（卡名 → 能量）。按钮显示的是“下一口”，
         # 记着上一口才能分清“自己领先”和“被别人超价”，不会自己给自己加价。
         self.auction_bids: dict[str, int] = {}
+        # 抬价（没有必拿英雄的场次）当前在跟的卡名：出到 2 能量后盯着它，
+        # 被超价就换下一个目标（2026-11-29 用户要求的“抬价算法”）。
+        self.auction_raise_active: str | None = None
         self.last_action = 0.0
         # 读“升级”按钮要走 OCR，两秒看一次就够，不然每帧都多花一次识别。
         self.upgrade_checked_at = 0.0
@@ -3889,6 +3955,7 @@ class Player:
         self.auction_skip.clear()
         self.auction_bids.clear()
         self.auction_nobutton.clear()
+        self.auction_raise_active = None
         # None 表示还没报过：第一帧（哪怕牌面是空的）也要写一行，之后才去重。
         self.auction_listing: str | None = None
         self.auction_skipped: str | None = None
@@ -3898,6 +3965,10 @@ class Player:
         self.refresh_at = 0.0
         self.refresh_before = None
         self.refresh_prev = None
+        self.watch_deploy.clear()
+        self.deploy_tries.clear()
+        self.pending_buys.clear()
+        self.prep_since = 0.0
         self.retake_now = False
         # 上一局“已经上过场”的英雄不能带进新局：否则装备会往已经不在场上的
         # 英雄席位拖、棋盘状态也会缺人（2026-11-18 实机：新局里 dropped 还
@@ -4031,6 +4102,32 @@ class Player:
             self.config, *cell, rng=self.board.rng
         )
 
+    def _field_bar_points(self, view: Image.Image) -> list[tuple[float, float]]:
+        """玩家自己格子里扫到的血条点（排除镜像台/玩家列表）。"""
+        left, right, top, bottom = self._field_bar_bounds()
+        try:
+            return board_heroes(
+                view,
+                top_fraction=top,
+                bottom_fraction=bottom,
+                bar_offset=0.10,
+                left_fraction=left,
+                right_fraction=right,
+            )
+        except Exception:
+            return []
+
+    def _deploy_capped(self, hero: str) -> bool:
+        """这一回合已经为这名英雄拖够 DEPLOY_TRIES_PER_ROUND 次。"""
+        round_number, tries = self.deploy_tries.get(hero, (None, 0))
+        return round_number == self.rounds and tries >= DEPLOY_TRIES_PER_ROUND
+
+    def _note_deploy_try(self, hero: str) -> None:
+        round_number, tries = self.deploy_tries.get(hero, (None, 0))
+        if round_number != self.rounds:
+            round_number, tries = self.rounds, 0
+        self.deploy_tries[hero] = (round_number, tries + 1)
+
     def deploy_hero(
         self,
         frame: Frame,
@@ -4039,14 +4136,31 @@ class Player:
         fixed: tuple[int, int] | None = None,
         detail: str = "",
     ) -> bool:
-        """把英雄拖上场并记进棋盘状态；没有空格时返回 False（不拖）。"""
+        """把英雄拖上场并记进棋盘状态；没拖成返回 False。
+
+        拖完由下一帧顺路核对（watch_deploy，和 pending_buy 同款）：血条
+        出现在目标格/场上血条变多才算上成；5 秒没上成就**撤回棋盘记录**、
+        封 15 秒（2026-11-29 用户要求“复核不过再撤记录”）。拖之前不再
+        截帧做“第二帧复现”复核——那是 2026-11-29 实机“假猪八戒”教训的
+        原方案，同步复核一只要多花约 1 秒；偶发的镜像/天赋牌误认由拖后
+        核对 + 每回合最多 DEPLOY_TRIES_PER_ROUND 次封顶兜住。
+        """
         cell, point = self.deploy_point(hero, fixed)
         if point is None or cell is None:
             self.talk(f"棋盘：没有空闲格了，先不上阵 {hero}")
+            self._block(f"上阵{hero}", 8.0)
+            return False
+        if self._blocked(f"上阵{hero}"):
+            return False
+        if self._deploy_capped(hero):
             return False
         where = f"（第{cell[0]}排第{cell[1]}列）"
         self.talk(f"{detail or '策略：上阵'} {hero}{where}")
+        before = len(self._field_bar_points(frame.view))
+        existed = hero in self.board.heroes
         self.use_bench_card(frame, card, hero, point)
+        self._note_deploy_try(hero)
+        self.watch_deploy[hero] = (cell, before, time.time(), existed)
         quality, faction = self.hero_info(hero)
         self.board.deploy(hero, cell, 1, quality, faction)
         self.board.save(BOARD_STATE_PATH, self.rounds)
@@ -4083,9 +4197,13 @@ class Player:
             cards = bench_cards(fresh, self.config)
             target = None
             for card, hero in bench_hero_order(cards):
-                if hero in must:
-                    target = (card, hero)
-                    break
+                if hero not in must:
+                    continue
+                # 这回合拖够次数/刚被封的跳过，别把 4 秒预算耗在同一只上。
+                if self._blocked(f"上阵{hero}") or self._deploy_capped(hero):
+                    continue
+                target = (card, hero)
+                break
             if target is None:
                 return
             card, hero = target
@@ -5153,7 +5271,7 @@ class Player:
         单击购买没有反馈（2026-11-29 实机“弈星”连点 3 次都没买到），所以
         买牌要验证；但**同帧同步核对**（连拍 2 张截图查备战席/店牌）让一次
         购买拖到 4 秒还多点一下（用户同日反馈“购卡变慢”）。现在只点一次、
-        记进 ``pending_buy``：下一帧的店牌/备战席本来就要认，拿现成读数核对
+        记进 ``pending_buys``：下一帧的店牌/备战席本来就要认，拿现成读数核对
         （零额外截图）；没生效补点一次（第二击），**两次都没买到才放弃或
         锁店**。演练模式没有反馈，点完按买到处理。
         """
@@ -5164,14 +5282,16 @@ class Player:
         if not self.execute:
             return True
         now = time.time()
-        self.pending_buy = {
-            "name": label,
-            "price": price,
-            "energy": energy,
-            "attempts": 1,
-            "clicked_at": now,
-            "started_at": now,
-        }
+        self.pending_buys.append(
+            {
+                "name": label,
+                "price": price,
+                "energy": energy,
+                "attempts": 1,
+                "clicked_at": now,
+                "started_at": now,
+            }
+        )
         return True
 
     def settle_pending_buy(
@@ -5187,7 +5307,7 @@ class Player:
         买牌动画没走完（点完 0.8 秒内）不算数。返回 True 表示这一帧又发了
         鼠标动作（补点/锁店），调用方应当结束本帧。
         """
-        pending = self.pending_buy
+        pending = self.pending_buys[0] if self.pending_buys else None
         if pending is None:
             return False
         name = str(pending["name"])
@@ -5207,7 +5327,7 @@ class Player:
             and any(shop_names)
         )
         if on_bench or left_shop:
-            self.pending_buy = None
+            self.pending_buys.pop(0)
             self._block(f"购买{name}", 3.0)
             self.talk(
                 f"购买 {name} 已生效（牌{'进了备战席' if on_bench else '已离店'}）"
@@ -5237,7 +5357,7 @@ class Player:
                     f"购买 {hit.get('name') or name}",
                 )
                 return True
-        self.pending_buy = None
+        self.pending_buys.pop(0)
         price = pending.get("price")
         energy = pending.get("energy")
         if (
@@ -5251,6 +5371,45 @@ class Player:
         self._block(f"购买{name}", 30.0)
         self.talk(f"购买 {name} 连试 2 次都没生效，本回合先放弃")
         return False
+
+    def buy_remaining_must(self, budget: float = 3.5) -> bool:
+        """连着买店里的必拿英雄（2026-11-29 时延分析的 C8：相邻确定动作合并）。
+
+        买完一张立刻重截一帧、只重认店牌（read_state=False），店里还有
+        买得起的必拿英雄就接着买——省掉每张之间一整轮约 2 秒的全帧识别。
+        每张都照常记进 ``pending_buys``，由接下来的帧顺路核对。店里没有
+        /买不起就收手，交给常规流程（锁店等）。演练模式只点一张。
+        """
+        if not self.execute:
+            return False
+        must = must_heroes()
+        deadline = time.time() + budget
+        bought = False
+        while time.time() < deadline:
+            time.sleep(0.6)  # 买牌动画
+            fresh = Frame(True, read_state=False)
+            heroes = art.shop_heroes(fresh.view, self.shop_slots())
+            hit = next(
+                (
+                    hero
+                    for hero in heroes
+                    if str(hero.get("name") or "") in must
+                ),
+                None,
+            )
+            if hit is None:
+                break
+            name = str(hit["name"])
+            if self._blocked(f"购买{name}"):
+                break
+            price = self.shop_price(fresh, hit)
+            energy = self.energy_now(fresh)
+            if price is not None and energy is not None and energy < price:
+                break
+            self.talk(f"策略④：连着购买必拿英雄 {name}（牌位 {hit['slot']}）")
+            self.buy(fresh, {"x": hit["x"], "text": name}, name, price, energy)
+            bought = True
+        return bought
 
     # -- 商店经济 ---------------------------------------------------------
     def shop_price(self, frame: Frame, hero: dict[str, Any]) -> int | None:
@@ -5355,6 +5514,11 @@ class Player:
         点空白关天赋预览、关阵容面板都会把商店收起，所以备战一进来就检查一次，
         备战席动作做完、轮到买牌时再检查一次；每回合最多补点两次。
         """
+        # 先看商店**开没开**：店牌/概率条一出现就立刻放行（2026-11-29 时延
+        # 分析：原来要等满 1 秒才肯看，实机 24~30 秒的“展开商店”尾巴就是
+        # 这么攒出来的）。等待窗只用来防重复点击。
+        if shop_open(frame):
+            return False
         # 按这一帧的**拍摄时间**判断，不按分析它的时间：动作后下一帧几乎立刻
         # 就截好了，等 OCR 读完再看“现在”会误以为早就过了一秒，其实是刚点完
         # 展开/刷新那一瞬间的旧画面。
@@ -5364,8 +5528,6 @@ class Player:
                 self.hinted.add(key)
                 self.talk("策略：刚点过展开商店，等它打开")
             return True
-        if shop_open(frame):
-            return False
         if not self.shop_settled(frame):
             # 刷新动画里商店会短暂收起，别急着点能量按钮，等新牌摆好。
             key = f"等商店刷新{self.rounds}"
@@ -5438,6 +5600,10 @@ class Player:
             # 上一回合的天赋展示页不会跨回合留着，别拿旧时间戳去点空白。
             self.talent_selected_at = 0.0
             self.expand_wait_until = 0.0
+            # 备战段计时从回合切换算起，见 _prep_running_out（开战前收手）。
+            self.prep_since = time.time()
+        if self.prep_since <= 0:
+            self.prep_since = time.time()
         # 开局左侧“我的/阵容组合”抽屉常是展开的，会挡住备战席和准备按钮，
         # 点战场空白处把它收起来，再按备战流程走。
         if lineup_panel_open(frame.view):
@@ -5481,9 +5647,22 @@ class Player:
             "备战席："
             + ("、".join(_display_name(card) for card in cards) if cards else "空")
         )
+        # 备战席名称行整体读坏（“涪俛/尔由襒弹笠”这类垃圾读数）时提示一次：
+        # 认不出的牌这一帧用不了也卖不了（按用户规则不硬猜、不乱卖），等
+        # 下一帧的干净读数；上阵/用牌都按第二帧复现才动手，不会被垃圾读数
+        # 带偏。
+        unread = sum(1 for card in cards if _name(card) and not card.get("match"))
+        if cards and unread >= max(2, len(cards) - 1):
+            key = f"备战席读坏{self.rounds}"
+            if key not in self.hinted:
+                self.hinted.add(key)
+                self.talk(
+                    f"提示：备战席这帧 {unread}/{len(cards)} 张牌名读坏，"
+                    "等下一帧再认（不硬猜、不乱卖）"
+                )
         # 刚点过的购买顺路核对（2026-11-29）：牌进备战席/离店就记成功，用的是
         # 这一帧现成读数，零额外截图——同步核对会让购卡慢 1.5~4 秒。
-        if self.pending_buy is not None and self.settle_pending_buy(cards):
+        if self.pending_buys and self.settle_pending_buy(cards):
             return True
         # 上一帧拖到英雄身上的锦囊防“假成功”：牌还在备战席说明根本没用出去
         # （拖拽瞬间漏读会报“已使用”），60 秒内不再用它。
@@ -5501,6 +5680,39 @@ class Player:
                     f"{watch_name} 上次拖到英雄身上没有生效（牌还在备战席），"
                     "60 秒内不再用"
                 )
+        # 刚拖上场的英雄顺路核对（2026-11-29）：血条出现在目标格/场上血条
+        # 变多才算上阵成功。1 秒内不看（拖拽动画还没落定），5 秒还没看到
+        # 就当没上成——多半是把镜像/天赋牌误认成英雄拖了出去，或者落点
+        # 没进格子：撤回这一下的棋盘记录、封 15 秒，免得一回合空拖十几次。
+        # 拖前就有记录的（合成/升星的重复拖）不撤记录——英雄本来就还在场上。
+        if self.watch_deploy:
+            bars = None
+            now_ts = time.time()
+            for hero, (cell, before, started_at, existed) in list(
+                self.watch_deploy.items()
+            ):
+                elapsed = now_ts - started_at
+                if elapsed < 1.0:
+                    continue
+                if bars is None:
+                    bars = self._field_bar_points(frame.view)
+                confirmed = len(bars) > before or (
+                    cell is not None
+                    and any(self._bar_in_cell(point, cell) for point in bars)
+                )
+                if confirmed:
+                    del self.watch_deploy[hero]
+                elif elapsed > 5.0:
+                    del self.watch_deploy[hero]
+                    self._block(f"上阵{hero}", 15.0)
+                    if not existed:
+                        self.board.remove(hero)
+                        self.board.save(BOARD_STATE_PATH, self.rounds)
+                    self.talk(
+                        f"提示：{hero} 拖出去后 5 秒内没在目标格看到血条"
+                        "（可能拖的是镜像/天赋牌、或落点没进格子），"
+                        "已撤回上阵记录、15 秒内不再上阵它"
+                    )
 
         # 0. 天赋选完后的单卡预览：整屏只剩刚选中的那一张卡，点空白处关掉
         #    （那张卡只是展示，不关掉会一直挡住备战操作）。卡名能落回目录
@@ -5617,6 +5829,63 @@ class Player:
                 return True
             # 商店看清了：顺手更新剩余能量和锁定状态（状态机 + 日志）。
             self.note_shop_state(frame)
+
+        # 1.5 备战席英雄上场（2026-11-29 提到用牌/装备之前：一回合备战只有
+        #     20~50 秒，先有人再谈牌和装备——近几局垫底的直接原因就是开战时
+        #     场上只有 0~2 只英雄）。按使用优先度：策略/固定站位 的序号
+        #     （没有这份表时退回 阿轲 → 猪八戒 → 明世隐 → 裴擒虎 → 其他）。
+        #     每个英雄都有固定席位：必拿英雄、额外英雄（弈星）优先保留自己
+        #     的席位，撞车时落到空闲格（deploy_point）。每帧只上一个，下一帧
+        #     再从剩下的里挑优先度最高的。**只上必拿英雄和额外英雄**：必拿
+        #     以外的照旧由第 4 步卖掉（用户规则“必拿以外不论等级都会卖掉”），
+        #     不在这一步抢着上场。
+        fixed = fixed_cells()
+        legacy = deploy_cells()
+        for card, hero in bench_hero_order(cards):
+            if hero not in must and hero not in extras:
+                continue
+            if self._blocked(f"上阵{hero}") or self._deploy_capped(hero):
+                continue
+            cell = fixed.get(hero) or legacy.get(hero)
+            if hero in must:
+                where = f"（第{cell[0]}排第{cell[1]}列）" if cell else ""
+                self.talk(f"策略⑤：把必拿英雄 {hero} 拖到战场{where}")
+                if self.deploy_hero(
+                    frame, card, hero, cell, detail="策略⑤：上阵必拿英雄"
+                ):
+                    self.dropped.append(hero)
+                    # 不重新走整帧分析，直接把还剩下的必拿英雄也放上去：
+                    # 每只省掉一次状态识别和商店分析（约 1～2 秒）。
+                    self.deploy_remaining(frame, skip=hero)
+                    return True
+                # 没拖成（第二帧没复现/没有空闲格/本回合拖够次数）：
+                # 换下一张；都没有就落到后面的用牌/商店/装备步骤。
+                continue
+            if cell is None:
+                cell = (extras.get(hero) or {}).get("cell")
+            where = f"（第{cell[0]}排第{cell[1]}列）" if cell else ""
+            self.talk(f"策略：把{hero}拖到战场{where}（其他英雄，排在必拿之后）")
+            if self.deploy_hero(
+                frame, card, hero, cell, detail="策略：上阵其他英雄"
+            ):
+                self._block(f"上阵{hero}", 3.0)
+                self.dropped.append(hero)
+                return True
+
+        # 1.6 开战前收手（2026-11-29 用户要求）：备战超过
+        #     PREP_LOWVALUE_STOP_SECONDS 就不再开始用牌/刷新/装备这类
+        #     低价值动作，直接去点“准备/开战”——20:37:53 还在关天赋预览、
+        #     展开商店，20:37:58 战斗已经开打。人已经在上面那步先上了。
+        if self._prep_running_out():
+            key = f"收手{self.rounds}"
+            if key not in self.hinted:
+                self.hinted.add(key)
+                self.talk(
+                    "策略：本回合备战已 "
+                    f"{max(0.0, time.time() - self.prep_since):.0f} 秒，"
+                    "收手不再用牌/刷新/装备，先点准备/开战"
+                )
+            return self._ready_tail(frame)
 
         # 1. 镜像牌：无穷镜像、万镜（名字完全一致，且要第二帧复现才算）
         for mirror in MIRROR_USE_CARDS:
@@ -5836,7 +6105,7 @@ class Player:
             self.talk("商店：" + "、".join(_shop_text(hero) for hero in heroes))
             # 刚点过的购买：店牌读数也在手上，一起核对（补点第二击/放弃或
             # 锁店都在这里决断）。
-            if self.pending_buy is not None and self.settle_pending_buy(
+            if self.pending_buys and self.settle_pending_buy(
                 cards, heroes, frame
             ):
                 return True
@@ -5871,6 +6140,9 @@ class Player:
                         price,
                         energy,
                     )
+                    # 店里还有买得起的必拿英雄就接着买（C8，省每张之间
+                    # 一整轮全帧识别）。
+                    self.buy_remaining_must()
                     return True
             extra_names = [hero["name"] for hero in heroes if hero["name"]]
             extra_target = extra_buy_candidate(
@@ -5912,7 +6184,7 @@ class Player:
                         # 买牌动画里商店还会短暂显示这张牌，几秒内不再点，免得连买。
                         self._block(f"购买{extra_target}", 3.0)
                     return True
-            # 5.2 商店里的锦囊牌：每个星级优先度前四的买下来（2026-11-19）。
+            # 5.2 商店里的锦囊牌：优先度前 20 位的买下来（2026-11-30）。
             # 能量不够就和必拿英雄一样不点购买、锁定商店，等下一回合再买。
             # 必拿英雄都还买不起时（held_for_money）先不花能量买锦囊。
             effect_target = None
@@ -5937,8 +6209,8 @@ class Player:
                 else:
                     self.talk(
                         f"策略：商店的锦囊牌 {effect_name}"
-                        f"（{effect_target['effect_star']}星优先度"
-                        f"{effect_target['effect_rank']}，在优先度前四）购买"
+                        f"（锦囊牌排序第{effect_target['effect_order'] + 1}位，"
+                        f"在优先度前 20）购买"
                     )
                     if self.buy(
                         frame,
@@ -6030,44 +6302,6 @@ class Player:
                     self.click(frame, wa.refresh_center(self.config), "刷新商店")
                     return True
 
-        # 6. 备战席英雄上场，按使用优先度：策略/固定站位 的序号（没有这份
-        #    表时退回 阿轲 → 猪八戒 → 明世隐 → 裴擒虎 → 其他，2026-11-19
-        #    用户指定）。每个英雄都有固定席位：必拿英雄、额外英雄（弈星）
-        #    优先保留自己的席位，其余英雄按表上的席位，撞车时落到空闲格。
-        #    每帧只上一个，下一帧再从剩下的里挑优先度最高的。
-        fixed = fixed_cells()
-        legacy = deploy_cells()
-        for card, hero in bench_hero_order(cards):
-            cell = fixed.get(hero) or legacy.get(hero)
-            if hero in must:
-                where = f"（第{cell[0]}排第{cell[1]}列）" if cell else ""
-                self.talk(f"策略⑤：把必拿英雄 {hero} 拖到战场{where}")
-                if self.deploy_hero(
-                    frame, card, hero, cell, detail="策略⑤：上阵必拿英雄"
-                ):
-                    self.dropped.append(hero)
-                    # 不重新走整帧分析，直接把还剩下的必拿英雄也放上去：
-                    # 每只省掉一次状态识别和商店分析（约 1～2 秒）。
-                    self.deploy_remaining(frame, skip=hero)
-                return True
-            if self._blocked(f"上阵{hero}"):
-                continue
-            if hero in self.unsellable:
-                # 卖不掉的非必拿英雄（禁止售卖/拖到出售区没反应）：别再把
-                # 它拖上场占格子。它只是卖不掉，留在备战席等玩家处理。
-                continue
-            if cell is None:
-                cell = (extras.get(hero) or {}).get("cell")
-            where = f"（第{cell[0]}排第{cell[1]}列）" if cell else ""
-            self.talk(f"策略：把{hero}拖到战场{where}（其他英雄，排在必拿之后）")
-            if self.deploy_hero(
-                frame, card, hero, cell, detail="策略：上阵其他英雄"
-            ):
-                self._block(f"上阵{hero}", 3.0)
-            else:
-                self._block(f"上阵{hero}", 20.0)
-            return True
-
         # 7. 装备牌（按类型挑英雄：物理→阿轲/裴擒虎，法术→猪八戒，
         #    防御→猪八戒/明世隐；目标席位就是该英雄的固定上阵位置）
         #    排在最后：买牌、刷新、上阵都做完、没有别的动作时再穿装备，
@@ -6104,6 +6338,17 @@ class Player:
                     return True
                 # 没装上：equip_card 已经把这张牌设为 20 秒内不再尝试。
 
+        return self._ready_tail(frame)
+
+    def _prep_running_out(self) -> bool:
+        """本回合备战已经开打到该收手的点了（开战前收手，2026-11-29）。"""
+        return (
+            self.prep_since > 0
+            and time.time() - self.prep_since >= PREP_LOWVALUE_STOP_SECONDS
+        )
+
+    def _ready_tail(self, frame: Frame) -> bool:
+        """准备/开战按钮的处理（没有别的动作、或收手后都会走到这里）。"""
         # 准备按钮缺失期降频轮询（2026-11-29 用户要求）：按钮消失（点完准备
         # 会隐去）时不必每帧都跑模板+OCR，2 秒查一轮就够，日志也安静。
         if time.time() < self.ready_poll_at:
@@ -6243,8 +6488,11 @@ class Player:
         if listing != self.auction_listing:
             self.auction_listing = listing
             self.talk(f"拍卖卡牌：{listing or '（空）'}")
-        # 可选的非必拿英雄按 策略/固定站位 的序号排：序号小的先拍（表里没有
-        # 的英雄排最后，同档保持从左到右）。
+        # 必选的英雄牌 = 必拿英雄 + 还没拥有的额外英雄（弈星，每局一只）：
+        # 拍卖里有就正常竞拍它（3 能量上限内跟价），按 策略/固定站位 的
+        # 序号排、序号小的先拍。2026-11-29 用户确认“必选=必拿”：旧规则
+        # “必拿一律不拍、只拍非必拿”作废——拍卖里见到猪八戒要抢的是它，
+        # 不是拍大乔。没有必选牌的场次走 _auction_raise 抬价。
         order = {
             hero: index for index, hero in enumerate(hero_priority_order())
         }
@@ -6255,19 +6503,16 @@ class Player:
         ):
             name = str(card.get("name") or "")
             category = str(card.get("category") or "")
-            if category == "英雄" and name and name not in must:
-                if name in self.auction_skip:
-                    # 本场拍卖已经放弃过一次，别再点开反复跟价。
-                    continue
-                if name in extras and name in self.extra_owned:
-                    # 弈星每局一只；场上/备战席已经有了，不再拍第二只。
-                    continue
+            if category != "英雄" or not name:
+                continue
+            if name in self.auction_skip:
+                # 本场拍卖已经放弃过一次，别再点开反复跟价。
+                continue
+            if name in must or (name in extras and name not in self.extra_owned):
                 chosen = card
                 break
         if chosen is None:
-            if listing != self.auction_skipped:
-                self.auction_skipped = listing
-                self.talk("拍卖：没有可竞拍的非必拿英雄牌，跳过")
+            self._auction_raise(frame, cards, listing)
             return
 
         label = str(chosen.get("name") or chosen.get("text") or "?")
@@ -6348,6 +6593,138 @@ class Player:
             time.sleep(1.2)
             price = wa.read_bid_price(self._view(frame), self.config)
         self.talk(f"拍卖：{label} 跟价超时，停止（最后出价 {last}）")
+
+    def _auction_click_bid(self, frame: Frame, view: Image.Image, label: str) -> None:
+        """点“出价”按钮（按下一口的价格出价），并记下我们出到多少。"""
+        bid_x, bid_y, bid_width, bid_height = wa.auction_bid_button(
+            self.config, view
+        )
+        wa.click_action(
+            frame.rect,
+            (bid_x + bid_width / 2, bid_y + bid_height / 2),
+            "出价",
+            self.execute,
+            self.owner,
+            detail=f"{label}，2 能量（抬价上限 2）",
+        )
+        self.auction_bids[label] = 2
+        if self.execute:
+            wa.save_auction_bid(label, 2)
+
+    def _auction_raise(
+        self,
+        frame: Frame,
+        cards: list[dict[str, Any]],
+        listing: str,
+    ) -> None:
+        """抬价算法（2026-11-29 用户要求）：没有必选（必拿）英雄牌的场次
+        不追求赢牌。专挑**他人已出价 1 能量**的卡（点开后“出价”按钮的
+        下一口正好是 2）加价到 2 能量；对方再加价（下一口 ≥ 4，即被超）
+        就**立刻**换另一个目标，以此循环。永远只出到 2、被超不跟——和
+        必选牌 3 能量上限的跟价是两套逻辑。自己出过价的卡（含必选牌的
+        跟价）不当抬价目标，不会自己抬自己；1 是没人出价、3 以上已经被
+        抬过，都不碰。整场没有 1 价目标就等下一帧再看。
+        """
+        deadline = time.time() + 45
+
+        def label_of(card: dict[str, Any]) -> str:
+            return str(card.get("name") or card.get("text") or "")
+
+        swept: set[str] = set()
+        stale = 0
+        acted = False
+        label: str | None = None
+        while time.time() < deadline:
+            label = self.auction_raise_active
+            card = None
+            if label is not None:
+                card = next(
+                    (item for item in cards if label_of(item) == label), None
+                )
+                if card is None:
+                    # 这张卡已经不在牌面（拍出/流拍）：换目标。
+                    self.auction_raise_active = None
+                    label = None
+            if label is None:
+                card = next(
+                    (
+                        item
+                        for item in cards
+                        if label_of(item)
+                        and label_of(item) not in self.auction_skip
+                        and label_of(item) not in swept
+                        and wa.load_auction_bid(label_of(item)) is None
+                    ),
+                    None,
+                )
+                if card is None:
+                    if not acted and listing != self.auction_skipped:
+                        self.auction_skipped = listing
+                        self.talk(
+                            "拍卖：没有必拿英雄；也没有他人出价 1 能量的卡"
+                            "可以抬价，等待"
+                        )
+                    return
+                label = label_of(card)
+                swept.add(label)
+            # 点开卡牌才会出现“出价”按钮；按钮上的数字是**下一口**的价格
+            # （1=没人出价，2=对方已出 1，领先时读自己那口 +1，更高=被超）。
+            wa.click_action(
+                frame.rect,
+                card["centre"],
+                "选择拍卖卡牌",
+                self.execute,
+                self.owner,
+                detail=label,
+            )
+            if self.execute:
+                time.sleep(0.6)
+            after = self._view(frame)
+            price = wa.read_bid_price(after, self.config)
+            if self.auction_raise_active != label:
+                # 新目标：只挑对方已出 1 能量的（下一口正好 2）。
+                if price != 2:
+                    continue
+                self.talk(f"拍卖：抬价 {label}（对方已出 1 能量，加价到 2）")
+                self._auction_click_bid(frame, after, label)
+                self.auction_raise_active = label
+                stale = 0
+                acted = True
+                if not self.execute:
+                    return
+                continue
+            # 在跟的目标：下一口 3 = 我们 2 领先；4 及以上 = 对方再加价。
+            if price is None:
+                self.auction_raise_active = None
+                self.talk(f"拍卖：{label} 的拍卖结束（已出价 2 能量）")
+                continue
+            if price >= 4:
+                self.auction_skip.add(label)
+                self.auction_raise_active = None
+                stale = 0
+                self.talk(
+                    f"拍卖：{label} 被对方再加价（按钮下一口 {price}），"
+                    "立刻换下一个目标"
+                )
+                continue
+            if price == 3:
+                stale = 0
+                self.talk(f"拍卖：抬价 {label} 仍领先（已出价 2），等待")
+                time.sleep(1.2)
+                continue
+            # 下一口 ≤ 2：出价没登记或读数滞后。连续两次都这样才补一次，
+            # 免得读数滞后时点出更高的价（自己抬自己，见 auction_decision）。
+            stale += 1
+            if stale >= 2:
+                self.talk(f"拍卖：抬价 {label} 的 2 能量出价没生效，补一次")
+                self._auction_click_bid(frame, after, label)
+                stale = 0
+                acted = True
+                if not self.execute:
+                    return
+            else:
+                time.sleep(1.2)
+        self.talk(f"拍卖：抬价 {label or '？'} 跟进超时，停止")
 
 
 # ---------------------------------------------------------------------------

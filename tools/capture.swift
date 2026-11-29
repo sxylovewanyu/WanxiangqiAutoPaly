@@ -99,6 +99,68 @@ final class FrameStore: NSObject, SCStreamOutput, SCStreamDelegate {
             if !condition.wait(until: deadline) { return nil }
         }
     }
+
+    /// Coarse luminance signature (48×12 grid) used for change detection.
+    private func signature(_ buffer: CVPixelBuffer) -> [UInt8] {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return [] }
+        let width = CVPixelBufferGetWidth(buffer)
+        let height = CVPixelBufferGetHeight(buffer)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+        let bytes = base.assumingMemoryBound(to: UInt8.self)
+        var out = [UInt8]()
+        out.reserveCapacity(48 * 12)
+        for row in 0..<12 {
+            let y = min(height - 1, row * max(1, height / 12) + max(1, height / 24))
+            for col in 0..<48 {
+                let x = min(width - 1, col * max(1, width / 48) + max(1, width / 96))
+                let offset = y * bytesPerRow + x * 4
+                // BGRA
+                let b = Int(bytes[offset])
+                let g = Int(bytes[offset + 1])
+                let r = Int(bytes[offset + 2])
+                out.append(UInt8((b + g + r) / 3))
+            }
+        }
+        return out
+    }
+
+    /// First frame that (a) is new enough and (b) differs from the frame that
+    /// was current when the request arrived (the pre-click scene) — i.e. the
+    /// action's effect has rendered — or the first frame at `afterMax` when
+    /// nothing visibly changed.  This replaces the fixed "sleep so many
+    /// seconds after the click" wait: animations that finish early return
+    /// early (2026-11-29 时延分析的 B5).
+    func waitChange(
+        afterMin: Double, afterMax: Double, timeout: Double
+    ) -> (CVPixelBuffer, Double)? {
+        let deadline = Date(timeIntervalSinceNow: timeout)
+        condition.lock()
+        defer { condition.unlock() }
+        let reference = frame.map { signature($0) } ?? []
+        while true {
+            if let frame, capturedAt >= afterMin {
+                if capturedAt >= afterMax {
+                    return (frame, capturedAt)
+                }
+                if !reference.isEmpty {
+                    let now = signature(frame)
+                    if now.count == reference.count {
+                        var difference = 0
+                        for index in 0..<now.count {
+                            difference += abs(Int(now[index]) - Int(reference[index]))
+                        }
+                        if difference / now.count >= 4 {
+                            return (frame, capturedAt)
+                        }
+                    }
+                }
+            }
+            if stopped != nil { return nil }
+            if !condition.wait(until: deadline) { return nil }
+        }
+    }
 }
 
 func pixelSize(of screen: NSScreen) -> (width: Int, height: Int) {
@@ -226,6 +288,8 @@ Task { @MainActor in
         config.minimumFrameInterval = CMTime(value: 1, timescale: 10)
         config.showsCursor = false
         config.queueDepth = 3
+        // 固定 BGRA：变化检测按 4 字节/像素采样，不猜像素格式。
+        config.pixelFormat = kCVPixelFormatType_32BGRA
         let stream = SCStream(filter: filter, configuration: config, delegate: store)
         try stream.addStreamOutput(
             store, type: .screen, sampleHandlerQueue: DispatchQueue(label: "capture")
@@ -258,20 +322,27 @@ DispatchQueue(label: "stdin").async {
         let parts = line.split(separator: "\t", omittingEmptySubsequences: false)
         let command = parts.first.map(String.init) ?? ""
         if command == "quit" { exit(0) }
-        guard command == "shot", parts.count >= 3 else {
+        // shot\t<path>\t<after>[\t<left>\t<top>\t<width>\t<height>]
+        // shotc\t<path>\t<afterMin>\t<afterMax>[\t<left>\t<top>\t<width>\t<height>]
+        //   shotc = 等画面变化（动作效果一渲染出来就截），到 afterMax 兜底。
+        guard command == "shot" || command == "shotc",
+              parts.count >= (command == "shotc" ? 4 : 3)
+        else {
             reply("err\tbad command")
             continue
         }
         let path = String(parts[1])
         let after = Double(parts[2]) ?? 0
+        let afterMax = command == "shotc" ? (Double(parts[3]) ?? 0) : after
         // Optional "only this part of the screen" rect: left, top, width, height.
+        let cropOffset = command == "shotc" ? 4 : 3
         var crop: (left: Double, top: Double, width: Double, height: Double)?
-        if parts.count >= 7 {
+        if parts.count >= cropOffset + 4 {
             crop = (
-                left: Double(parts[3]) ?? 0,
-                top: Double(parts[4]) ?? 0,
-                width: Double(parts[5]) ?? 0,
-                height: Double(parts[6]) ?? 0
+                left: Double(parts[cropOffset]) ?? 0,
+                top: Double(parts[cropOffset + 1]) ?? 0,
+                width: Double(parts[cropOffset + 2]) ?? 0,
+                height: Double(parts[cropOffset + 3]) ?? 0
             )
         }
         // The window image shows the game even when another app covers it, but
@@ -285,7 +356,13 @@ DispatchQueue(label: "stdin").async {
         }
         // Frames arrive every 100 ms; a slow frame budget of 2 s covers a
         // stutter without ever hanging the bot.
-        guard let (buffer, capturedAt) = store.wait(after: after, timeout: 2.0) else {
+        let waited: (CVPixelBuffer, Double)?
+        if command == "shotc" {
+            waited = store.waitChange(afterMin: after, afterMax: afterMax, timeout: 2.0)
+        } else {
+            waited = store.wait(after: after, timeout: 2.0)
+        }
+        guard let (buffer, capturedAt) = waited else {
             reply("err\tno fresh frame")
             continue
         }

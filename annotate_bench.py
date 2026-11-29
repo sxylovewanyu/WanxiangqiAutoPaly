@@ -757,6 +757,7 @@ class _VisionServer:
     """
 
     def __init__(self, helper: Path) -> None:
+        self.lock = threading.Lock()
         self.process = subprocess.Popen(
             [str(helper), "--serve"],
             stdin=subprocess.PIPE,
@@ -803,23 +804,31 @@ class _VisionServer:
             self.process.kill()
 
 
-_VISION_SERVER: _VisionServer | None = None
+# 常驻助手池（2026-11-29 时延分析）：一次多裁剪的 OCR（备战席三段窗、
+# 局外按钮）拆给多个助手**并行**读，等的时间从“每张一轮来回”变成
+# “最慢的那张”。单张裁剪的请求不受影响。
+_VISION_POOL: "list[_VisionServer]" = []
+_VISION_POOL_SIZE = 2
+_VISION_POOL_INDEX = 0
+_VISION_POOL_LOCK = threading.Lock()
 _VISION_SERVER_FAILED = False
 
 
 def _drop_vision_server(server: _VisionServer) -> None:
-    global _VISION_SERVER
-    if _VISION_SERVER is server:
-        _VISION_SERVER = None
+    with _VISION_POOL_LOCK:
+        if server in _VISION_POOL:
+            _VISION_POOL.remove(server)
     server.close()
 
 
 def stop_vision_server() -> None:
-    """Shut the persistent helper down (tests, or before rebuilding it)."""
-    global _VISION_SERVER, _VISION_SERVER_FAILED
-    if _VISION_SERVER is not None:
-        _VISION_SERVER.close()
-    _VISION_SERVER = None
+    """Shut the persistent helpers down (tests, or before rebuilding them)."""
+    global _VISION_SERVER_FAILED
+    with _VISION_POOL_LOCK:
+        servers = list(_VISION_POOL)
+        _VISION_POOL.clear()
+    for server in servers:
+        server.close()
     _VISION_SERVER_FAILED = False
 
 
@@ -834,34 +843,58 @@ def clear_caches() -> None:
     stop_vision_server()
 
 
-def _vision_server() -> _VisionServer | None:
-    global _VISION_SERVER, _VISION_SERVER_FAILED
-    if _VISION_SERVER is not None and _VISION_SERVER.process.poll() is None:
-        return _VISION_SERVER
-    if _VISION_SERVER is not None:
-        _drop_vision_server(_VISION_SERVER)
-    if _VISION_SERVER_FAILED:
-        return None
-    helper = _vision_helper()
-    if helper is None:
-        return None
-    try:
-        _VISION_SERVER = _VisionServer(helper)
-    except OSError:
-        _VISION_SERVER_FAILED = True
-        return None
-    return _VISION_SERVER
+def _vision_servers(want: int) -> list[_VisionServer]:
+    """取最多 want 个能用的助手（池没满就补起）。"""
+    global _VISION_SERVER_FAILED
+    with _VISION_POOL_LOCK:
+        _VISION_POOL[:] = [
+            server for server in _VISION_POOL if server.process.poll() is None
+        ]
+        while len(_VISION_POOL) < want and not _VISION_SERVER_FAILED:
+            helper = _vision_helper()
+            if helper is None:
+                break
+            try:
+                _VISION_POOL.append(_VisionServer(helper))
+            except OSError:
+                _VISION_SERVER_FAILED = True
+                break
+        return list(_VISION_POOL[:want])
 
 
 def _vision_readings(paths: list[Path]) -> dict[str, str] | None:
-    """Read every image in one helper call; None when Vision is unavailable."""
-    with _OCR_LOCK:
-        server = _vision_server()
-        if server is not None:
+    """Read every image in helper call(s); None when Vision is unavailable.
+
+    多张裁剪拆给池里的多个助手并行读（每个助手一段，谁慢等谁）。
+    """
+    if not paths:
+        return {}
+    servers = _vision_servers(min(max(1, len(paths)), _VISION_POOL_SIZE))
+    if servers:
+        results: dict[str, str] = {}
+        results_lock = threading.Lock()
+        errors: list[Exception] = []
+
+        def read_chunk(server: _VisionServer, chunk: list[Path]) -> None:
             try:
-                return server.request(paths)
-            except (OSError, ValueError, TimeoutError):
+                with server.lock:
+                    part = server.request(chunk)
+                with results_lock:
+                    results.update(part)
+            except (OSError, ValueError, TimeoutError) as exc:
+                errors.append(exc)
                 _drop_vision_server(server)
+
+        threads = [
+            threading.Thread(target=read_chunk, args=(server, paths[index::len(servers)]))
+            for index, server in enumerate(servers)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        if not errors:
+            return results
     # The persistent helper is gone: try a one-shot run before giving up.
     helper = _vision_helper()
     if helper is None:

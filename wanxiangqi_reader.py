@@ -1558,10 +1558,22 @@ class _CaptureServer:
         after: float,
         timeout: float = 8.0,
         crop: tuple[int, int, int, int] | None = None,
+        wait_change: bool = False,
+        after_max: float | None = None,
     ) -> float:
-        """Ask for a frame; ``crop`` is (left, top, width, height) in screen pixels."""
+        """Ask for a frame; ``crop`` is (left, top, width, height) in screen pixels.
+
+        ``wait_change`` 用 ``shotc``：截**动作效果已经渲染出来**的第一帧
+        （画面和请求到达时那一幕不一样），``after_max`` 没变化时兜底。
+        """
         assert self.process.stdin is not None
-        line = f"shot\t{path}\t{after:.6f}"
+        if wait_change:
+            line = (
+                f"shotc\t{path}\t{after:.6f}"
+                f"\t{(after_max if after_max is not None else after):.6f}"
+            )
+        else:
+            line = f"shot\t{path}\t{after:.6f}"
         if crop is not None:
             line += "\t" + "\t".join(f"{value:.0f}" for value in crop)
         self.process.stdin.write(line + "\n")
@@ -1630,21 +1642,32 @@ def _capture_into(
     output: Path,
     after: float,
     crop: tuple[int, int, int, int] | None = None,
+    wait_change: bool = False,
+    after_max: float | None = None,
 ) -> tuple[float, bool]:
     """Capture into ``output``; return (shot time, whether it came pre-cropped)."""
     output.parent.mkdir(parents=True, exist_ok=True)
     server = _capture_server()
     if server is not None:
         try:
-            return server.shot(output, after, crop=crop), crop is not None
+            return (
+                server.shot(
+                    output,
+                    after,
+                    crop=crop,
+                    wait_change=wait_change,
+                    after_max=after_max,
+                ),
+                crop is not None,
+            )
         except CaptureNotFrontmost:
             # 游戏不在最前面：截整屏才能看到压在上面的那个弹窗，别动助手。
-            return _screencapture(output, after), False
+            return _screencapture(output, after_max if wait_change else after), False
         except (OSError, ValueError, TimeoutError):
             # 助手挂了（窗口重开、权限被收回）：丢掉，这一次退回 screencapture，
             # 下一帧会重新启动一个。
             _drop_capture_server()
-    return _screencapture(output, after), False
+    return _screencapture(output, after_max if wait_change else after), False
 
 
 def capture_after(output: Path, after: float) -> float:
@@ -1661,16 +1684,20 @@ def capture_view(
     output: Path,
     after: float,
     box: tuple[int, int, int, int],
+    wait_change: bool = False,
+    after_max: float | None = None,
 ) -> tuple[float, bool]:
     """只截游戏画面那一块（``box`` 是整屏像素 (left, top, right, bottom)）。
 
     返回 (拍摄时刻, 文件是否已经是裁好的游戏画面)。截图助手直接把窗口画面
     里这一块编码出来，Python 不用再解一张 2940×1912 的整屏 png；助手续不上
     （游戏被挡住、助手挂了）时退回 ``screencapture`` 整屏截图，返回 False，
-    调用方自己裁。
+    调用方自己裁。``wait_change`` 见 _CaptureServer.shot。
     """
     crop = (box[0], box[1], box[2] - box[0], box[3] - box[1])
-    return _capture_into(output, after, crop)
+    return _capture_into(
+        output, after, crop, wait_change=wait_change, after_max=after_max
+    )
 
 
 def _screencapture(output: Path, after: float) -> float:

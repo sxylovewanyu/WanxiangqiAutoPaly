@@ -150,10 +150,10 @@ def must_heroes() -> list[str]:
 
 
 def effect_shop_pick(shop: list[str]) -> str | None:
-    """商店里每个星级优先度前四的锦囊牌（2026-11-19 的策略，预测用）。
+    """商店里优先度前 20 位的锦囊牌（2026-11-30 的策略，预测用）。
 
-    和真机走同一份排序表与同一条规则（`shop_effect_top`），只是标注时
-    读不到价格，按“会买”标。
+    和真机走同一份排序表与同一条规则（`shop_effect_top`）：排序表是所有
+    锦囊牌的整体排序，优先度完全按行号。只是标注时读不到价格，按“会买”标。
     """
     cards = [
         {"slot": index, "kind": _card_kind(name), "match_name": name, "x": 0.0}
@@ -199,7 +199,7 @@ def decide_prep(
             return f"购买 {buy}", "四级以后：商店有必拿英雄"
         effect_buy = effect_shop_pick(shop)
         if effect_buy:
-            return f"购买 {effect_buy}", "四级以后：商店有优先度前四的锦囊牌"
+            return f"购买 {effect_buy}", "四级以后：商店有优先度前 20 位的锦囊牌"
         if shop_visible:
             return "刷新商店", "四级以后：商店没有必拿英雄，刷新一次"
     else:
@@ -208,7 +208,7 @@ def decide_prep(
             return f"购买 {buy}", "四级以前：商店有必拿英雄"
         effect_buy = effect_shop_pick(shop)
         if effect_buy:
-            return f"购买 {effect_buy}", "四级以前：商店有优先度前四的锦囊牌"
+            return f"购买 {effect_buy}", "四级以前：商店有优先度前 20 位的锦囊牌"
         deploy = next((n for n in bench if n in must), None)
         if deploy:
             return f"上阵 {deploy}", "四级以前：备战席有必拿英雄，拖到战场"

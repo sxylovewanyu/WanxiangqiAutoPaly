@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import functools
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -207,6 +208,11 @@ def match_art(
     }
 
 
+def image_key(crop: Image.Image) -> tuple:
+    """裁剪块的 (尺寸, 像素哈希)：同像素给同一个键，读数缓存用。"""
+    return (crop.size, hash(crop.tobytes()))
+
+
 def shop_heroes(
     image: Image.Image, slots: list[dict[str, Any]], *, min_score: float = MIN_SCORE
 ) -> list[dict[str, Any]]:
@@ -314,6 +320,26 @@ def clear_caches() -> None:
     """对局结束清理：丢掉图鉴主卡图向量和装备缩略图缓存（下次用时重建）。"""
     _atlas.cache_clear()
     _equipment_icons.cache_clear()
+    _ICON_TEMPLATES.clear()
+
+
+def half_frame(view: Image.Image, half: int = 2) -> np.ndarray:
+    """整帧按 ``1/half`` 缩小的 RGB 矩阵：多个匹配窗口共用一次转换。
+
+    match_equipment_icon 每个扇形窗口都要一次“整帧转矩阵+缩小”（实测
+    0.2 秒级，四个窗口就是四次，2026-11-29 时延分析的 B7），调用方先转
+    一次传进来。
+    """
+    frame = np.asarray(view.convert("RGB"), dtype=np.uint8)
+    width, height = view.size
+    return cv2.resize(
+        frame,
+        (max(1, width // half), max(1, height // half)),
+        interpolation=cv2.INTER_AREA,
+    )
+
+
+_ICON_TEMPLATES: "dict[tuple[str, int], np.ndarray]" = {}
 
 
 def match_equipment_icon(
@@ -324,6 +350,7 @@ def match_equipment_icon(
     half: int = 2,
     threshold: float = ICON_MIN_SCORE,
     margin: float = ICON_MARGIN,
+    small: np.ndarray | None = None,
 ) -> dict[str, Any] | None:
     """在 ``box``（游戏画面像素框）里找一件装备图标。
 
@@ -333,7 +360,8 @@ def match_equipment_icon(
     中心）；没有足够可信的图标时返回 ``None``。
 
     门限之外还要求领先第二名 ``margin``：棋盘/卡面/说明文字上也能蹭到
-    0.5 左右的分数，只靠门限会点错。
+    0.5 左右的分数，只靠门限会点错。``small`` 是 half_frame 的现成结果
+    （多窗共用一次转换）。
     """
     width, height = view.size
     left = max(0, int(round(box[0])))
@@ -343,12 +371,8 @@ def match_equipment_icon(
     if right - left < 8 or bottom - top < 8:
         return None
 
-    frame = np.asarray(view.convert("RGB"), dtype=np.uint8)
-    small = cv2.resize(
-        frame,
-        (max(1, width // half), max(1, height // half)),
-        interpolation=cv2.INTER_AREA,
-    )
+    if small is None:
+        small = half_frame(view, half)
     window = small[
         top // half : max(top // half + 1, bottom // half),
         left // half : max(left // half + 1, right // half),
@@ -362,7 +386,13 @@ def match_equipment_icon(
             side = max(8, int(round(size * width / half)))
             if side > window.shape[0] or side > window.shape[1]:
                 continue
-            template = cv2.resize(icon, (side, side), interpolation=cv2.INTER_AREA)
+            # 同一尺寸的模板每个扇形窗口都要用一次，缓存住（B7）。
+            template = _ICON_TEMPLATES.get((name, side))
+            if template is None:
+                template = cv2.resize(
+                    icon, (side, side), interpolation=cv2.INTER_AREA
+                )
+                _ICON_TEMPLATES[(name, side)] = template
             response = cv2.matchTemplate(window, template, cv2.TM_CCOEFF_NORMED)
             _minimum, peak, _min_location, location = cv2.minMaxLoc(response)
             peak = float(peak)

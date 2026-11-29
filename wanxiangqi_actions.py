@@ -102,6 +102,7 @@ import tempfile
 import time
 import unicodedata
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -573,6 +574,10 @@ DRAG_CAPTURE_GAP_SECONDS = 1.5 * ACTION_CAPTURE_GAP_SECONDS
 # 卡片动画中档，场景切换（准备/开战/结算/匹配）长等。实测画面收敛中位
 # 1.0s、P90 3.4s，0.4 秒一刀切对场景切换不够、对关弹窗又太多。
 CLICK_WAIT_SECONDS = {"short": 0.25, "medium": 0.45, "long": 0.8}
+# wait_change 截帧（2026-11-29 时延分析的 B5）：动作之后不等固定秒数，改截
+# “动作效果已经渲染出来”的第一帧；这个是最早允许截的时刻（渲染至少要一帧），
+# 分档秒数变成兜底上限。
+ACTION_CAPTURE_FLOOR = 0.05
 CLICK_WAIT_LONG_WORDS = (
     "准备",
     "开战",
@@ -2403,9 +2408,11 @@ def equipment_class_priority(
 def load_effect_priority(path: Path) -> dict[str, dict[str, Any]]:
     """Read ``锦囊牌排序_按优先度csv.csv`` into name → row information.
 
-    The file is written in priority order (first row = highest priority), so
-    the row's position is the rank we compare; ``星级`` and ``序号`` are kept
-    for the report.
+    2026-11-30 起这张表是**所有锦囊牌的整体排序**（不再按星级分组）：
+    优先度完全按行号，第一行最高，所以行的位置就是比较用的 rank；
+    ``星级`` 和 ``序号`` 只是照抄进结果、给日志报告用。
+    “秘技”“S2”两档的行没有“置顶”列、比表头少一格（卡牌ID/名称/阵营/
+    效果整体左移一格），名称要按短行读。
     """
     try:
         with path.open(encoding="utf-8-sig", newline="") as handle:
@@ -2427,7 +2434,10 @@ def load_effect_priority(path: Path) -> dict[str, dict[str, Any]]:
     for row in rows[1:]:
         if len(row) <= last:
             continue
-        name = row[name_index].strip()
+        # 少一格的行（“秘技”“S2”）：名称比表头左移一格；星级、序号两列
+        # 在最前面，不受影响。
+        shift = 1 if len(row) == len(header) - 1 else 0
+        name = row[name_index - shift].strip()
         if not name or name in priority:
             continue
         priority[name] = {
@@ -2816,6 +2826,29 @@ def _has_cjk(text: str) -> bool:
     return any(_is_cjk(character) for character in text)
 
 
+def name_cell_mask(
+    image: Image.Image,
+    band: tuple[float, float, float, float],
+    centre: float,
+) -> bytes:
+    """名称条上一张牌那一格的二值化字形掩码（C9：对比“牌还在不在”）。
+
+    ``centre`` 是名称行 OCR 给出的横向中心（图像像素）。只看这一格、按
+    亮度二值化：牌还在时这一格的字形逐位不变（背景动画抖动不进掩码），
+    牌被用掉/换位时整格字形都变。没变就不用重跑 0.26 秒的整条名称行 OCR。
+    """
+    x, y, width, height = band
+    top = round(y * image.height)
+    bottom = round((y + height) * image.height)
+    half = max(24.0, image.width * 0.05)
+    left = max(0, round(centre - half))
+    right = min(image.width, round(centre + half))
+    if right <= left or bottom <= top:
+        return b""
+    cell = image.crop((left, top, right, bottom)).convert("L")
+    return cell.point(lambda value: 255 if value > 170 else 0).tobytes()
+
+
 def read_hand_cards(
     image: Image.Image,
     band: tuple[float, float, float, float],
@@ -3151,7 +3184,9 @@ def choose_selection(
         best = min(effects, key=rank)
         entry = effect_order.get(_matched_name(best))
         if entry:
-            return best, f"锦囊牌排序 {entry['star']}第{entry['rank']}位"
+            # 优先度完全按行号（2026-11-30）：报的是表里的位次，星级只是
+            # 附注（“秘技”“S2”档的“序号”列会重新计数，不能当位次用）。
+            return best, f"锦囊牌排序第{entry['order'] + 1}位（{entry['star']}）"
         return options[0], "锦囊牌不在排序表里，选第一张"
 
     equipment_options = [
@@ -3641,11 +3676,17 @@ def new_capture_path() -> Path:
 
 
 def _capture(
-    path: Path, after: float = 0.0, box: tuple[int, int, int, int] | None = None
+    path: Path,
+    after: float = 0.0,
+    box: tuple[int, int, int, int] | None = None,
+    wait_change: bool = False,
 ) -> bool:
     """截一张画面到 ``path``；``box`` 给了就只截游戏画面那一块。
 
     ``after`` 见 ``capture_after``：动作之后拍的那一帧一定晚于动作本身。
+    ``wait_change``（2026-11-29 时延分析的 B5）：刚做完动作时，不等固定
+    秒数，改截“动作效果已经渲染出来”的第一帧——``after`` 退居兜底上限，
+    最早不早于动作 + ACTION_CAPTURE_FLOOR。没有待生效动作时照旧。
     拍摄时刻记在 ``last_capture_time()`` 里，截图助手用它判断这一帧够不够新。
 
     返回 True 表示文件已经是裁好的游戏画面（截图助手只编码那一块）；False
@@ -3653,11 +3694,19 @@ def _capture(
     所以调用方只需要看这个返回值。
     """
     global _LAST_CAPTURE, _LAST_CAPTURE_TIME
+    use_change = wait_change and _LAST_ACTION_AT > 0 and after > _LAST_ACTION_AT
     if box is None:
         _LAST_CAPTURE_TIME = capture_after(path, after)
         cropped = False
     else:
-        _LAST_CAPTURE_TIME, cropped = capture_view(path, after, box)
+        floor = _LAST_ACTION_AT + ACTION_CAPTURE_FLOOR if use_change else after
+        _LAST_CAPTURE_TIME, cropped = capture_view(
+            path,
+            floor,
+            box,
+            wait_change=use_change,
+            after_max=after if use_change else None,
+        )
     # 记下这一张：紧接着的动作“前”截图直接复用它，省一次约 0.3 秒的截图。
     _LAST_CAPTURE = (path, time.monotonic(), box if cropped else None)
     return cropped
@@ -4075,6 +4124,13 @@ def selection_action(
         delay = hand_use_delay(config)
         deadline = time.monotonic() + delay
         options: list[dict[str, Any]] = []
+        hand = hand_band(config)
+        # 这张牌名称格的字形掩码（拖拽前那一幕）：轮询时先比掩码，这一格
+        # 还是原样就说明牌还在，不必重跑 0.26 秒的名称行 OCR（C9）。跳检
+        # 最多连续 1 次、截止前一定 OCR 复核一次：掩码只是省算力，不能把
+        # “已经用掉”永远看漏。
+        strip_before = name_cell_mask(image, hand, float(card["centre"]))
+        skipped = False
         while True:
             image = open_view(recapture(), box)
             # 这次重截就是“用牌”动作之后的画面：动作“后”截图直接复用它。
@@ -4087,7 +4143,18 @@ def selection_action(
             # 不在同帧多等 0.6 秒再核对一次（2026-11-29 用户反馈用牌变慢）：
             # 偶发的“假成功”（拖拽瞬间漏读备战席）由策略层下一帧顺路监视，
             # 牌还在备战席就封 60 秒不再用。
-            remaining = read_hand_cards(image, hand_band(config), load_catalogs())
+            now = time.monotonic()
+            if (
+                not skipped
+                and now < deadline
+                and name_cell_mask(image, hand, float(card["centre"]))
+                == strip_before
+            ):
+                skipped = True
+                time.sleep(min(0.15, deadline - now))
+                continue
+            skipped = False
+            remaining = read_hand_cards(image, hand, load_catalogs())
             if not any(_same_card_name(card.get("text"), used) for card in remaining):
                 print(f"已使用“{used}”（拖到战场后从备战席消失，没有选择界面）。")
                 return {"use": card, "options": []}
@@ -4969,7 +5036,13 @@ def equipment_fan_options(
     """
     width, height = view.size
     options: list[dict[str, Any]] = []
-    for position, (dx, dy) in enumerate(offsets, start=1):
+    # 2026-11-29 时延分析的 B7：整帧只转一次小图（原先每个窗口都转一遍，
+    # 0.2 秒级 ×4），四个扇形窗口并行匹配（matchTemplate 放 GIL）。
+    small = art.half_frame(view)
+    jobs = list(enumerate(offsets, start=1))
+
+    def scan(job: tuple[int, tuple[float, float]]) -> tuple[int, Any]:
+        position, (dx, dy) = job
         x, y = point[0] + dx, point[1] + dy
         box = (
             (x - FAN_SEARCH_X) * width,
@@ -4977,9 +5050,18 @@ def equipment_fan_options(
             (x + FAN_SEARCH_X) * width,
             (y + FAN_SEARCH_Y) * height,
         )
-        found = art.match_equipment_icon(
-            view, box, sizes=FAN_ICON_SIZES, threshold=threshold, margin=margin
+        return position, art.match_equipment_icon(
+            view,
+            box,
+            sizes=FAN_ICON_SIZES,
+            threshold=threshold,
+            margin=margin,
+            small=small,
         )
+
+    with ThreadPoolExecutor(max_workers=max(1, len(jobs))) as pool:
+        scanned = list(pool.map(scan, jobs))
+    for position, found in scanned:
         if found is None:
             continue
         duplicate = any(
