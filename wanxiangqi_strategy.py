@@ -337,8 +337,12 @@ def fixed_tags(hero: str) -> tuple[str, ...]:
 
 
 def hero_priority_order() -> list[str]:
-    """英雄优先度：固定站位表的序号在前，没有这份表时退回必拿英雄顺序。"""
-    return fixed_priority() or must_heroes()
+    """英雄优先度：统一读 策略/固定站位（必拿英雄 No1→No4 兜底）。
+
+    选择框、拍卖、备战上阵都用这一份；读取逻辑在
+    ``wanxiangqi_actions.unified_hero_priority``，避免再出现多套顺序。
+    """
+    return list(wa.unified_hero_priority())
 
 
 # 有这两个词条之一的非必拿英雄，卖掉之前要先上阵：登场效果在打出时触发，
@@ -3511,12 +3515,9 @@ class Player:
         self.execute = execute
         self.owner = wa.WINDOW_OWNER if execute else None
         self.config = wa.load_config()
-        # 锦囊/兑换券的选择界面读 config 里的 hero_priority：把
-        # 策略/固定站位的序号顺序注入进去（固定站位表不存在时保持原配置）。
-        # 拍卖选卡在 auction_step 里直接用 hero_priority_order() 排序。
-        priority = fixed_priority()
-        if priority:
-            self.config.setdefault("selection", {})["hero_priority"] = priority
+        # 选择框/拍卖/备战席的英雄优先度统一从 策略/固定站位 读
+        # （wanxiangqi_actions.unified_hero_priority），不再往 config 里注入
+        # 或各维护一份短表。
         self.catalogs = wa.load_catalogs()
         self.dropped: list[str] = []
         # 这一局场上的棋盘状态：开局清空，每回合开战前按画面更新等级。
@@ -5020,7 +5021,8 @@ class Player:
         """备战画面上压着的锦囊选择框：按优先度点一张，点了返回 True。
 
         只在读不到回合号、也没认出局外画面的帧上调用（选择框把顶栏盖住了）。
-        英雄三选一先挑必拿英雄（``selection.hero_priority``），都不在就选第一张；
+        英雄三选一先按 策略/固定站位 的序号挑（wa.unified_hero_priority），
+        一个都不在就选第一张；
         效果牌三选一按锦囊牌排序表；基础装备四选一（精选武装）按 ``策略/装备``
         的“装备类型”给场上英雄挑（见 ``wa.choose_equipment_selection``）。
         点完歇几秒再看下一帧，免得连点两张。

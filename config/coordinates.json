@@ -16,12 +16,6 @@
    ]
   },
   "click_y": 0.2865,
-  "hero_priority": [
-   "阿轲",
-   "明世隐",
-   "猪八戒",
-   "裴擒虎"
-  ],
   "effect_priority_csv": "策略/锦囊牌排序_按优先度csv.csv"
  },
  "hand": {
@@ -97,12 +91,6 @@
    "英雄": 4,
    "天赋牌": 6
   },
-  "hero_priority": [
-   "明世隐",
-   "猪八戒",
-   "阿轲",
-   "裴擒虎"
-  ],
   "default_cap": 4,
   "poll_seconds": 1.0,
   "timeout_seconds": 60,

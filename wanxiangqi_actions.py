@@ -364,7 +364,6 @@ DRAG_SECONDS = 0.28
 # 三张都读得出来，也不会碰到卡面下方的说明文字（在 0.41 以下）。
 SELECTION_BAND = (0.0, 0.25, 1.0, 0.15)
 SELECTION_CLICK_Y = 0.2865
-SELECTION_HERO_PRIORITY = ("阿轲", "明世隐", "猪八戒", "裴擒虎")
 SELECTION_EFFECT_CSV = ROOT / "策略" / "锦囊牌排序_按优先度csv.csv"
 
 # Fallbacks when config/coordinates.json has no ``hand`` block: the name strip
@@ -407,9 +406,6 @@ AUCTION_PRICE_REGION = (0.818, 0.903, 0.036, 0.047)
 AUCTION_STATUS_REGION = (0.78, 0.08, 0.22, 0.10)
 AUCTION_CAPS = {"英雄": 4, "天赋牌": 6}
 AUCTION_DEFAULT_CAP = 4
-# Heroes are wanted in this order when auction picks a card on its own; any
-# card not called here is left to others.  Talents follow 天赋牌排序.
-AUCTION_HERO_PRIORITY = ("明世隐", "猪八戒", "阿轲", "裴擒虎")
 AUCTION_POLL_SECONDS = 1.0
 AUCTION_TIMEOUT_SECONDS = 60.0
 AUCTION_START_TIMEOUT_SECONDS = 120.0
@@ -1783,12 +1779,70 @@ def effect_dialog_title_visible(image: Image.Image) -> bool:
     )
 
 
+FIXED_POSITION_PATH = ROOT / "策略" / "固定站位"
+MUST_HEROES_PATH = ROOT / "策略" / "必拿英雄.json"
+
+
+def unified_hero_priority() -> tuple[str, ...]:
+    """英雄优先度的**唯一来源**：策略/固定站位的序号顺序。
+
+    README 声明过“序号统一收敛到 策略/固定站位”，但以前代码里还留着
+    选择框（阿轲→明世隐→猪八戒→裴擒虎）和拍卖（明世隐→猪八戒→阿轲→
+    裴擒虎）两套互不相同的硬编码兜底。表为空/加载失败时行为会静默改变。
+    这里统一读固定站位；文件坏了/为空才退到 必拿英雄.json 的 No1→No4；
+    两个都读不到返回空元组（调用方按“没有优先度”处理，不猜第三套顺序）。
+    """
+    entries: list[tuple[int, str]] = []
+    try:
+        raw = json.loads(FIXED_POSITION_PATH.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        raw = None
+    if isinstance(raw, list):
+        for index, item in enumerate(raw):
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip()
+            if not name:
+                continue
+            try:
+                order = int(item.get("序号", index + 1))
+            except (TypeError, ValueError):
+                order = index + 1
+            entries.append((order, name))
+    if entries:
+        entries.sort(key=lambda pair: pair[0])
+        result: list[str] = []
+        seen: set[str] = set()
+        for _order, name in entries:
+            if name in seen:
+                continue
+            seen.add(name)
+            result.append(name)
+        return tuple(result)
+    try:
+        data = json.loads(MUST_HEROES_PATH.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return ()
+    if not isinstance(data, dict):
+        return ()
+    keys = sorted(
+        (key for key in data if re.fullmatch(r"No\d+", str(key))),
+        key=lambda key: int(str(key)[2:]),
+    )
+    return tuple(
+        str(data[key]).strip()
+        for key in keys
+        if isinstance(data.get(key), str) and str(data[key]).strip()
+    )
+
+
 def hero_priority(config: dict[str, Any]) -> list[str]:
-    selection = config.get("selection") or {}
-    values = selection.get("hero_priority")
-    if not values:
-        return list(SELECTION_HERO_PRIORITY)
-    return [str(value) for value in values]
+    """选择框挑英雄的优先度：统一走 unified_hero_priority()。
+
+    ``config`` 只为兼容旧调用签名保留；``selection.hero_priority`` 那份
+    旧表不再读取（2026-11-29 统一到 策略/固定站位）。
+    """
+    return list(unified_hero_priority())
 
 
 def hand_band(config: dict[str, Any]) -> tuple[float, float, float, float]:
@@ -2005,11 +2059,12 @@ def auction_cap(config: dict[str, Any], category: str | None) -> int:
 
 
 def auction_hero_priority(config: dict[str, Any]) -> tuple[str, ...]:
-    """Heroes auction bids on when no card is named, highest first."""
-    values = auction_block(config).get("hero_priority")
-    if isinstance(values, list) and values:
-        return tuple(str(value) for value in values)
-    return AUCTION_HERO_PRIORITY
+    """拍卖自动选卡的英雄优先度：和选择框/备战席共用同一份顺序。
+
+    ``config`` 只为兼容旧调用签名保留；``auction.hero_priority`` 的旧表
+    不再读取（2026-11-29 统一到 策略/固定站位，必拿英雄兜底）。
+    """
+    return unified_hero_priority()
 
 
 def auction_poll_seconds(config: dict[str, Any]) -> float:
@@ -3690,8 +3745,9 @@ def selection_action(
 
     The dialog reuses the shop-card layout, so the option names are read from
     a narrow band and matched against the card catalogs.  Hero choices follow
-    ``selection.hero_priority`` (阿轲 → 明世隐 → 猪八戒 → 裴擒虎, else the
-    first card); 锦囊牌 choices follow ``策略/锦囊牌排序_按优先度csv.csv``;
+    英雄候选按 ``策略/固定站位`` 的序号顺序（必拿英雄 No1→No4 兜底，见
+    ``unified_hero_priority``），都不在就选第一张；锦囊牌 choices follow
+    ``策略/锦囊牌排序_按优先度csv.csv``;
     基础装备四选一（精选武装）follows ``策略/装备`` 的“装备类型”。
     Nothing is clicked when the dialog cannot be recognized.
 
@@ -4100,6 +4156,9 @@ def choose_auction_card(
     if chooser is None:
         chooser = random.choice
     heroes = [card for card in cards if card.get("category") == "英雄"]
+    # 优先度是主序，OCR 是否精确只是次一级：高优先度英雄被读错一个字，
+    # 也要压过低优先度英雄的精确读数（固定站位表有 80+ 个英雄，先跑完
+    # 所有 exact 再跑 fuzzy 会让 #70 的精确卡抢掉 #3 的错字卡）。
     for index, hero in enumerate(hero_priority):
         key = normalize(hero)
         exact = [
@@ -4110,8 +4169,6 @@ def choose_auction_card(
         ]
         if exact:
             return exact[0], f"英雄优先度第{index + 1}位"
-    for index, hero in enumerate(hero_priority):
-        key = normalize(hero)
         near = [
             card
             for card in heroes
