@@ -1,0 +1,6028 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""按“策略/”里的规则自动打一局王者万象棋（默认只演练，加 --execute 才操作）。
+
+画面状态识别（在 画面当前状态确认/ 的训练帧上验证）：
+
+    拍卖       右下按钮区饱和度 S < 120，且画面有拍卖的正面证据
+                （顶栏“拍卖开启/预览/等待其他玩家战斗结束/出价”、白色选卡框、
+                 顶部 4～6 张待拍卡，或准备相位的三角台座）
+    强化选择   中部三卡区近黑(V<30)占比 >= 0.28（升级后的天赋三选一同版式）
+    战斗       备战席顶边 bench_top >= 0.845（备战席卡牌变小）
+    备战       其余
+    前两条之前先排除“商店展开的页面”：右侧中部有圆形刷新按钮
+    （2026-11-22 用户给的区别方法）或底部有“当前概率”条就不算强化选择/拍卖。
+
+    对局准备   本局还没开始（角色选择 / 等待开局 / 加载中 / 开局装备投放）
+    局外       大厅、匹配、结算、翻牌、名次一览
+                这两类没有顶部“第N回合”，也不看颜色，只认按钮上的文字；
+                有“第N回合”的帧一律按上面的局内规则判。
+
+备战动作按策略顺序执行，每一步只做一个动作，然后重新截图判断：
+    0. 左侧“我的/阵容组合”抽屉展开（官方/玩家/我的三个页签）→ 点战场空白处关掉
+    0. 天赋选完后的单卡预览（整屏只剩一张天赋牌）→ 点战场空白处关掉
+    1. 备战席的镜像牌：先「无穷镜像」，再「万镜」（棋手镜的秘技牌，复制场上
+       4 张英雄）。名字必须完全一致，OCR 只读到两字的“镜像”时不使用
+    2. 能量够升级就点“升级”（等级四以前；等级四以后不再买等级）。
+       等级读商店“当前概率”条，不按回合推算：第 9 回合实际可能只有 3 级
+    3. 备战席的锦囊牌（性质见 策略/锦囊牌性质.json）：
+       - 立即生效：拖到战场就完成；
+       - 二次选择：拖下去弹出候选牌，按“张数/选取”选完才算用完；
+       - 指定目标：描述要求“指定1名英雄”，按牌面限制（阵营/品阶/最低等级）
+         先筛，再按必拿优先度、等级高者优先，把牌拖到该英雄身上。
+       选择界面按锦囊牌优先度点选。
+    4. 商店里的必拿英雄（等级四以前直接买；等级四以后没有就一直刷新：
+       先花“免费刷新 ×N”的免费次数，再按剩余能量 < 4 停手；
+       读不到剩余能量也不刷，绝不盲花能量）。
+       店牌是什么英雄按**卡图拟合**认（wanxiangqi_art，图鉴/*/XX_主卡图），
+       不再读牌名；效果牌/装备牌会认成自己的种类，不会被当成英雄买掉。
+       刷新后等牌面真的换好（卡图指纹变了且这一帧四张牌认得出；商店
+       折叠时看连续两帧一样）再分析，不按固定秒数干等。展开商店后至少
+       两张牌认不出、或者至少三张分数低于 0.5，这一帧就作废：不发任何
+       鼠标事件，立即重拍一帧。
+    4.5 额外上阵英雄（策略/额外上阵.json，目前是弈星）：四级以前商店出现就买
+       一只（每局最多一只，场上/备战席已有就不再买），上阵放到第 5 步
+    4.6 商店里的锦囊牌：每个星级（1星～6星）优先度前四的买下来（2026-11-19
+       用户指定，优先度见 策略/锦囊牌排序_按优先度csv.csv 的“序号”）。
+       能量不够就不点购买、锁定商店等下一回合；买到的牌下一帧从备战席用掉
+    5. 备战席英雄按使用优先度上阵。优先度和每个英雄的固定席位都读
+       策略/固定站位（序号越小越先；席位撞车时落到空闲格，必拿/额外英雄
+       的席位优先保留）；这份表为空时退回 必拿英雄.json 的 No1→No4 和
+       「位置」段。必拿英雄连着上阵（2026-11-22 用户要求加快）：拖走一只
+       就重截一张、只重读备战席名称，接着拖下一只，不再每只都等一整帧
+    不论等级，备战席上非必拿英雄都会卖掉（弈星不卖）：席满之后新牌会掉进
+    右边“开战后删除”的溢出格，必拿英雄买进来也会被顶掉。
+       带“登场/退场”词条的非必拿英雄（表里的 tags）要先上阵再卖：这一帧
+       拖上场触发登场，下一帧从场上拖到左右出售区，卖出时触发退场；没有
+       这两个词条的照旧直接从备战席拖去出售区。
+    拍卖选卡和锦囊/兑换券挑英雄也按 策略/固定站位 的序号（序号小的优先）。
+    6. 最后才穿装备牌（物理装→阿轲/裴擒虎，法术装→猪八戒，防御装→猪八戒/
+       明世隐，落点用该英雄的固定席位）：买牌、刷新、上阵都做完、没有别的
+       动作要做了才穿。
+    以上都没有可执行的动作时，点击“准备”（按钮收成剑图标、紧靠右侧时
+    点图标，效果一样；识别用 图标/准备/准备就绪1~4.png）。
+
+棋盘状态（日志/棋盘状态.json）：开局清空，记录场上英雄的位置/等级/品阶/阵营；
+每回合开战前按血条上方的等级徽章更新一次。必拿英雄和额外上阵英雄用写死的
+席位，其他上阵英雄随机落到空闲格（必拿英雄的固定席位始终保留）。
+
+对局准备 / 局外也会自动往下走：公告/活动弹窗点 X，启动页点“点击进入游戏”，
+大厅点“开始游戏”，匹配页点“开始匹配”，匹配成功点“确定”，角色选择点
+“确定”；被淘汰/最终结算点“立即结算/现在退出”（同时记录名次），翻牌点左侧
+奖励卡，翻完点“下一步”，名次一览点“再来一局”。等待开局、加载中、开局装备投放
+这三屏只等不点。结算点击后名次还挂在屏幕上的过渡帧（既没有“第N回合”也没有认出
+按钮）也只等不点、不会退出——一局走完会自动匹配下一局。
+同一个按钮 3 秒内不会连点两次（翻牌连点会多翻一张）。
+**每局结束清理内存**（2026-11-21 用户要求）：新一局开始（认到角色选择）时调用
+`wa.release_match_memory()`——清 OCR/图鉴缓存、让常驻识别进程退场、准备新一局的
+临时状态，最后 gc；只清内存，不删任何文件。
+
+拍卖：对“必拿英雄”以外的英雄牌出价（多张时按 策略/固定站位 的序号挑最靠前的
+一张），价格超过 3 能量即放弃。
+结束时的那一屏（RANKING + “第N名” + 现在退出/继续观战）先记录名次，
+再按“局外·结算选择”点左侧按钮。
+
+每一条真正发出去的鼠标指令都会追加到 日志/自动执行记录.log（带回合/阶段），
+对局开始和结束也各记一行。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import random
+import re
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+from PIL import Image
+
+import wanxiangqi_actions as wa
+import wanxiangqi_art as art
+
+ROOT = Path(__file__).resolve().parent
+MUST_PATH = ROOT / "策略" / "必拿英雄.json"
+EXTRA_PATH = ROOT / "策略" / "额外上阵.json"
+FIXED_POSITION_PATH = ROOT / "策略" / "固定站位"
+EFFECT_NATURE_PATH = ROOT / "策略" / "锦囊牌性质.json"
+BOARD_STATE_PATH = ROOT / "日志" / "棋盘状态.json"
+TEMPLATES = ROOT / "config" / "templates"
+
+STATE_AUCTION = "拍卖"
+STATE_TALENT = "强化选择"
+STATE_BATTLE = "战斗"
+STATE_PREP = "备战"
+STATE_OVER = "结束"
+STATE_PREGAME = "对局准备"
+STATE_LOBBY = "局外"
+
+# 备战席上可以直接用的镜像牌，按使用优先度排列：无穷镜像先、万镜后。
+# 名字必须和 OCR 读数完全一致；两字的“镜像”（常是“镜像迷离”被读成前缀）
+# 不在里面，任何阶段都不用。万镜是棋手镜的秘技牌：用 4 张镜像后获得，
+# 拖到战场会随机复制场上 4 张不同的英雄牌，和无穷镜像一样拖下去就生效。
+MIRROR_USE_CARDS = ("无穷镜像", "万镜")
+
+# 先上阵再出售的英雄：场上出售失败（没找到英雄/拖到出售区又退回备战席）时，
+# 下一帧再试；连试这么多次还不成，才记为不可出售，免得同一只英雄卡住整个
+# 备战流程（2026-11-28 马可波罗、庄周就是因为一次失败就被永久跳过）。
+PENDING_SALE_TRIES = 3
+
+# 商店牌名的窄条（整帧归一化 x, y, w, h）。牌面名称行位于四张大卡的下缘。
+SHOP_NAME_BAND = (0.02, 0.30, 0.84, 0.10)
+SHOP_CLICK_Y = 0.33
+# 四张牌名在窄条里的横向中心（商店牌位是固定的四等分），以及补读时每条
+# 窄窗的半宽。整条带一起读会漏掉压在亮背景上的名字，按牌位裁窄才能读全。
+SHOP_CARD_CENTRES = (0.125, 0.375, 0.625, 0.875)
+SHOP_CARD_WINDOW = 0.065
+
+# 商店里的锦囊牌：每个星级（1星～6星）优先度前四的买下来（2026-11-19
+# 用户指定）。优先度看 策略/锦囊牌排序_按优先度csv.csv 的“序号”；秘技、S2
+# 不算星级，不在这条规则里（万镜另有使用规则，见 MIRROR_USE_CARDS）。
+SHOP_EFFECT_TOP_RANK = 4
+
+
+# ---------------------------------------------------------------------------
+# 策略数据
+# ---------------------------------------------------------------------------
+
+
+def _must_data() -> dict[str, Any]:
+    try:
+        return json.loads(MUST_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"无法读取 {MUST_PATH}: {exc}") from exc
+
+
+def must_heroes() -> list[str]:
+    """策略/必拿英雄.json 里的英雄名（按 No1 → No4）。"""
+    data = _must_data()
+    ordered = [data[key] for key in sorted(data) if isinstance(data.get(key), str)]
+    return ordered
+
+
+_CN_DIGITS = {
+    "一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
+    "六": 6, "七": 7, "八": 8, "九": 9,
+}
+_CELL_PATTERN = re.compile(
+    r"([一二三四五六七八九\d]+)\s*排\s*[,，]?\s*([一二三四五六七八九\d]+)\s*列?"
+)
+_CELL_PAIR = re.compile(r"^\s*(\d+)\s*[,，]\s*(\d+)\s*$")
+
+
+def _cell_number(text: str) -> int | None:
+    text = text.strip()
+    if text.isdigit():
+        return int(text)
+    return _CN_DIGITS.get(text)
+
+
+def deploy_cells() -> dict[str, tuple[int, int]]:
+    """必拿英雄的上阵席位：必拿英雄.json 的「位置」段，“四排六列”或“4,6”。
+
+    行、列都从 1 开始，行 1 是离备战席最远的前排（见 config 的 battlefield.cells）。
+    """
+    data = _must_data()
+    raw = data.get("位置")
+    if not isinstance(raw, dict):
+        return {}
+    cells: dict[str, tuple[int, int]] = {}
+    for hero, spec in raw.items():
+        if not isinstance(hero, str) or not isinstance(spec, str):
+            continue
+        match = _CELL_PATTERN.search(spec) or _CELL_PAIR.match(spec)
+        if match is None:
+            continue
+        row = _cell_number(match.group(1))
+        column = _cell_number(match.group(2))
+        if row and column:
+            cells[hero] = (row, column)
+    return cells
+
+
+def extra_heroes() -> dict[str, dict[str, Any]]:
+    """策略/额外上阵.json：等级上限以前看到就买一只、拖到指定席位的英雄。
+
+    返回 ``{英雄名: {"cell": (行, 列) | None, "max_level": int}}``。
+    文件不存在时返回空字典（这组规则是可选的）。
+    """
+    try:
+        data = json.loads(EXTRA_PATH.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"无法读取 {EXTRA_PATH}: {exc}") from exc
+    raw = data.get("英雄")
+    if not isinstance(raw, dict):
+        return {}
+    extras: dict[str, dict[str, Any]] = {}
+    for name, spec in raw.items():
+        if not isinstance(name, str):
+            continue
+        if isinstance(spec, str):
+            spec = {"位置": spec}
+        if not isinstance(spec, dict):
+            continue
+        cell = None
+        position = spec.get("位置")
+        if isinstance(position, str):
+            match = _CELL_PATTERN.search(position) or _CELL_PAIR.match(position)
+            if match is not None:
+                row = _cell_number(match.group(1))
+                column = _cell_number(match.group(2))
+                if row and column:
+                    cell = (row, column)
+        try:
+            max_level = int(spec.get("购买等级上限", 3))
+        except (TypeError, ValueError):
+            max_level = 3
+        extras[name] = {"cell": cell, "max_level": max_level}
+    return extras
+
+
+# 策略/固定站位：一行一个英雄的 JSON 数组（序号 / name / pos[行,列] / tags …）。
+# 序号 = 英雄优先度（拍卖选卡、锦囊/兑换券挑英雄都按它从前往后找），pos 是
+# 该英雄的固定席位；多个英雄可以写同一个席位，先上阵的占住，后来的去空格。
+# 文件为空/正在编辑（JSON 不完整）时按“没有这份表”处理，退回 必拿英雄.json。
+_FIXED_CACHE: tuple[tuple[float, int], list[dict[str, Any]]] | None = None
+
+
+def fixed_hero_entries() -> list[dict[str, Any]]:
+    """读 策略/固定站位，按序号排好；文件不存在或为空返回空列表。"""
+    global _FIXED_CACHE
+    try:
+        stat = FIXED_POSITION_PATH.stat()
+    except OSError:
+        _FIXED_CACHE = None
+        return []
+    key = (stat.st_mtime, stat.st_size)
+    if _FIXED_CACHE is not None and _FIXED_CACHE[0] == key:
+        return _FIXED_CACHE[1]
+    try:
+        raw = json.loads(FIXED_POSITION_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        # 用户正在改这份手写表时文件可能是空的/半个 JSON：不打断对局。
+        _FIXED_CACHE = (key, [])
+        return []
+    entries: list[dict[str, Any]] = []
+    if isinstance(raw, list):
+        for index, item in enumerate(raw):
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip()
+            if not name:
+                continue
+            try:
+                order = int(item.get("序号", index + 1))
+            except (TypeError, ValueError):
+                order = index + 1
+            cell = None
+            position = item.get("pos")
+            if isinstance(position, (list, tuple)) and len(position) >= 2:
+                try:
+                    row, column = int(position[0]), int(position[1])
+                except (TypeError, ValueError):
+                    row = column = 0
+                if row > 0 and column > 0:
+                    cell = (row, column)
+            elif isinstance(position, str):
+                match = _CELL_PATTERN.search(position) or _CELL_PAIR.match(position)
+                if match is not None:
+                    row = _cell_number(match.group(1))
+                    column = _cell_number(match.group(2))
+                    if row and column:
+                        cell = (row, column)
+            tags = item.get("tags")
+            entries.append(
+                {
+                    "name": name,
+                    "order": order,
+                    "cell": cell,
+                    # 职业（刺客/法师/坦克/辅助…）：装备按职业挑适配的英雄。
+                    "type": str(item.get("type") or ""),
+                    "tags": tuple(str(tag) for tag in tags)
+                    if isinstance(tags, (list, tuple))
+                    else (),
+                }
+            )
+    entries.sort(key=lambda entry: entry["order"])
+    _FIXED_CACHE = (key, entries)
+    return entries
+
+
+def fixed_cells() -> dict[str, tuple[int, int]]:
+    """固定站位表里的英雄席位：``{英雄名: (行, 列)}``。"""
+    return {
+        str(entry["name"]): tuple(entry["cell"])
+        for entry in fixed_hero_entries()
+        if entry.get("cell")
+    }
+
+
+def fixed_priority() -> list[str]:
+    """固定站位表的序号顺序（没有这份表时为空）。"""
+    return [str(entry["name"]) for entry in fixed_hero_entries()]
+
+
+def fixed_tags(hero: str) -> tuple[str, ...]:
+    """固定站位表里这个英雄的词条（登场/退场/整备……）。"""
+    for entry in fixed_hero_entries():
+        if entry["name"] == hero:
+            return tuple(entry.get("tags") or ())
+    return ()
+
+
+def hero_priority_order() -> list[str]:
+    """英雄优先度：固定站位表的序号在前，没有这份表时退回必拿英雄顺序。"""
+    return fixed_priority() or must_heroes()
+
+
+# 有这两个词条之一的非必拿英雄，卖掉之前要先上阵：登场效果在打出时触发，
+# 退场效果在卖出时触发——先卖备战席上的牌就少触发一次。
+SALE_AFTER_DEPLOY_TAGS = ("登场", "退场")
+
+
+def _sell_after_deploy(hero: str) -> bool:
+    """这个英雄是不是“先上阵再出售”的（固定站位表里带登场/退场词条）。"""
+    return any(tag in fixed_tags(hero) for tag in SALE_AFTER_DEPLOY_TAGS)
+
+
+def _effect_data() -> dict[str, Any]:
+    try:
+        return json.loads(EFFECT_NATURE_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"无法读取 {EFFECT_NATURE_PATH}: {exc}") from exc
+
+
+def effect_natures() -> dict[str, dict[str, Any]]:
+    """策略/锦囊牌性质.json：``{牌名: {性质, 目标?, 选择?, 依据}}``。"""
+    data = _effect_data()
+    cards = data.get("牌")
+    if not isinstance(cards, list):
+        return {}
+    return {
+        str(card.get("名称")): card
+        for card in cards
+        if isinstance(card, dict) and card.get("名称")
+    }
+
+
+EFFECT_POUCH_NAME = re.compile(r"^(?:[1-5]阶)?效果锦(?:囊)?$")
+
+
+def effect_rule(name: str) -> dict[str, Any] | None:
+    """一张锦囊的名字 → 性质规则；认不出来返回 None。
+
+    OCR 常在名字里夹空格，匹配前先去掉空白；目录里没有的“N阶效果锦囊”
+    （锦囊袋）按容器规则走：拖下去后要选一张同阶效果牌。
+    """
+    cleaned = re.sub(r"\s+", "", str(name or ""))
+    if not cleaned:
+        return None
+    natures = effect_natures()
+    if cleaned in natures:
+        return natures[cleaned]
+    # OCR 把“券”读成“差”之类时按归一化名再比一次。
+    key = wa.normalize(cleaned)
+    for card_name, rule in natures.items():
+        if wa.normalize(card_name) == key:
+            return rule
+    if EFFECT_POUCH_NAME.match(cleaned):
+        data = _effect_data().get("容器") or {}
+        rule = data.get("阶效果锦囊")
+        return rule if isinstance(rule, dict) else None
+    return None
+
+
+def effect_picks(name: str) -> int:
+    """这张锦囊使用后要选几张（没有选择界面就是 0）。"""
+    rule = effect_rule(name) or {}
+    selection = rule.get("选择") or {}
+    try:
+        return max(0, int(selection.get("选取", 0)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def effect_needs_target(name: str) -> bool:
+    return str((effect_rule(name) or {}).get("性质") or "") == "指定目标"
+
+
+# “触发其X效果”的指定目标锦囊：X 是英雄词条（登场/整备/……）。目标英雄必须
+# 真的带这个词条，否则拖上去什么也不会发生——唤醒只能拖给有“登场”的英雄，
+# 临阵磨枪只能拖给有“整备”的英雄。
+EFFECT_TRIGGER_TAG = re.compile(r"触发其(.{1,4}?)效果")
+
+
+def effect_required_tag(rule: dict[str, Any] | None) -> str | None:
+    """这张锦囊要求目标英雄具备的词条（没有要求返回 None）。"""
+    basis = str((rule or {}).get("依据") or "")
+    match = EFFECT_TRIGGER_TAG.search(basis)
+    if not match:
+        return None
+    tag = match.group(1).strip()
+    return tag or None
+
+
+def extra_buy_candidate(
+    level: int,
+    shop_names: list[str],
+    owned: set[str],
+    bench_names: list[str],
+    extras: dict[str, dict[str, Any]],
+) -> str | None:
+    """这一帧要不要买额外英雄（如弈星）。
+
+    条件：等级没超过 ``购买等级上限``；本局还没有（``owned`` 在买到、或者
+    看到它在备战席/场上时就记上）；备战席也没有同名牌；商店里有。
+    返回要买的英雄名，都不满足时返回 None。
+    """
+    for name, spec in extras.items():
+        if level > int(spec.get("max_level", 3)):
+            continue
+        if name in owned or name in bench_names:
+            continue
+        if name in shop_names:
+            return name
+    return None
+
+
+# 装备按类型给谁：物理装 → 阿轲/裴擒虎，法术装 → 猪八戒，
+# 防御装（通用装备的基础牌都写“铸造成防御型”）→ 猪八戒/明世隐。
+EQUIP_HERO_PRIORITY = {
+    "物理装备": ("阿轲", "裴擒虎"),
+    "法术装备": ("猪八戒",),
+    "通用装备": ("猪八戒", "明世隐"),
+    "防御装备": ("猪八戒", "明世隐"),
+}
+
+# 职业 → 适配的装备类型。策略/装备 的“英雄类型”只列了四只必拿英雄；其他
+# 英雄按 策略/固定站位 的 type（职业）推：刺客/战士/射手吃攻击装，
+# 法师/法坦/法刺/法战/法射吃法术装，坦克/辅助吃防御装。
+HERO_CLASS_EQUIP_TYPE = {
+    "刺客": "攻击",
+    "战士": "攻击",
+    "射手": "攻击",
+    "416射手": "攻击",
+    "普通射手": "攻击",
+    "法师": "法术",
+    "法坦": "法术",
+    "法刺": "法术",
+    "法战": "法术",
+    "法射": "法术",
+    "物理坦克": "防御",
+    "坦克": "防御",
+    "辅助": "防御",
+}
+# 装备牌类型 → 适合的英雄装备类型。通用/防御装优先给防御英雄，其次法术。
+EQUIP_KIND_TYPES = {
+    "物理装备": ("攻击",),
+    "法术装备": ("法术",),
+    "通用装备": ("防御", "法术"),
+    "防御装备": ("防御",),
+}
+
+
+def hero_equipment_type(
+    hero: str, strategy: dict[str, Any] | None = None
+) -> str:
+    """这个英雄适配的装备类型（攻击/法术/防御/功能）。
+
+    先用 策略/装备 的“英雄类型”（用户显式配置，优先级最高），没有再按
+    策略/固定站位 里的职业推；两边都没有的英雄按“功能”兜底。
+    """
+    explicit = (strategy or wa.equipment_strategy()).get("hero_types") or {}
+    if hero in explicit:
+        return str(explicit[hero])
+    for entry in fixed_hero_entries():
+        if entry["name"] == hero:
+            return HERO_CLASS_EQUIP_TYPE.get(str(entry.get("type") or ""), "功能")
+    return "功能"
+
+
+# ---------------------------------------------------------------------------
+# 画面状态
+# ---------------------------------------------------------------------------
+
+
+def _bench_top(hsv: np.ndarray) -> float | None:
+    """备战席顶边（归一化 y）；卡牌越大越靠上，战斗时会下沉到 0.87 左右。"""
+    height = hsv.shape[0]
+    y0, y1 = int(height * 0.75), int(height * 0.995)
+    x0, x1 = int(hsv.shape[1] * 0.22), int(hsv.shape[1] * 0.78)
+    value = hsv[y0:y1, x0:x1, 2].astype(np.int16)
+    dark = (value < 50).mean(axis=1)
+    run = max(1, int(0.02 * height))
+    for index in range(len(dark) - run):
+        if dark[index] > 0.03 and dark[index : index + run].mean() > 0.02:
+            return (y0 + index) / height
+    return None
+
+
+# 战斗中备战席卡牌变小、顶边下沉到这个位置以下（y 更大）；备战画面里卡牌
+# 更大更高，顶边在 0.80 上下。两档分得开。
+BENCH_BATTLE_TOP = 0.845
+
+
+ROUND_BOX = (0.466, 0.012, 0.492, 0.045)
+
+
+def round_signature(view: Image.Image) -> np.ndarray:
+    """顶栏“第N回合”里那个数字的小图；数字变化才代表新回合。"""
+    width, height = view.size
+    x, y, x2, y2 = ROUND_BOX
+    crop = view.crop(
+        (int(width * x), int(height * y), int(width * x2), int(height * y2))
+    ).convert("L")
+    crop = crop.resize((24, 16))
+    return np.asarray(crop, dtype=np.float32)
+
+
+def _talent_columns(hsv: np.ndarray) -> bool:
+    """三张并排大卡（强化选择）的几何判据。
+
+    卡面是暗底说明区：三列固定位置 `x∈[0.225,0.395] / [0.43,0.60] /
+    [0.635,0.81]`，`y∈[0.46,0.68]` 内暗像素（V<60）占比都 ≥0.45。
+    不能只看整块暗度：有些强化选择（例如这一回合刷出的是三件成装）卡面
+    有很亮的圆形图案、背景也是彩色的，整块 V<30 只有 0.09，会漏判成备战；
+    但只要看三列卡面的下半截（说明文字区），强化选择 ≥0.60，商店展开
+    ≤0.30，备战/战斗 ≤0.16，分得开。
+    """
+    height, width = hsv.shape[:2]
+    top, bottom = int(height * 0.46), int(height * 0.68)
+    for left_fraction, right_fraction in (
+        (0.225, 0.395),
+        (0.43, 0.60),
+        (0.635, 0.81),
+    ):
+        column = hsv[
+            top:bottom,
+            int(width * left_fraction) : int(width * right_fraction),
+            2,
+        ]
+        if (column < 60).mean() < 0.45:
+            return False
+    return True
+
+
+# “当前概率”条在画面里的位置（实机多张截图都落在这一块），找模板只看这里。
+SHOP_ODDS_BAR_REGION = (0.45, 0.48, 0.30, 0.17)
+# 商店展开时右侧中部那枚“刷新/免费刷新”圆形按钮（config 里
+# regions.shop.refresh_button 的同一块）。2026-11-22 用户给的判据：**有这枚
+# 圆按钮就是商店刷新页面，不是强化选择**——商店锁着四张暗色店牌时，中部
+# 近黑占比过了强化选择的门槛，程序对着第 4 张店牌点了“选择天赋”。
+# 形状判据在 100×90 的规范裁剪里量：圆半径 36～43 像素、圆心离裁剪中心
+# 不超过 0.11 宽 / 0.085 高、圆周上有梯度够强的角度占 ≥50%。
+# 实机抽样（200 张刷商店 + 150 张“选择天赋”+ 60 张拍卖）：商店 200/200
+# 命中，拍卖 0 命中，强化选择只有本来就被误判成天赋的商店帧会命中。
+SHOP_REFRESH_BAND = (0.887, 0.39, 0.101, 0.16)
+SHOP_REFRESH_SIZE = (100, 90)
+SHOP_REFRESH_RADIUS = (36, 43)
+SHOP_REFRESH_OFFSET = (0.11, 0.085)
+SHOP_REFRESH_SUPPORT = 0.50
+SHOP_REFRESH_EDGE = 60
+
+
+def _shop_refresh_circle(view: Image.Image) -> bool:
+    """画面右侧中部有没有商店的圆形刷新按钮（有就是商店展开的页面）。
+
+    只裁 ``SHOP_REFRESH_BAND`` 那一小块（约 240×210 像素），缩到 100×90
+    再找圆：缩放让不同窗口大小的判据一致。按钮是半透明圆盘，圆边在灰度
+    图上是连成一圈的梯度；背景里零星的圆弧凑不满一圈（强化选择的三张暗
+    卡、拍卖卡面在抽样里都过不了 support 门槛）。
+    """
+    width, height = view.size
+    x, y, w, h = SHOP_REFRESH_BAND
+    crop = view.crop(
+        (
+            int(width * x),
+            int(height * y),
+            int(width * (x + w)),
+            int(height * (y + h)),
+        )
+    )
+    gray = cv2.cvtColor(
+        np.asarray(crop.resize(SHOP_REFRESH_SIZE, Image.BILINEAR)),
+        cv2.COLOR_RGB2GRAY,
+    )
+    smooth = cv2.GaussianBlur(gray, (5, 5), 0)
+    edges = cv2.Canny(smooth, 40, 110)
+    height_px, width_px = gray.shape
+    circles = cv2.HoughCircles(
+        edges,
+        cv2.HOUGH_GRADIENT,
+        dp=1.0,
+        minDist=width_px // 2,
+        param1=110,
+        param2=16,
+        minRadius=int(0.32 * height_px),
+        maxRadius=int(0.54 * height_px),
+    )
+    if circles is None:
+        return False
+    grad_x = cv2.Sobel(smooth, cv2.CV_32F, 1, 0, ksize=3)
+    grad_y = cv2.Sobel(smooth, cv2.CV_32F, 0, 1, ksize=3)
+    magnitude = np.hypot(grad_x, grad_y)
+    angles = np.linspace(0, 2 * np.pi, 72, endpoint=False)
+    for cx, cy, radius in circles[0]:
+        radius = float(radius)
+        if not (
+            SHOP_REFRESH_RADIUS[0] <= radius <= SHOP_REFRESH_RADIUS[1]
+        ):
+            continue
+        if (
+            abs(cx - width_px / 2) / width_px > SHOP_REFRESH_OFFSET[0]
+            or abs(cy - height_px / 2) / height_px > SHOP_REFRESH_OFFSET[1]
+        ):
+            continue
+        hits = 0
+        for angle in angles:
+            strength = 0.0
+            for shift in (-1, 0, 1):
+                px = int(round(cx + (radius + shift) * np.cos(angle)))
+                py = int(round(cy + (radius + shift) * np.sin(angle)))
+                if 0 <= px < width_px and 0 <= py < height_px:
+                    strength = max(strength, float(magnitude[py, px]))
+            if strength > SHOP_REFRESH_EDGE:
+                hits += 1
+        if hits / len(angles) >= SHOP_REFRESH_SUPPORT:
+            return True
+    return False
+
+
+def _shop_page_visible(view: Image.Image) -> bool:
+    """商店展开的页面：右侧圆形刷新按钮或“当前概率”条，任一命中就算。
+
+    两条都是商店独有的：圆形刷新按钮按用户 2026-11-22 的规则认形状，
+    概率条是模板匹配（按画面宽度缩放后匹配，别的分辨率也认得出）。
+    """
+    return _shop_refresh_circle(view) or _shop_odds_bar_visible(view)
+
+
+# 拍卖的“待拍卡牌”白色选框（2026-11-22 用户给的拍卖特征点）：中下部一圈
+# 白色矩形框。位置按实机帧量：x 0.425～0.565、y 0.700～0.887，边框约 4 像素。
+# 它只在“拍卖挑选”这类相位出现，出价/等待时不显示（用户给的两张待拍帧
+# 都没有这个框），所以只能当“是拍卖”的证据，不能拿来否定拍卖。
+AUCTION_BOX_REGION = (0.40, 0.67, 0.19, 0.25)
+AUCTION_BOX_BRIGHT = 200
+
+
+def _auction_box_visible(view: Image.Image) -> bool:
+    """中下部的白色框选特征点在不在（拍卖的强证据）。"""
+    width, height = view.size
+    x, y, w, h = AUCTION_BOX_REGION
+    crop = np.asarray(
+        view.crop(
+            (
+                int(width * x),
+                int(height * y),
+                int(width * (x + w)),
+                int(height * (y + h)),
+            )
+        )
+    ).mean(axis=2)
+    bright = crop > AUCTION_BOX_BRIGHT
+    min_run = int(width * 0.08)
+    edges: list[list[float]] = []  # [起始行, 结束行, 起点 x, 终点 x]（裁剪内像素）
+    for row in range(bright.shape[0]):
+        columns = np.flatnonzero(bright[row])
+        if len(columns) < min_run:
+            continue
+        start = previous = int(columns[0])
+        best = (start, previous)
+        for column in columns[1:].tolist():
+            if column == previous + 1:
+                previous = column
+                continue
+            if previous - start > best[1] - best[0]:
+                best = (start, previous)
+            start = previous = column
+        if previous - start > best[1] - best[0]:
+            best = (start, previous)
+        if best[1] - best[0] < min_run:
+            continue
+        if (
+            edges
+            and row - edges[-1][1] <= 2
+            and abs(best[0] - edges[-1][2]) <= 3
+            and abs(best[1] - edges[-1][3]) <= 3
+        ):
+            edges[-1][1] = row
+            continue
+        edges.append([row, row, best[0], best[1]])
+    # 上下两条横边：纵向隔开、横向的位置对得上，就是那只白色选框。
+    for index, first in enumerate(edges):
+        for second in edges[index + 1 :]:
+            if second[0] - first[0] < height * 0.10:
+                continue
+            left = max(first[2], second[2])
+            right = min(first[3], second[3])
+            if right - left >= (first[3] - first[2]) * 0.8:
+                return True
+    return False
+
+
+_AUCTION_CONFIG: dict[str, Any] | None = None
+
+
+def _auction_config() -> dict[str, Any]:
+    """拍卖牌名行要的坐标配置（只读一次，省得暗色帧每帧都读 JSON）。"""
+    global _AUCTION_CONFIG
+    if _AUCTION_CONFIG is None:
+        _AUCTION_CONFIG = wa.load_config()
+    return _AUCTION_CONFIG
+
+
+def _auction_row_count(view: Image.Image) -> int:
+    """拍卖牌名行上认得出几张牌（拍卖 4～6 张，强化选择 0～1 张）。
+
+    商店的牌名行和拍卖在同一位置，所以商店页要先排除；这里只用来把
+    “暗色/三列卡”真正是拍卖的帧挑出来（2026-11-22 的两张实机帧就是
+    六张拍卖卡被三列天赋卡的几何判据认成了强化选择）。
+    """
+    return len(wa.read_auction_cards(view, _auction_config(), {}))
+# “准备/开战”按钮只在右下角；模板只在这一块找（调用处本来就要求中心点
+# 在 x>0.85、y>0.70，缩范围不改变结论，只省掉几次整屏匹配）。
+READY_BUTTON_REGION = (0.74, 0.55, 0.26, 0.45)
+# 用户提供的按钮参考图（实机原图，就在能量数字正上方）：整条“准备”一条，
+# 以及收成窄图标时的三种形态（单剑/双剑）。实机帧上匹配到 0.98～0.999，
+# 旧模板最高只有 0.49（单剑图标）——所以先按参考图找，旧模板留作兜底。
+READY_ICON_DIR = ROOT / "图标" / "准备"
+# 参考图是在 2792 宽的游戏画面上截的。实机画面宽度会变（2231、2356、1831…），
+# 直接按原像素匹配会把按钮缩成 0.66～0.84 倍、分数掉到 0.4 以下——这就是
+# “准备按钮仍然无法正确识别”的原因。按 view.width/2792 缩放模板，再在该
+# 比例上下各试 3%～6%，实测 2231 宽的画面从 0.30 回到 0.83，1831 宽回到 0.99。
+READY_REFERENCE_WIDTH = 2792.0
+READY_SCALE_STEPS = (0.94, 0.97, 1.0, 1.03, 1.06)
+READY_REFERENCES = (
+    ("准备就绪1.png", "准备", 0.78, 0.85, 0.70),
+    # 不是每回合都写着“准备”：自己已经准备、其他人都就绪时，按钮是
+    # “开战”。2026-11-18 03:30 实机就卡在这里——画面右下角明明是
+    # “开战”，准备参考图最高只有 0.63，机器人一直“没有看到准备按钮”。
+    # 这 84×52 的“开战”白字参考图在 4 张实机帧上是 0.97～1.0，在
+    # “准备”帧和没有按钮的战斗帧上只有 0.52～0.67。
+    ("开战.png", "开战", 0.80, 0.85, 0.70),
+)
+# 只有剑图标的窄按钮（商店展开时）。这些参考图截自 2792 宽的画面，在
+# 别的局里尺寸档不同，分数会掉到 0.6～0.8，而且单剑/双剑彼此会串
+# （双剑图标在 2066 宽的局里也会被“准备就绪2”认成准备）。所以放在
+# 形状识别之后当兜底：能用形状分清单剑/双剑时，标签和点击点都以形状为准。
+READY_NARROW_REFERENCES = (
+    ("准备就绪2.png", "准备（图标）", 0.78, 0.88, 0.55),
+    ("准备就绪3.png", "准备（图标）", 0.78, 0.88, 0.55),
+    ("准备就绪4.png", "准备（图标）", 0.78, 0.88, 0.55),
+)
+# 每张参考图是在多宽的游戏画面上截的。准备/取消准备是 2792，开战是
+# 2231，取消（圆形小按钮）是 2794——缩放基准不同，不能共用一个宽度。
+READY_REFERENCE_WIDTHS = {
+    "开战.png": 2231.0,
+    "取消.png": 2794.0,
+}
+
+
+# 收成窄图标时，按钮里就是一把白色剑（准备）或交叉双剑（开战）。参考图
+# 只在截它的那一档画面尺寸/缩放下对得上：同一局 2231 宽的“准备图标”换到
+# 2066 宽的局就只剩 0.66，怎么缩放模板都救不回来。所以图标形态改用形状：
+# 右下角找一团白色连通域——单剑是窄高（宽/高 ≈0.38），交叉双剑接近方形
+# （≈0.8～1.0）；粉圈“取消”靠粉色像素排除（它也是白字，不能当准备）。
+#
+# 2026-11-18 补上“胶囊”：只认白色连通域还不够——“下一步”翻牌页、结算页、
+# 天赋选择页在右下角都有白色图案/文字，300 帧抽样里就有十几帧被认成“开战”
+# （其中结算页右边就是绝不能点的“继续观战”）。准备/开战按钮本身是一个
+# 高 ≈0.061H、宽/高 ≈0.60 的椭圆形胶囊（深蓝底 + 亮边框），先用 Canny 找
+# 这个闭轮廓，再要求白图标落在胶囊内部。宽胶囊（整条“准备”文字按钮）的
+# 宽/高 >1.4，尺寸门限天然挡掉，文字按钮走前面的模板匹配。
+READY_ICON_REGION = (0.93, 0.66, 0.07, 0.20)
+READY_ICON_WHITE = 100
+READY_ICON_AREA = 100
+READY_PILL_ASPECT = (0.50, 0.78)
+READY_PILL_HEIGHT = (0.045, 0.080)
+READY_PILL_FILL = 0.60
+
+
+def ready_pills(crop: np.ndarray, height: int) -> list[tuple[int, int, int, int]]:
+    """在 ``crop`` 里找准备/开战按钮的胶囊轮廓，返回 ``(x, y, 宽, 高)`` 列表。
+
+    ``height`` 是整张游戏画面的高度（门限按画面高度给，不随裁剪区域变）。
+    """
+    gray = cv2.cvtColor(crop.astype(np.uint8), cv2.COLOR_RGB2GRAY)
+    # 先轻微模糊：实机 PNG 里胶囊的细边常有断点，轮廓闭不上；模糊一下把
+    # 边缘接起来（2026-11-22 实机：同一帧存成 JPEG 反而能认，PNG 认不出）。
+    gray = cv2.GaussianBlur(gray, (3, 3), 0)
+    edges = cv2.Canny(gray, 60, 150)
+    contours, _hierarchy = cv2.findContours(
+        edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE
+    )
+    low, high = height * READY_PILL_HEIGHT[0], height * READY_PILL_HEIGHT[1]
+    pills = []
+    for contour in contours:
+        bx, by, bw, bh = cv2.boundingRect(contour)
+        if bh < low or bh > high:
+            continue
+        aspect = bw / float(bh)
+        if not (READY_PILL_ASPECT[0] <= aspect <= READY_PILL_ASPECT[1]):
+            continue
+        if cv2.contourArea(contour) < bw * bh * READY_PILL_FILL:
+            continue
+        pills.append((bx, by, bw, bh))
+    return pills
+
+
+def ready_icon_shape(
+    view: Image.Image,
+) -> tuple[str, tuple[float, float]] | None:
+    """窄图标按钮的形态识别：``("准备"|"开战", 中心点)``，不是按钮返回 None。
+
+    只认右下角那一块（见 ``READY_ICON_REGION``）：先找胶囊轮廓，胶囊里再找
+    白色连通域，取面积最大的一个；太小/太大的白字（例如结算、+6 能量、GO
+    牌）都会被尺寸门限挡掉。粉色取消圈（2026-11-17 实机）平均有 600 个粉色
+    像素，先排除——它上面也是白字“取消”，按形状分会被当成准备再点一次。
+    """
+    pixels = np.asarray(view).astype(np.int16)
+    height, width = pixels.shape[:2]
+    x, y, w, h = READY_ICON_REGION
+    left, top = int(width * x), int(height * y)
+    right, bottom = min(width, int(width * (x + w))), min(
+        height, int(height * (y + h))
+    )
+    crop = pixels[top:bottom, left:right]
+    if crop.size == 0:
+        return None
+    red, green, blue = crop[:, :, 0], crop[:, :, 1], crop[:, :, 2]
+    pink = (
+        (red > 170) & (blue > 120) & (red - green > 40) & (blue - green > 20)
+    ).sum()
+    if pink > 400:
+        return None
+    pills = ready_pills(crop, height)
+    low, high = crop.min(axis=2), crop.max(axis=2)
+    mask = ((low > READY_ICON_WHITE) & (high - low < 80)).astype(np.uint8)
+    mask = cv2.morphologyEx(
+        mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)
+    )
+    count, _labels, stats, _centres = cv2.connectedComponentsWithStats(mask, 8)
+    best = None
+    for index in range(1, count):
+        bx, by, bw, bh, area = stats[index]
+        if area < READY_ICON_AREA or bw < 6 or bh < 14:
+            continue
+        ratio = bw / float(bh)
+        if not (ratio <= 0.65 or ratio >= 0.75):
+            continue
+        for px, py, pw, ph in pills:
+            if not (px <= bx and by >= py and bx + bw <= px + pw):
+                continue
+            if not (py <= by and by + bh <= py + ph):
+                continue
+            # 交叉双剑在 56 宽的胶囊里量到 35×33（2026-11-17 154207 帧），
+            # 宽占到 0.63，原来 0.60 的门限会把它挡掉、退回参考图认成“准备”。
+            if bh < ph * 0.12 or bh > ph * 0.65 or bw > pw * 0.75:
+                continue
+            if best is None or area > best[0]:
+                best = (area, bx, by, bw, bh, ratio)
+            break
+    if best is None:
+        return None
+    _area, bx, by, bw, bh, ratio = best
+    label = "准备" if ratio <= 0.65 else "开战"
+    centre = (
+        (left + bx + bw / 2) / width,
+        (top + by + bh / 2) / height,
+    )
+    return label, centre
+
+
+def ready_button(
+    view: Image.Image,
+) -> tuple[str, tuple[float, float]] | None:
+    """右下角的“准备/开战”按钮：文字按钮，或紧靠右侧的剑图标。
+
+    商店展开时按钮会收成一个只有剑图标的窄按钮（2026-11-16 01:23 的实机帧：
+    图标在 x≈0.97、y≈0.75，旧文字模板只有 0.49），点它的效果和“准备”一样。
+    2026-11-18 用户给了 `图标/准备/准备就绪1~4.png`：整条“准备”和三种窄图标
+    形态在实机帧上都匹配到 0.98 以上，直接拿匹配中心当点击点。图标可能比文字
+    按钮更高、更贴右边，所以图标的约束放宽到 x>0.88、y>0.55；文字按钮仍要求
+    x>0.85、y>0.70。
+
+    按钮也可能写着“开战”（自己已准备、其余人都就绪时）：`图标/准备/开战.png`
+    是同一位置的白字参考图，和“准备”帧互斥，点下去就是开始这一回合。
+    """
+    for filename, label, threshold, min_x, min_y in READY_REFERENCES:
+        _score, centre = find_template_file(
+            view,
+            READY_ICON_DIR / filename,
+            threshold,
+            region=READY_BUTTON_REGION,
+            scale_steps=READY_SCALE_STEPS,
+            reference_width=READY_REFERENCE_WIDTHS.get(
+                filename, READY_REFERENCE_WIDTH
+            ),
+        )
+        if centre is not None and centre[0] > min_x and centre[1] > min_y:
+            return label, centre
+    # 只有剑图标的窄按钮：参考图在不同局内缩放档下对不上（0.66），
+    # 改按白色连通域形状认（见 ready_icon_shape）。
+    shaped = ready_icon_shape(view)
+    if shaped is not None:
+        return shaped
+    # 形状认不出来时退回用户给的窄图标参考图。
+    for filename, label, threshold, min_x, min_y in READY_NARROW_REFERENCES:
+        _score, centre = find_template_file(
+            view,
+            READY_ICON_DIR / filename,
+            threshold,
+            region=READY_BUTTON_REGION,
+            scale_steps=READY_SCALE_STEPS,
+            reference_width=READY_REFERENCE_WIDTHS.get(
+                filename, READY_REFERENCE_WIDTH
+            ),
+        )
+        if centre is not None and centre[0] > min_x and centre[1] > min_y:
+            return label, centre
+    # 旧模板兜底：参考图缺失或画面换过一版时还能认。
+    for name, label, threshold, min_x, min_y in (
+        ("ready", "准备", 0.68, 0.85, 0.70),
+        ("fight", "开战", 0.68, 0.85, 0.70),
+        ("fighticon", "开战（图标按钮）", 0.65, 0.88, 0.55),
+    ):
+        _score, centre = find_template(
+            view, name, threshold, region=READY_BUTTON_REGION
+        )
+        if centre is not None and centre[0] > min_x and centre[1] > min_y:
+            return label, centre
+    # 最后兜底：直接读右下角的字。“取消准备”里也有“准备”，先排除。
+    return _ready_text_button(view)
+
+
+# 模板/形状都认不出时读字的范围（画面右侧、中下部；按钮贴右边，别裁太宽，
+# Vision 按像素算钱，这块越小越快）。
+READY_TEXT_BAND = (0.78, 0.55, 0.21, 0.42)
+
+
+def _ready_text_button(
+    view: Image.Image,
+) -> tuple[str, tuple[float, float]] | None:
+    """右下角用 OCR 找“准备/开战”文字按钮（2026-11-22 起的兜底）。
+
+    参考图对不上（换了 UI 缩放档/按钮样式）时，按钮上的字还在：在这一块读出
+    “准备/开战”就点文字中心，纵向取那一列亮字的中心——按钮不同版式里高低
+    不一样，不能写死 0.76。含“取消”的读数不算（点它是撤销准备）。
+    """
+    width, height = view.size
+    x, y, w, h = READY_TEXT_BAND
+    left, top = int(width * x), int(height * y)
+    right = int(width * (x + w))
+    bottom = int(height * (y + h))
+    crop = view.crop((left, top, right, bottom))
+    readings = wa.read_visible_texts(
+        {"band": crop}, cjk_only=False, dedupe=False
+    )["band"]
+    if not readings:
+        return None
+    pixels = np.asarray(crop).astype(int)
+    lum = pixels.mean(axis=2)
+    for text, rel_left, rel_width in readings:
+        clean = re.sub(r"[^一-鿿]", "", text)
+        if "取消" in clean:
+            continue
+        if "准备" in clean:
+            label = "准备"
+        elif "开战" in clean:
+            label = "开战"
+        else:
+            continue
+        centre_x = left + (rel_left + rel_width / 2) * crop.width
+        x0 = max(0, int((rel_left - 0.02) * crop.width))
+        x1 = min(crop.width, int((rel_left + rel_width + 0.02) * crop.width))
+        rows = np.flatnonzero((lum[:, x0:x1] > 150).any(axis=1)) if x1 > x0 else []
+        centre_y = top + (float(np.mean(rows)) if len(rows) else crop.height / 2)
+        return label, (centre_x / width, centre_y / height)
+    return None
+
+
+def cancel_ready_button(view: Image.Image) -> tuple[float, float] | None:
+    """已经点过准备时，按钮会变成“取消准备”或圆形粉圈“取消”。只用来识别
+    状态，**绝不点击**：再点一下就是把准备撤销掉。
+
+    2026-11-17 实机点完准备后是圆形粉圈“取消”（`图标/准备/取消.png`），
+    旧的竖条“取消准备”参考图在这帧上只有 0.40——认不出来就不知道已经
+    准备过，容易在同一格反复点。两张参考图都试。
+    """
+    for filename in ("取消准备.png", "取消.png"):
+        _score, centre = find_template_file(
+            view,
+            READY_ICON_DIR / filename,
+            0.78,
+            region=READY_BUTTON_REGION,
+            scale_steps=READY_SCALE_STEPS,
+            reference_width=READY_REFERENCE_WIDTHS.get(
+                filename, READY_REFERENCE_WIDTH
+            ),
+        )
+        if centre is not None and centre[0] > 0.85 and 0.55 <= centre[1] <= 0.85:
+            return centre
+    return None
+
+
+def _shop_odds_bar_visible(view: Image.Image) -> bool:
+    """画面里有商店的“当前概率”条——商店展开才有，拍卖画面没有。
+
+    模板是在 2792 宽的画面上截的；别的窗口大小要把模板按宽度缩放再匹配，
+    不然 2379 宽的实机帧只有 0.60（2026-11-22 的商店帧就是这样漏掉的）。
+    """
+    _score, centre = find_template_file(
+        view,
+        TEMPLATES / "prob.png",
+        0.75,
+        region=SHOP_ODDS_BAR_REGION,
+        scale_steps=READY_SCALE_STEPS,
+        reference_width=READY_REFERENCE_WIDTH,
+    )
+    return centre is not None
+
+
+# 拍卖阶段的“正面证据”。右下角饱和度低只是必要条件：大厅、匹配页、加载
+# 动画这些没有“第N回合”的画面，右下角也常常是深色（S<120），以前会被一路
+# 判成拍卖——拍卖流程每帧只打一句“没有可竞拍的牌，跳过”，真正该点的按钮
+# 一个都不点。所以低饱和度之外，画面本身还得像拍卖：
+#   1) 顶栏读到拍卖的字（拍卖开启 / 预览 / 等待其他玩家战斗结束 / 出价）；
+#   2) 中下部有白色选卡框（拍卖挑选相位）；
+#   3) 顶部牌名行认得出 ≥4 张待拍卡；
+#   4) 拍卖大厅的三角台座（准备相位，没有卡）。
+# 1 只在没有回合号时顺带做（read_outside_screen 已经把这些带读过一遍）。
+AUCTION_TITLE_BANDS = ("reward_title", "top_title", "livefeed")
+# 只认拍卖独有的短句，不能只搜“拍卖”两个字：备战/强化选择的顶栏会挂
+# “距拍卖还有1回合”，搜“拍卖”会把三选一天赋帧当成拍卖（2026-11-27 实测）。
+AUCTION_TITLE_WORDS = (
+    "拍卖开启",
+    "拍荬开启",  # Vision 常把“卖”读成“荬”
+    "拍卖结束",
+    "等待拍卖",
+    "等待其他玩家",
+    "预览",
+    "AUCTION",
+)
+AUCTION_BID_BANDS = ("bottom_right",)
+AUCTION_BID_WORDS = ("出价",)
+# 右上角的拍卖状态：等待拍卖开始 / 竞拍X / 等待拍卖结束 / 思考中。
+# 其它画面这一块是空白或能量数字，实测训练帧/局外帧都读不出这些词。
+AUCTION_STATUS_BANDS = ("auction_status",)
+AUCTION_STATUS_WORDS = ("拍卖", "竞拍", "思考中")
+
+# 拍卖大厅：中间是一大块浅灰三角台座（V 100~210、S<60 占比 ≥0.42），
+# 两侧留黑（左边缘 V<45），台座下方的地面较亮（V≥120），整帧有足够暗部。
+# 实测 33 张拍卖准备帧只有 2 张过渡帧（AUCTION ROUND 背景）不满足，而这两张
+# 的顶栏读得到“AUCTION”。备战折叠帧里有几帧颜色相近，但右下角饱和度 ≥150，
+# 不会走进拍卖分支。
+AUCTION_HALL_CENTER = (0.30, 0.10, 0.40, 0.70)
+AUCTION_HALL_MIDGREY = 0.42
+AUCTION_HALL_FLOOR_V = 120.0
+AUCTION_HALL_DARK = 0.15
+AUCTION_HALL_LEFT_V = 45.0
+# 游戏画面左右边缘总是有内容；整条黑边说明这一帧截到了桌面（窗口缩放时
+# 2026-11-27 22:58 就有一帧按整屏判的，黑色右下角被当成拍卖）。这种帧
+# 不接受“牌名行”证据。
+AUCTION_VIEW_EDGE_V = 8.0
+
+
+def _auction_title_hint(
+    readings: dict[str, list[tuple[str, float, float]]]
+) -> bool:
+    """OCR 读数里有没有拍卖独有的字。
+
+    只看顶栏、右上角拍卖状态和“出价”按钮所在的右下角：卡牌描述（dialog
+    带）里也会出现“拍卖重现”之类的牌名，不能拿来当证据。
+    """
+    for band in AUCTION_TITLE_BANDS:
+        for text, _left, _width in readings.get(band, ()):
+            upper = text.upper()
+            if any(word.upper() in upper for word in AUCTION_TITLE_WORDS):
+                return True
+    for band in AUCTION_BID_BANDS:
+        for text, _left, _width in readings.get(band, ()):
+            if any(word in text for word in AUCTION_BID_WORDS):
+                return True
+    for band in AUCTION_STATUS_BANDS:
+        for text, _left, _width in readings.get(band, ()):
+            if any(word in text for word in AUCTION_STATUS_WORDS):
+                return True
+    return False
+
+
+def _auction_title_hint_from_view(view: Image.Image) -> bool:
+    """直接调用 ``classify`` 时（没有现成 OCR 读数）补读拍卖那几条带。"""
+    crops = _outside_crops(view)
+    bands = AUCTION_TITLE_BANDS + AUCTION_BID_BANDS + AUCTION_STATUS_BANDS
+    readings = wa.read_visible_texts(
+        {band: crops[band] for band in bands}, cjk_only=False, dedupe=True
+    )
+    return _auction_title_hint(readings)
+
+
+def _auction_hall_scene(hsv: np.ndarray) -> bool:
+    """拍卖大厅准备相位（没有卡牌时的三角台座）。"""
+    height, width = hsv.shape[:2]
+    x, y, w, h = AUCTION_HALL_CENTER
+    center = hsv[
+        int(height * y) : int(height * (y + h)),
+        int(width * x) : int(width * (x + w)),
+    ]
+    value = center[:, :, 2]
+    saturation = center[:, :, 1]
+    midgrey = ((value >= 100) & (value <= 210) & (saturation < 60)).mean()
+    if midgrey < AUCTION_HALL_MIDGREY:
+        return False
+    floor = hsv[
+        int(height * 0.55) : int(height * 0.95),
+        int(width * 0.25) : int(width * 0.75),
+        2,
+    ].mean()
+    if floor < AUCTION_HALL_FLOOR_V:
+        return False
+    if (hsv[:, :, 2] < 40).mean() < AUCTION_HALL_DARK:
+        return False
+    edge = max(1, int(width * 0.05))
+    if hsv[:, :edge, 2].mean() >= AUCTION_HALL_LEFT_V:
+        return False
+    return True
+
+
+def _auction_view_is_game_frame(hsv: np.ndarray) -> bool:
+    """左右两条窄边不是整条黑边（黑边说明截到了桌面，不是游戏画面）。"""
+    height, width = hsv.shape[:2]
+    edge = max(1, int(width * 0.02))
+    left = hsv[:, :edge, 2].mean()
+    right = hsv[:, width - edge :, 2].mean()
+    return min(left, right) >= AUCTION_VIEW_EDGE_V
+
+
+def _auction_evidence(
+    view: Image.Image, hsv: np.ndarray, title_hint: bool
+) -> bool:
+    """这一帧像不像拍卖（只用正面证据，不看右下角饱和度）。"""
+    if title_hint or _auction_box_visible(view):
+        return True
+    if not _auction_view_is_game_frame(hsv):
+        return False
+    if _auction_row_count(view) >= 4:
+        return True
+    return _auction_hall_scene(hsv)
+
+
+def _prep_bench_under_dialog(view: Image.Image) -> bool:
+    """对战画面被一层压暗的弹窗盖住时，底部备战席还认得出牌。
+
+    拍卖大厅（准备/进行/完成）底部只有玩家称号之类几行字（实测最多读到
+    一行“展示称号”）；压在备战画面上的锦囊选择框底部就是真备战席，牌名一行
+    一张。2026-11-16 01:27 的“5阶英雄兑换券”选择框整屏被压暗，右下角
+    饱和度掉到 120 以下，又读不到“当前概率”条，被当成拍卖，拍卖流程连着
+    一整局只打“没有可竞拍的牌，跳过”——画面纹丝不动。
+
+    先按卡牌目录数（能对上两张就是备战席）；对不上时退回“读得出几张牌名”：
+    目录落后于新牌，2026-11-16 22:49 效果牌三选一时备战席五张里四张是目录里
+    没有的锦囊（神来之笔、即兴创作、拍卖重现：一/二），只有“百锻刀”对得上，
+    整帧被判成拍卖，三选一停在原地没人点（82 帧拍卖/第三次拍卖实测底部的
+    备牌读数都是 0~1 张，阈值 2 分得开）。
+    """
+    cards = wa.read_hand_cards(view, wa.hand_band({}), wa.load_catalogs())
+    if sum(1 for card in cards if card.get("match")) >= 2:
+        return True
+    names = [str(card.get("text") or "").strip() for card in cards]
+    return sum(1 for name in names if name) >= 2
+
+
+def classify(
+    view: Image.Image,
+    allow_auction: bool = True,
+    auction_title: bool | None = None,
+) -> str:
+    """这一帧是什么状态。
+
+    ``auction_title`` 是 ``read_outside_screen`` 顺带读到的 OCR 里有没有拍卖
+    独有的字；调用方已经读过就传进来，省一次 OCR。``None`` 表示没读过——
+    真要判拍卖时再补读顶栏那几条带。
+    """
+    hsv = cv2.cvtColor(np.asarray(view), cv2.COLOR_RGB2HSV)
+    height, width = hsv.shape[:2]
+    saturation = hsv[
+        int(height * 0.66) : int(height * 0.84),
+        int(width * 0.86) : int(width * 0.985),
+        1,
+    ].mean()
+    cards = hsv[
+        int(height * 0.21) : int(height * 0.67),
+        int(width * 0.21) : int(width * 0.83),
+        2,
+    ]
+    dark = (cards < 30).mean()
+    # 商店展开的页面先排除：右侧中部有圆形刷新按钮（用户 2026-11-22 给的
+    # 判据）或者底部有“当前概率”条。商店锁着四张暗卡时中部近黑占比能过
+    # 强化选择的门槛，2026-11-22 实机就是这样对着第 4 张店牌点了“选择天赋”。
+    shop_page = _shop_page_visible(view)
+    # 强化选择的三张黑卡最显眼，先判它；拍卖大厅的 S 更低，用 120 兜底。
+    # 卡面很亮的强化选择（三件成装）暗度不够，再用三列卡面的几何判据补判，
+    # 并且排在拍卖的饱和度规则之前——它同样可能落在 S<120。
+    if not shop_page and (
+        (dark >= 0.28 and saturation >= 110) or _talent_columns(hsv)
+    ):
+        # 想判强化选择之前，先排掉拍卖：白色选框是最直接的证据；没有选框
+        # 时看拍卖牌名行——六张拍卖卡的名字会和店牌名落在同一行，而三列
+        # 天赋卡的卡名在更下面。牌名行认得出 ≥4 张、底部又没有备战席，
+        # 就是拍卖（2026-11-22 两张实机帧就是这样被认成强化选择的）。
+        # 顶栏读过拍卖字（调用方顺带给的 ``auction_title``）同样是硬证据。
+        if _auction_box_visible(view) or auction_title:
+            return STATE_AUCTION
+        if _auction_row_count(view) >= 4:
+            if not _prep_bench_under_dialog(view):
+                return STATE_AUCTION
+            # 底部认得出备战席：是商店/备战被压暗，不是拍卖。
+            top = _bench_top(hsv)
+            if top is not None and top >= BENCH_BATTLE_TOP:
+                return STATE_BATTLE
+            return STATE_PREP
+        # “拍卖完成”的过渡帧（AUCTION ROUND 背景、卡还没摆好）会被三列卡的
+        # 几何判据认成强化选择；顶栏读得到 AUCTION 就按拍卖处理。读到“第N回合”
+        # 的帧（allow_auction=False）不补读，省一次 OCR。
+        if auction_title is None and allow_auction:
+            auction_title = _auction_title_hint_from_view(view)
+        if auction_title:
+            return STATE_AUCTION
+        return STATE_TALENT
+    if saturation < 120 and allow_auction and not shop_page:
+        # 商店展开时“准备”按钮收成只有双剑的小图标，右下角这一块会变暗
+        # （S 只有 90 左右），只看饱和度会把备战判成拍卖——2026-11-15 00:21
+        # 就是这样把展开的商店当成拍卖，反复点商店里的孙尚香，最后真买了
+        # 下来，满席后掉进“开战后删除”的溢出格。
+        # 拍卖画面没有“当前概率”条（商店牌名和拍卖牌名在屏幕上同一个位置，
+        # 只有这一条能区分，见 自动化流程.md 阶段判定的注意）。
+        #
+        # 还要排除“备战画面被弹窗压暗”的情况：锦囊选择框把整个棋盘压暗、
+        # 顶栏盖住，右下角同样掉到 S<120。拍卖大厅底部没有备战席，选择框
+        # 底下就是备战席（见 _prep_bench_under_dialog）。
+        #
+        # 低饱和度只是必要条件，还要有拍卖的正面证据（见 _auction_evidence）：
+        # 大厅、匹配页、加载动画的右下角也是深色，只按颜色会一路判成拍卖，
+        # 拍卖流程每帧只打“没有可竞拍的牌，跳过”，真正该点的按钮一个都不点。
+        if not _shop_odds_bar_visible(view) and not _prep_bench_under_dialog(view):
+            hint = auction_title
+            if hint is None:
+                hint = _auction_title_hint_from_view(view)
+            if _auction_evidence(view, hsv, hint):
+                return STATE_AUCTION
+    top = _bench_top(hsv)
+    if top is not None and top >= BENCH_BATTLE_TOP:
+        return STATE_BATTLE
+    return STATE_PREP
+
+
+def board_heroes(
+    view: Image.Image,
+    top_fraction: float = 0.32,
+    bottom_fraction: float = 0.76,
+    bar_offset: float = 0.04,
+    left_fraction: float = 0.26,
+    right_fraction: float = 0.82,
+) -> list[tuple[float, float]]:
+    """战场上的英雄（按头顶血条找），返回可直接当拖拽目标的归一化点。
+
+    血条是一条 40–160 像素宽、6–25 像素高的亮色横条：本体英雄是绿色
+    （≈95,148,78），召唤出来的镜像单位是青蓝色（≈45,140,195）。
+    英雄本体就在血条下方，装备只能装到场上英雄身上，所以这里不猜
+    “英雄应该站在哪”，直接看血条。
+
+    ``top_fraction``/``bottom_fraction``/``left_fraction``/``right_fraction``
+    是扫描血条的范围（默认只扫战场中部，左边留给玩家列表）。席位校准
+    （wanxiangqi_calibrate.py）要看整块棋盘，会放宽上下界；出售场上英雄时
+    要把左界放宽到 0.18，第 1 列英雄（x≈0.239）才不会被切掉。
+    ``bar_offset`` 是“血条中心 → 落脚点”的纵向距离：装备要拖到英雄身上，
+    默认 0.04 落在胸口；校准时英雄站在格子中央，脚底离血条约 0.12，
+    在那里和席位中心比较才不会被上排误吸。
+    """
+    pixels = np.asarray(view).astype(np.int16)
+    height, width = pixels.shape[:2]
+    red, green, blue = pixels[:, :, 0], pixels[:, :, 1], pixels[:, :, 2]
+    green_bar = (green > 120) & (green - red > 35) & (green - blue > 45)
+    cyan_bar = (blue > 150) & (blue - red > 80) & (blue - green > 30)
+    mask = (green_bar | cyan_bar).astype(np.uint8)
+    # 只看战场那一片：左边 26% 是玩家列表（头像下也是绿色血条），
+    # 不排除的话会把对手的血条当成自己的英雄。出售场上英雄时第 1 列
+    # （x≈0.239）会被切掉，调用方可以把左界放宽到 0.18。
+    left, right = int(width * left_fraction), int(width * right_fraction)
+    # 前排英雄站得靠后，血条常在 44% 以上；但 2026-11-18 11~12 回合的
+    # 实机帧里，第1排英雄的血条最高到 34%，从 38% 开始扫会把它们切掉。
+    # 顶部的回合信息/敌方血条在 30% 以上，所以从 32% 开始扫。
+    top, bottom = int(height * top_fraction), int(height * bottom_fraction)
+    region = mask[top:bottom, left:right]
+    # 先腐蚀掉零散像素，只留横向连贯的条；再按连通块的形状挑血条。
+    # 3 像素高的核会把只有 5 像素高的细血条削到 3 像素，再被高度门限
+    # 丢掉——同一帧里阿轲的血条（4~5 像素）能认出来，猪八戒/明世隐的
+    # 却认不出，棋盘状态永远只更新一个人。用 2 像素高的核、门限放到
+    # 20×3 后，这一帧四条血条都能找到。
+    opened = cv2.morphologyEx(
+        region, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (15, 2))
+    )
+    count, _labels, stats, centres = cv2.connectedComponentsWithStats(opened, 8)
+    found: list[tuple[float, float]] = []
+    for index in range(1, count):
+        _x, _y, bar_width, bar_height, area = stats[index]
+        if not 20 <= bar_width <= 170 or not 3 <= bar_height <= 22:
+            continue
+        if bar_width < 3 * bar_height or area < bar_width * bar_height * 0.5:
+            continue
+        centre_x = (left + centres[index][0]) / width
+        centre_y = (top + centres[index][1]) / height
+        # 血条下方就是英雄本体（默认胸口；校准用脚底，见 bar_offset）。
+        found.append((centre_x, centre_y + bar_offset))
+    return sorted(found)
+
+
+# 英雄等级徽章：血条上方的小圆牌里是白色数字。数字很小，Vision 要放大
+# 3～6 倍才读得出来；两套窗口都试（宽一点矮一点，贴一点高一点），因为
+# 徽章相对英雄本体的位置在不同帧里会偏 0.02～0.06。
+LEVEL_BADGE_WINDOWS = (
+    (0.045, 0.135, 0.010),
+    (0.030, 0.100, 0.015),
+)
+LEVEL_BADGE_SCALES = (3, 4, 5, 6)
+
+
+def read_level_badge(
+    view: Image.Image, point: tuple[float, float]
+) -> int | None:
+    """英雄头顶/身边的等级徽章数字（1～3 位）；读不到返回 None。
+
+    ``point`` 是英雄本体/席位的归一化坐标，徽章在它上方。只接受整条读数
+    就是数字的结果——“NO.32”“2733”这类是旁边别的界面文字。
+
+    徽章可以到三位数：2026-11-18 第12回合，阿轲徽章是 167、明世隐 104、
+    猪八戒 156。以前只收 1～2 位，三位数一律读不到，棋盘状态就一直保留
+    开局写死的 1 级。OCR 对这三个读数在 3～6 倍缩放下完全一致。
+
+    找不到血条、或者徽章比窗口偏高时，这个宽窗口会把别的字一起框进来，
+    OCR 读不出来——``find_level_badge`` 会先在席位上方找到徽章再读。
+    """
+    width, height = view.size
+    x, y = point
+    for half, up, down in LEVEL_BADGE_WINDOWS:
+        left = max(0, int((x - half) * width))
+        right = min(width, int((x + half) * width))
+        top = max(0, int((y - up) * height))
+        bottom = min(height, int((y + down) * height))
+        if right - left < 20 or bottom - top < 20:
+            continue
+        crop = view.crop((left, top, right, bottom))
+        for scale in LEVEL_BADGE_SCALES:
+            piece = crop.resize(
+                (crop.width * scale, crop.height * scale), Image.LANCZOS
+            )
+            readings = wa.read_visible_texts(
+                {"level": piece}, cjk_only=False, dedupe=False
+            )["level"]
+            for text, _left, _width in readings:
+                cleaned = re.sub(r"\s+", "", str(text))
+                # `isdigit()` 对“①”这类带圈数字也返回 True，但 int() 会炸；
+                # 只收 ASCII 数字（1～3 位）。
+                if cleaned.isascii() and cleaned.isdigit() and 1 <= len(cleaned) <= 3:
+                    return int(cleaned)
+    return None
+
+
+# 等级徽章的“牌子”：深色圆牌 + 金色进度弧 + 白色数字（2026-11-18 实机）。
+# 位置在英雄本身上方 0.10～0.15，比血条高得多，而且空血英雄根本没有血条，
+# 所以不能先找血条再往上量——直接在席位上方搜这块牌子。
+# 门限都用整幅画面的比例：牌面约 0.044W×0.040H，深色占比 ≥0.35（牌底）、
+# 白字像素 ≥25、金弧像素 ≥80（商店卡牌上的费用圆圈没有金弧，实测 0，
+# 徽章是 186～440，这条能把卡面挡在外面）。
+BADGE_HALF_WIDTH = 0.022
+BADGE_UP = 0.024
+BADGE_DOWN = 0.016
+BADGE_SEARCH = (0.05, 0.16)  # 徽章中心相对席位的横向 ±0.05、上方 0～0.16
+BADGE_DARK_MIN = 0.35
+BADGE_WHITE_MIN = 25
+BADGE_GOLD_MIN = 80
+BADGE_DIGITS = re.compile(r"^[0-9]{1,3}$")
+
+
+def find_level_badge(
+    view: Image.Image,
+    point: tuple[float, float],
+    min_y: float = 0.32,
+) -> tuple[int, tuple[float, float]] | None:
+    """在英雄席位 ``point`` 上方找等级徽章，返回 ``(等级, 徽章中心)``。
+
+    ``min_y`` 是徽章中心允许的最高纵向位置（比例）：商店/效果牌展开时
+    上半屏是卡面，牌子不能找到卡面里去。搜索先在整幅图上用积分图打分
+    （深色牌底 + 白字 + 金弧），只对得分最高的两三处跑 OCR。
+    """
+    width, height = view.size
+    x, y = point
+    span_x, span_y = BADGE_SEARCH
+    left = max(0, int((x - span_x - BADGE_HALF_WIDTH) * width))
+    right = min(width, int((x + span_x + BADGE_HALF_WIDTH) * width))
+    top = max(0, int((y - span_y - BADGE_UP) * height))
+    bottom = min(height, int((y + BADGE_DOWN) * height))
+    if right - left < 40 or bottom - top < 30:
+        return None
+    pixels = np.asarray(view.crop((left, top, right, bottom))).astype(np.int16)
+    red, green, blue = pixels[:, :, 0], pixels[:, :, 1], pixels[:, :, 2]
+    dark = ((pixels.max(axis=2) < 95)).astype(np.int32)
+    white = ((pixels.min(axis=2) > 150)).astype(np.int32)
+    gold = (
+        (red > 130) & (green > 90) & (blue < 120) & (red - blue > 60)
+    ).astype(np.int32)
+
+    def integral(mask: np.ndarray) -> np.ndarray:
+        return np.pad(mask.cumsum(0).cumsum(1), ((1, 0), (1, 0)))
+
+    dark_i, white_i, gold_i = integral(dark), integral(white), integral(gold)
+
+    def window(
+        sums: np.ndarray, px: int, py: int
+    ) -> float:
+        right_px, bottom_px = px + box_w, py + box_h
+        return float(
+            sums[bottom_px, right_px]
+            - sums[py, right_px]
+            - sums[bottom_px, px]
+            + sums[py, px]
+        )
+
+    box_w = max(8, int(2 * BADGE_HALF_WIDTH * width))
+    box_h = max(8, int((BADGE_UP + BADGE_DOWN) * height))
+    area = float(box_w * box_h)
+    candidates: list[tuple[float, float, float]] = []
+    steps_x = int(round(2 * span_x / 0.01))
+    steps_y = int(round(span_y / 0.01))
+    for iy in range(steps_y + 1):
+        cy = y - iy * 0.01
+        py = int((cy - BADGE_UP) * height) - top
+        if py < 0 or py + box_h > dark.shape[0]:
+            continue
+        if cy < min_y:
+            continue
+        for ix in range(steps_x + 1):
+            cx = x - span_x + ix * 0.01
+            px = int((cx - BADGE_HALF_WIDTH) * width) - left
+            if px < 0 or px + box_w > dark.shape[1]:
+                continue
+            darkness = window(dark_i, px, py) / area
+            if darkness < BADGE_DARK_MIN:
+                continue
+            if window(white_i, px, py) < BADGE_WHITE_MIN:
+                continue
+            if window(gold_i, px, py) < BADGE_GOLD_MIN:
+                continue
+            candidates.append((darkness, cx, cy))
+    candidates.sort(reverse=True)
+    picked: list[tuple[float, float]] = []
+    for _score, cx, cy in candidates:
+        if any(abs(cx - px) < 0.03 and abs(cy - py) < 0.025 for px, py in picked):
+            continue
+        picked.append((cx, cy))
+        if len(picked) >= 3:
+            break
+    for cx, cy in picked:
+        box = (
+            int((cx - BADGE_HALF_WIDTH) * width),
+            int((cy - BADGE_UP) * height),
+            int((cx + BADGE_HALF_WIDTH) * width),
+            int((cy + BADGE_DOWN) * height),
+        )
+        crop = view.crop(box)
+        for scale in LEVEL_BADGE_SCALES:
+            piece = crop.resize(
+                (crop.width * scale, crop.height * scale), Image.LANCZOS
+            )
+            readings = wa.read_visible_texts(
+                {"level": piece}, cjk_only=False, dedupe=False
+            )["level"]
+            for text, _left, _width in readings:
+                cleaned = re.sub(r"\s+", "", str(text))
+                if BADGE_DIGITS.match(cleaned):
+                    return int(cleaned), (cx, cy)
+    return None
+
+
+@dataclass
+class BoardHero:
+    """场上的一名英雄：位置（行、列从 1 开始）、等级、品阶、阵营和已穿戴装备。"""
+
+    name: str
+    row: int
+    column: int
+    level: int = 1
+    quality: int = 0
+    faction: str = ""
+    equipment: list[str] = field(default_factory=list)
+    # 这一回合画面上的识别结果：血条/徽章的归一化位置，以及是否在画面里
+    # 找到了这名英雄（None=这一帧没看/看不清，不能当成“不在场”）。
+    screen_point: list[float] | None = None
+    seen: bool | None = None
+
+    @property
+    def cell(self) -> tuple[int, int]:
+        return self.row, self.column
+
+    def label(self) -> str:
+        parts = [f"{self.level}级"]
+        if self.quality:
+            parts.append(f"{self.quality}费")
+        parts.append(f"第{self.row}排第{self.column}列")
+        if self.faction:
+            parts.append(self.faction)
+        if self.equipment:
+            parts.append("装备：" + "、".join(self.equipment))
+        return f"{self.name}（{'，'.join(parts)}）"
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "名称": self.name,
+            "等级": self.level,
+            "品阶": self.quality,
+            "阵营": self.faction,
+            "行": self.row,
+            "列": self.column,
+            "位置": f"{self.row}排{self.column}列",
+            "装备": list(self.equipment),
+            "画面位置": list(self.screen_point) if self.screen_point else None,
+            "在场确认": self.seen,
+        }
+
+
+@dataclass
+class BoardState:
+    """这一局场上英雄的状态，开局清空，每回合开战前按画面更新等级。
+
+    英雄名认不出来（战场上不显示名字），位置由我们自己的拖拽记录；等级
+    以徽章 OCR 为主，读不到就保留上一次的读数，绝不按回合数猜。
+    """
+
+    heroes: dict[str, BoardHero] = field(default_factory=dict)
+    updated_round: int = 0
+    # 状态机的经济部分：剩余能量、商店锁定状态（None=还没读到）。和英雄
+    # 一起写进 `日志/棋盘状态.json`，`board` 子命令能直接看到。
+    energy: int | None = None
+    shop_locked: bool | None = None
+    # 本局选过的天赋（按选择顺序；同一张可能重复拿）和本回合画面上识别到
+    # 的所有场上单位（包括没对上英雄记录的，等级/位置来自血条+徽章）。
+    talents: list[dict[str, Any]] = field(default_factory=list)
+    detected: list[dict[str, Any]] = field(default_factory=list)
+    rng: random.Random = field(default_factory=random.Random)
+
+    def clear(self) -> None:
+        self.heroes.clear()
+        self.updated_round = 0
+        self.energy = None
+        self.shop_locked = None
+        self.talents.clear()
+        self.detected.clear()
+
+    def add_talent(
+        self, name: str, round_number: int | None, note: str = ""
+    ) -> None:
+        """记一张本局选过的天赋（不合并重复：升级时可以重复拿同一张）。"""
+        name = str(name).strip()
+        if not name:
+            return
+        self.talents.append(
+            {
+                "名称": name,
+                "回合": round_number if isinstance(round_number, int) else None,
+                "备注": note,
+            }
+        )
+
+    def set_detected(self, units: list[dict[str, Any]]) -> None:
+        """本回合画面识别到的场上单位（只保留可序列化的公开字段）。"""
+        self.detected = [
+            {
+                key: value
+                for key, value in unit.items()
+                if not str(key).startswith("_")
+            }
+            for unit in units
+        ]
+
+    def deploy(
+        self,
+        name: str,
+        cell: tuple[int, int],
+        level: int = 1,
+        quality: int = 0,
+        faction: str = "",
+    ) -> BoardHero:
+        """记下英雄上阵；同名英雄已经记过就只更新位置/品阶。"""
+        row, column = cell
+        hero = self.heroes.get(name)
+        if hero is None:
+            hero = BoardHero(name, row, column, level, quality, faction)
+            self.heroes[name] = hero
+        else:
+            hero.row, hero.column = row, column
+            if quality:
+                hero.quality = quality
+            if faction:
+                hero.faction = faction
+            if level > hero.level:
+                hero.level = level
+        return hero
+
+    def remove(self, name: str) -> BoardHero | None:
+        return self.heroes.pop(name, None)
+
+    def cell_of(self, name: str) -> tuple[int, int] | None:
+        hero = self.heroes.get(name)
+        return hero.cell if hero else None
+
+    def occupied(self) -> set[tuple[int, int]]:
+        return {hero.cell for hero in self.heroes.values()}
+
+    def free_cells(
+        self, rows: int, columns: int, reserved: set[tuple[int, int]] | None = None
+    ) -> list[tuple[int, int]]:
+        taken = self.occupied() | set(reserved or set())
+        return [
+            (row, column)
+            for row in range(1, rows + 1)
+            for column in range(1, columns + 1)
+            if (row, column) not in taken
+        ]
+
+    def free_cell(
+        self, rows: int, columns: int, reserved: set[tuple[int, int]] | None = None
+    ) -> tuple[int, int] | None:
+        """随机挑一个空闲格（必拿英雄的固定席位算占用）；满席返回 None。"""
+        cells = self.free_cells(rows, columns, reserved)
+        return self.rng.choice(cells) if cells else None
+
+    def update_level(self, name: str, level: int | None) -> None:
+        hero = self.heroes.get(name)
+        if hero is not None and level is not None and level > 0:
+            hero.level = level
+
+    def set_equipment(self, name: str, items: list[str]) -> bool:
+        """用画面读到的装备列表覆盖（同一件不重复）；有变化返回 True。"""
+        hero = self.heroes.get(name)
+        if hero is None:
+            return False
+        unique = [item for item in items if item]
+        if hero.equipment == unique:
+            return False
+        hero.equipment = unique
+        return True
+
+    def add_equipment(self, name: str, item: str) -> bool:
+        """记下一件刚穿上的成装；身上已有同名装备时不重复记。"""
+        hero = self.heroes.get(name)
+        if hero is None or not item or item in hero.equipment:
+            return False
+        hero.equipment.append(item)
+        return True
+
+    def target_cell(
+        self,
+        spec: dict[str, Any],
+        priority: list[str],
+        required_tag: str | None = None,
+    ) -> tuple[str, tuple[int, int]] | None:
+        """按牌面限制挑一名场上英雄：先满足约束，再按必拿优先度，最后看等级。
+
+        ``required_tag`` 是“触发其X效果”类锦囊要求的英雄词条（登场/整备…）：
+        没有这个词条的英雄不能当目标，宁可这张牌先留着。
+        """
+        matches = [
+            hero
+            for hero in self.heroes.values()
+            if self.matches(hero, spec)
+            and (
+                not required_tag
+                or required_tag in fixed_tags(hero.name)
+            )
+        ]
+        if not matches:
+            return None
+        order = {name: index for index, name in enumerate(priority)}
+
+        def rank(hero: BoardHero) -> tuple[int, int, float]:
+            return (
+                order.get(hero.name, len(order)),
+                -int(hero.level),
+                hero.column,
+            )
+
+        best = min(matches, key=rank)
+        return best.name, best.cell
+
+    @staticmethod
+    def matches(hero: BoardHero, spec: dict[str, Any]) -> bool:
+        """牌面的“指定英雄”限制；认不出的条件（如已觉醒）不拦。"""
+        faction = spec.get("阵营")
+        if faction and hero.faction != faction:
+            return False
+        quality = spec.get("品阶")
+        if isinstance(quality, int):
+            if hero.quality != quality:
+                return False
+        elif isinstance(quality, (list, tuple)) and len(quality) == 2:
+            low, high = int(quality[0]), int(quality[1])
+            if not low <= hero.quality <= high:
+                return False
+        minimum = spec.get("最低等级")
+        if isinstance(minimum, int) and hero.level < minimum:
+            return False
+        return True
+
+    def summary(self) -> list[str]:
+        if not self.heroes:
+            return ["场上暂无英雄"]
+        return [hero.label() for hero in self.heroes.values()]
+
+    def as_dict(self, round_number: int | None = None) -> dict[str, Any]:
+        return {
+            "schema": "棋盘状态/1",
+            "更新回合": round_number,
+            "能量": self.energy,
+            "商店锁定": self.shop_locked,
+            "英雄": [hero.as_dict() for hero in self.heroes.values()],
+            "天赋": list(self.talents),
+            "场上识别": list(self.detected),
+        }
+
+    def save(self, path: Path, round_number: int | None = None) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(self.as_dict(round_number), ensure_ascii=False, indent=1)
+            + "\n",
+            encoding="utf-8",
+        )
+
+
+ROUND_BAND = (0.44, 0.005, 0.12, 0.037)
+# “第N回合”这几个字只有 30 来像素高，Vision 在小图上时灵时不灵：同一帧
+# 放大 1 倍只读出“27s”，放大 3 倍才读出“第2回合”。逐级放大重试，哪一级
+# 先读到算哪一级——实测 1× 能读 50%，补到 4× 能读 66%，再往上几乎不再涨。
+ROUND_OCR_SCALES = (1, 2, 3, 4)
+
+
+def read_round(view: Image.Image) -> int | None:
+    """顶栏“第N回合”里的回合数；读不到时返回 None。"""
+    width, height = view.size
+    x, y, w, h = ROUND_BAND
+    crop = view.crop(
+        (
+            int(width * x),
+            int(height * y),
+            int(width * (x + w)),
+            int(height * (y + h)),
+        )
+    )
+    for scale in ROUND_OCR_SCALES:
+        piece = (
+            crop
+            if scale == 1
+            else crop.resize(
+                (crop.width * scale, crop.height * scale), Image.LANCZOS
+            )
+        )
+        readings = wa.read_visible_texts(
+            {"round": piece}, cjk_only=False, dedupe=False
+        )["round"]
+        for text, _, _ in readings:
+            match = re.search(r"第\s*(\d{1,2})\s*回", text)
+            if match:
+                return int(match.group(1))
+    return None
+
+
+def level_for_round(rounds: int) -> int:
+    """仅供标注脚本用的回合粗估，**不代表真实棋手等级**。
+
+    实测第 9 回合不买等级时玩家只有 3 级（商店概率 20/50/30），
+    所以机器人不能用这个公式决定“要不要升级/能不能刷新”；
+    真实等级读商店“当前概率”条（见 ``read_shop_odds``）。
+    """
+    return min(9, 1 + (rounds - 1) // 2)
+
+
+# 商店“当前概率”条就是棋手等级的权威读数：五个百分比按 1~5 费排列。
+SHOP_ODDS_TABLE = {
+    1: (100, 0, 0, 0, 0),
+    2: (50, 50, 0, 0, 0),
+    3: (20, 50, 30, 0, 0),
+    4: (15, 30, 35, 20, 0),
+    5: (1, 20, 40, 30, 9),
+    6: (1, 9, 40, 35, 15),
+}
+# 整行只取“当前概率：”那一小条；再往上会把卡牌说明文字一起读进来。
+SHOP_ODDS_BAND = (0.25, 0.552, 0.68, 0.06)
+# 五个百分比相对“当前概率”文字左边界的横向中心（实测偏差 < 0.01）。
+SHOP_ODDS_COLUMNS = (0.135, 0.195, 0.267, 0.335, 0.400)
+# Vision 常把 0 认成形近字符：2U% → 20%，U%o → 0%。
+ODDS_ZERO_LOOKALIKES = str.maketrans(
+    {"U": "0", "O": "0", "o": "0", "Q": "0", "∞": "0", "¢": "0"}
+)
+
+
+def parse_shop_odds(readings: list[tuple[str, float, float]]) -> int | None:
+    """把“当前概率：20% 50% 30% 0% 0%”落成棋手等级。
+
+    读不准（没读到标题、少于两档、或同时命中两行）就返回 None：
+    等级宁可按原值不动，也不能拿猜出来的等级决定要不要升级/刷新。
+    """
+    label = None
+    for text, left, _width in readings:
+        normalized = wa.normalize(text)
+        if len(normalized) >= 3 and ("率" in normalized or "概" in normalized):
+            if 0.2 <= left <= 0.55 and (label is None or left < label):
+                label = left
+    if label is None:
+        return None
+
+    columns: dict[int, tuple[float, int]] = {}
+    for text, left, width in readings:
+        # 一行概率最多四个字符（“100%”“• 50%”）；长句是卡牌说明里的“10%”，
+        # 不能当成概率表的档位。
+        if text.count("%") != 1 or len(wa.normalize(text)) > 6:
+            continue
+        translated = text.split("%")[0].translate(ODDS_ZERO_LOOKALIKES)
+        # “88 0%”是前缀噪声，取最后一组数字；“8820%”是两位数字粘在一起，
+        # 去掉前导位直到 ≤100（→ 20）。
+        groups = re.findall(r"\d+", translated)
+        if not groups:
+            continue
+        digits = groups[-1]
+        value = int(digits)
+        while value > 100 and len(digits) > 2:
+            digits = digits[1:]
+            value = int(digits)
+        if value > 100:
+            continue
+        centre = left + width / 2 - label
+        index = min(
+            range(5), key=lambda i: abs(SHOP_ODDS_COLUMNS[i] - centre)
+        )
+        distance = abs(SHOP_ODDS_COLUMNS[index] - centre)
+        if distance > 0.03:
+            continue
+        if index not in columns or distance < columns[index][0]:
+            columns[index] = (distance, value)
+
+    if len(columns) < 2:
+        return None
+    observed = {index: value for index, (_d, value) in columns.items()}
+    scores = sorted(
+        (
+            sum(abs(value - row[index]) for index, value in observed.items()),
+            level,
+        )
+        for level, row in SHOP_ODDS_TABLE.items()
+    )
+    best_score, level = scores[0]
+    if best_score != 0:
+        return None
+    if len(scores) > 1 and scores[1][0] == 0:
+        return None  # 两行都对得上，说明读到的档位不够区分
+    return level
+
+
+def read_shop_odds(view: Image.Image) -> int | None:
+    """商店“当前概率”条对应的棋手等级；商店没展开或读不准时返回 None。
+
+    王者万象棋应用（画面约 1.60）的概率条比 16:9 高：实测 y≈0.50，
+    旧的 0.552 带整条裁空，等级永远读不到、四级以后也不刷新商店。
+    """
+    width, height = view.size
+    x, y, w, h = SHOP_ODDS_BAND
+    if width / height < 1.70:
+        y, h = 0.478, 0.065
+    crop = view.crop(
+        (
+            int(width * x),
+            int(height * y),
+            int(width * (x + w)),
+            int(height * (y + h)),
+        )
+    )
+    readings = wa.read_visible_texts(
+        {"odds": crop}, cjk_only=False, dedupe=False
+    )["odds"]
+    return parse_shop_odds(readings)
+
+
+def free_refresh_count(text: str) -> int:
+    """“免费刷新 ×N”里的剩余免费次数；按钮不是免费刷新时返回 0。"""
+    if "免费" not in wa.normalize(text):
+        return 0
+    numbers = [
+        int(number)
+        for number in re.findall(r"\d+", text)
+        if int(number) <= 99
+    ]
+    return numbers[-1] if numbers else 0
+
+
+def read_free_refresh(view: Image.Image, config: dict[str, Any]) -> int:
+    """商店右侧刷新按钮上的免费刷新剩余次数；读不到或要花能量时返回 0。"""
+    width, height = view.size
+    x, y, w, h = wa._region(config, "shop", "refresh_button")["xywh"]
+    crop = view.crop(
+        (
+            int(width * x),
+            int(height * y),
+            int(width * (x + w)),
+            int(height * (y + h)),
+        )
+    )
+    readings = wa.read_visible_texts(
+        {"button": crop}, cjk_only=False, dedupe=False
+    )["button"]
+    return free_refresh_count("".join(text for text, _l, _w in readings))
+
+
+def upgrade_number_rose(before: str, after: str) -> bool:
+    """升级按钮上的数字变大 = 这一级真的买上去了（跳到下一级的费用）。
+
+    点击后数字没变，说明那一口没点进去；数字变小则是买了经验但没升级。
+    两种情况都不能把等级记上去。
+    """
+    return before.isdigit() and after.isdigit() and int(after) > int(before)
+
+
+# 对局结束后的大字排名：全屏只有 RANKING + “第N名” + 现在退出/继续观战。
+# 这一屏没有计时条也没有商店，饱和度又低，原来会被当成“拍卖”。
+RANKING_BAND = (0.28, 0.06, 0.44, 0.66)
+
+
+def read_ranking(view: Image.Image) -> str | None:
+    """对局结束画面的名次；不是结束画面时返回 None。"""
+    width, height = view.size
+    x, y, w, h = RANKING_BAND
+    crop = view.crop(
+        (
+            int(width * x),
+            int(height * y),
+            int(width * (x + w)),
+            int(height * (y + h)),
+        )
+    )
+    readings = wa.read_visible_texts(
+        {"ranking": crop}, cjk_only=False, dedupe=False
+    )["ranking"]
+    for text, _, _ in readings:
+        match = re.search(r"第\s*(\d{1,2})\s*名", text)
+        if match:
+            return f"第{int(match.group(1))}名"
+    if any("RANKING" in text.upper() for text, _, _ in readings):
+        return "RANKING（没读出名次）"
+    return None
+
+
+# ---------------------------------------------------------------------------
+# 对局准备 / 局外
+# ---------------------------------------------------------------------------
+#
+# 这两类画面都没有顶部“第N回合”计时条，颜色/几何判据也会跟备战、拍卖撞车
+# （等待开局会被判成强化选择，结算画面会被判成备战），所以只认按钮上的字。
+# 每帧先把这几条窄带一起交给 Vision OCR，再按表里的关键字命中第一个。
+OUTSIDE_BANDS = {
+    "top_left": (0.0, 0.0, 0.32, 0.08),
+    "top_title": (0.34, 0.08, 0.32, 0.12),
+    # 王者万象棋应用的“匹配成功”标题比 16:9 低（实测 y≈0.18~0.21），
+    # 旧 top_title 带只到 0.20；加一条更高的居中带专门认它。
+    "match_title": (0.30, 0.11, 0.40, 0.16),
+    "livefeed": (0.40, 0.05, 0.25, 0.10),
+    "bottom_center": (0.25, 0.82, 0.50, 0.12),
+    # 王者万象棋应用的结算按钮比 16:9 高（现在退出 y≈0.83），旧的 0.82 起
+    # 会切掉按钮上半截。单独一条带，不和旧画面的 bottom_center 混用——旧画面
+    # 在这条更高的带里会把“现在退出”读成“现狂退出”。
+    "settle_title": (0.25, 0.76, 0.50, 0.11),
+    "bottom_right": (0.72, 0.82, 0.26, 0.12),
+    # 匹配成功后的三选一（挑战者队伍/独自战斗）：按钮在画面中下部。
+    "team_buttons": (0.10, 0.62, 0.80, 0.14),
+    # 组队模式“队友仍在战斗！”确认框的正文（y≈0.54）；两个按钮在
+    # team_buttons 带里（左“为队友助威”、右“提前退出”）。
+    "team_dialog": (0.28, 0.50, 0.46, 0.12),
+    "bottom_left": (0.0, 0.85, 0.30, 0.10),
+    "reward_title": (0.30, 0.02, 0.40, 0.08),
+    "activity": (0.66, 0.70, 0.28, 0.10),
+    "dialog": (0.28, 0.42, 0.44, 0.09),
+    # 拍卖右上角的状态：等待拍卖开始 / 竞拍X / 等待拍卖结束 / 思考中
+    # （同 config/coordinates.json 的 auction.status_region）。
+    "auction_status": (0.78, 0.08, 0.22, 0.10),
+}
+
+# 命中顺序就是优先级：同一个按钮位置（右下角）先认更具体的文字。
+OUTSIDE_SCREENS: list[dict[str, Any]] = [
+    {
+        "name": "局外·积分保护卡弹窗",
+        "state": STATE_LOBBY,
+        # 被淘汰/结算后会弹“检测到您有未使用的积分保护卡，是否使用？”，
+        # 压在翻牌页上面。只点右上角 X 关掉，不使用也不点“取消”。
+        "probes": {"dialog": ("积分保护卡",)},
+        "click": (0.719, 0.279),
+        "label": "关闭积分保护卡弹窗",
+        "detail": "弹窗右上角 X（不使用保护卡）",
+    },
+    {
+        "name": "局外·登录公告",
+        "state": STATE_LOBBY,
+        "probes": {"top_left": ("公告",)},
+        "click": (0.928, 0.065),
+        "label": "关闭公告",
+        "detail": "公告右上角 X",
+    },
+    {
+        "name": "局外·活动弹窗",
+        "state": STATE_LOBBY,
+        # 活动页有两种可认的字：左下“今日不再弹出”、右下“前往获取”。
+        "probes": {"bottom_left": ("今日不再弹出",), "activity": ("前往获取",)},
+        "click": (0.890, 0.214),
+        "label": "关闭活动弹窗",
+        "detail": "活动页右上角 X",
+    },
+    {
+        "name": "局外·启动页",
+        "state": STATE_LOBBY,
+        "probes": {"bottom_center": ("点击进入游戏",)},
+        "click": (0.49, 0.86),
+        "label": "进入游戏",
+        "detail": "点击进入游戏",
+    },
+    {
+        "name": "局外·匹配成功",
+        "state": STATE_LOBBY,
+        "probes": {
+            "top_title": ("匹配成功",),
+            "match_title": ("匹配成功",),
+        },
+        "click": (0.499, 0.718),
+        "label": "确认进入对局",
+        "detail": "匹配成功的“确定”",
+    },
+    {
+        "name": "局外·匹配成功选队伍",
+        "state": STATE_LOBBY,
+        # 匹配成功后是三选一：两张“挑战者队伍”（有分同享）和“独自战斗”。
+        # 规则是加入挑战者队伍，所以点最左边那张的“加入队伍”（0.259, 0.712，
+        # 2026-11-15 13:53 实机帧量的）；中间那张也是“加入队伍”，不点它，
+        # 右边“加入”（独自战斗）也不点。
+        "probes": {"team_buttons": ("加入队伍",)},
+        "click": (0.259, 0.712),
+        "label": "加入挑战者队伍",
+        "detail": "左侧“加入队伍”（挑战者队伍）",
+    },
+    {
+        "name": "局外·加入队伍确认",
+        "state": STATE_LOBBY,
+        # 点完“加入队伍”后弹“加入队伍可能会影响独狼成就（单排上王者）的达成。
+        # 确定加入？”，按钮在画面中下部：左边“取消”、右边“确定”。规则是加入
+        # 挑战者队伍，所以点右侧“确定”（0.614, 0.675，2026-11-15 14:34 实机帧
+        # 量的）。这一屏整体很暗，会被颜色判成强化选择；先用这行字认出来，
+        # 免得落到天赋流程里一直卡着。
+        "probes": {"dialog": ("确定加入", "独狼成就")},
+        "click": (0.614, 0.675),
+        "label": "确定加入队伍",
+        "detail": "“确定加入？”弹窗的右侧“确定”（不点取消）",
+    },
+    {
+        "name": "局外·匹配中",
+        "state": STATE_LOBBY,
+        "probes": {"bottom_right": ("开始匹配",)},
+        "click": (0.865, 0.896),
+        "label": "开始匹配",
+    },
+    {
+        "name": "局外·名次一览",
+        "state": STATE_LOBBY,
+        # “再来一局”常被读成“再来一焗”，只匹配前两个字。
+        "probes": {"top_left": ("万象大赛",), "bottom_right": ("再来",)},
+        "click": (0.88, 0.93),
+        "label": "再来一局",
+    },
+    {
+        "name": "局外·结算选择",
+        "state": STATE_LOBBY,
+        # 被淘汰时的“立即结算”和最终结算的“现在退出”在同一位置。
+        "probes": {
+            "bottom_center": ("立即结算", "现在退出"),
+            "settle_title": ("立即结算", "现在退出"),
+        },
+        # 双按钮版式按钮在 0.387，单按钮版式（最终结算，“现在退出”居中）
+        # 在 0.499——固定 0.39 会点到单按钮版式的按钮外面（2026-11-21 实机），
+        # 所以横坐标按 OCR 读到的文字中心算，y 仍用实测的 0.865。
+        "click": (0.39, 0.865),
+        "click_x_from": "bottom_center",
+        "label": "立即结算/现在退出",
+        "detail": "结算画面的“立即结算/现在退出”（不点继续观战）",
+        "record_ranking": True,
+    },
+    {
+        "name": "局外·队友仍在战斗",
+        "state": STATE_LOBBY,
+        # 组队模式自己先被淘汰时弹的确认框：正文“队友仍在战斗！提前退出
+        # 仅按个人排名计分。等待队伍结算，与队友同进退即可有分同享！”，
+        # 两个按钮——左“为队友助威”（不能点，会继续观战）、右“提前退出”。
+        "probes": {"team_dialog": ("队友仍在战斗",)},
+        "click": (0.64, 0.704),
+        # 按钮文字在另一条带里：按 OCR 读到的“提前”位置算横坐标。
+        "click_band": "team_buttons",
+        "click_keyword": "提前",
+        "label": "提前退出",
+        "detail": "队友仍在战斗提示里的“提前退出”（不点为队友助威）",
+    },
+    {
+        "name": "局外·翻牌完成",
+        "state": STATE_LOBBY,
+        # 翻完一张后，标题变成“使用探宝密钥，额外开启奖励”，右下出现“下一步”。
+        # OCR 会把“密钥”读成“秘钥”，只匹配“探宝”两个字。
+        "probes": {"reward_title": ("探宝",)},
+        "click": (0.905, 0.910),
+        "label": "下一步",
+        "detail": "翻牌后的“下一步”",
+    },
+    {
+        "name": "局外·段位得分",
+        "state": STATE_LOBBY,
+        # 翻牌后出现的段位结算页：中间“至尊星耀VI 0”“总得分-19”，
+        # 底部左边“使用积分保护卡”、右下“下一步”。只点“下一步”。
+        "probes": {"bottom_center": ("总得分", "不会从该段位降级")},
+        "click": (0.909, 0.904),
+        "label": "下一步",
+        "detail": "段位得分页的“下一步”（不点“使用积分保护卡”）",
+    },
+    {
+        "name": "局外·段位结算",
+        "state": STATE_LOBBY,
+        # 升/降段位的结算页：“倔强青铜IV”中间是段位，底下一行“基础得分-30
+        # 段位助力+30”，右下角“下一步”。这一页没有“总得分/不会从该段位降级”，
+        # 单靠底部中间认不出来；右下角“下一步”只在这一页和翻牌完成页出现，
+        # 都是点它往前走。
+        "probes": {"bottom_right": ("下一步",)},
+        "click": (0.905, 0.904),
+        "label": "下一步",
+        "detail": "段位结算页的“下一步”",
+    },
+    {
+        "name": "局外·翻牌",
+        "state": STATE_LOBBY,
+        "probes": {"reward_title": ("选择你的奖励",)},
+        "click": (0.26, 0.537),
+        "label": "翻牌",
+        "detail": "选左侧那张奖励卡",
+    },
+    {
+        "name": "局外·大厅",
+        "state": STATE_LOBBY,
+        # 首页和排位页的“开始游戏”都在右下角，位置一致。
+        "probes": {"bottom_right": ("开始游戏",)},
+        "click": (0.875, 0.893),
+        "label": "开始游戏",
+    },
+    {
+        "name": "对局准备·角色选择",
+        "state": STATE_PREGAME,
+        "probes": {"bottom_right": ("确定",)},
+        "click": (0.901, 0.902),
+        "label": "确定棋手",
+        "detail": "角色选择右下角“确定”",
+    },
+    {
+        "name": "对局准备·等待开局",
+        "state": STATE_PREGAME,
+        # 已经选好棋手，等 20 秒倒计时自己进入加载；没有要点的东西。
+        "probes": {"bottom_right": ("取消选择",)},
+        "click": None,
+    },
+    {
+        "name": "对局准备·加载中",
+        "state": STATE_PREGAME,
+        "probes": {"bottom_left": ("本局禁用",)},
+        "click": None,
+    },
+    {
+        "name": "对局准备·对局开始",
+        "state": STATE_PREGAME,
+        # 开局“基础装备投放”提示条，等它自己消失，不要点“使用”推荐阵容。
+        "probes": {"livefeed": ("基础装备投放",)},
+        "click": None,
+    },
+]
+
+
+def _outside_crops(view: Image.Image) -> dict[str, Image.Image]:
+    width, height = view.size
+    return {
+        key: view.crop(
+            (
+                int(width * x),
+                int(height * y),
+                int(width * (x + w)),
+                int(height * (y + h)),
+            )
+        )
+        for key, (x, y, w, h) in OUTSIDE_BANDS.items()
+    }
+
+
+# ---------------------------------------------------------------------------
+# 认不出来的画面
+# ---------------------------------------------------------------------------
+#
+# 活动页、新手引导、错误提示这些弹窗没有“第N回合”，也不在任何已知按钮表里，
+# 落到“未识别画面”分支。它们通常只在右下角有“确认/下一步/继续”，或者左上角
+# 有个关掉用的 X；两者都没有就点一处空白。四个位置都用窄带 OCR 读数，按钮的
+# 横向位置直接用 OCR 报的位置，纵向取窄带中心（按钮都贴在底部一条线上）。
+UNKNOWN_SCREEN_BANDS = {
+    "bottom_right": (0.60, 0.82, 0.40, 0.16),
+    "bottom_center": (0.28, 0.82, 0.36, 0.16),
+}
+# “往前走”的按钮。命中越靠前越优先。
+UNKNOWN_SCREEN_BUTTONS = ("确定", "确认", "下一步", "继续", "知道了", "好的", "跳过")
+# 同一条带里这些字绝不点：结算右下角的“继续观战”（OCR 还会读成“继续观占”，
+# 所以干脆连“观”字都不点）、弹窗里的“取消/不使用”。
+UNKNOWN_SCREEN_NEVER = ("观", "取消", "不使用", "保护卡", "关闭")
+# 左边中间一般是空地：点它不会触发任何按钮。
+UNKNOWN_SCREEN_BLANK = (0.05, 0.55)
+# 同一屏上最多这么多秒点一次：未识别画面常常连着好几帧，别每秒都点。
+UNKNOWN_SCREEN_BLOCK_SECONDS = 2.5
+
+
+def _band_crop(view: Image.Image, band: tuple[float, float, float, float]):
+    width, height = view.size
+    x, y, w, h = band
+    return view.crop(
+        (
+            int(width * x),
+            int(height * y),
+            int(width * (x + w)),
+            int(height * (y + h)),
+        )
+    )
+
+
+# 关弹窗的 X：Vision 读图标不可靠（X 常常一个字都读不出来，还会把“继续观战”
+# 读成“继续观占”），所以直接看像素——一小块方形、亮色、笔画几乎全压在两条
+# 对角线上（“+”“口”“✓”都过不了这一关）。先看左上角，再看右上角。
+# 左上角（用户要求的“X”）先看，再看右上角：这个游戏的弹窗两种位置都有
+# （公告 X 在 (0.928, 0.065)、活动页 X 在 (0.890, 0.219)）。
+UNKNOWN_X_BANDS = {
+    "top_left": (0.0, 0.0, 0.18, 0.10),
+    "top_right": (0.78, 0.0, 0.22, 0.30),
+}
+UNKNOWN_X_MIN_SIDE = 24  # view 像素（宽 2792、高 1568）
+UNKNOWN_X_MAX_SIDE = 120
+UNKNOWN_X_BRIGHT = 165  # 灰度阈值：X 是白色描边
+UNKNOWN_X_DIAGONAL = 0.20  # 允许偏离对角线的宽度（占比）
+
+
+def find_close_x(
+    view: Image.Image, band: tuple[float, float, float, float]
+) -> tuple[float, float] | None:
+    """在画面一角的窄带里找关闭弹窗用的 X，返回归一化坐标；没有就 None。"""
+    crop = _band_crop(view, band)
+    width, height = crop.size
+    mask = (np.asarray(crop.convert("L")) >= UNKNOWN_X_BRIGHT).astype(np.uint8)
+    count, _labels, stats, _centres = cv2.connectedComponentsWithStats(mask, 8)
+    x0, y0, w, h = band
+    for index in range(1, count):
+        left, top, side_w, side_h, area = stats[index]
+        if not UNKNOWN_X_MIN_SIDE <= side_w <= UNKNOWN_X_MAX_SIDE:
+            continue
+        if not UNKNOWN_X_MIN_SIDE <= side_h <= UNKNOWN_X_MAX_SIDE:
+            continue
+        if not 0.65 <= side_w / side_h <= 1.55 or area < 24:
+            continue
+        # 图标要“孤零零”地待在那儿：紧挨着的边框里不能再有亮东西。汉字的
+        # 一个偏旁（比如“公”的撇捺）也像 X，但它旁边还有别的笔画。
+        pad = 3
+        y0_ring, y1_ring = max(0, top - pad), min(mask.shape[0], top + side_h + pad)
+        x0_ring, x1_ring = max(0, left - pad), min(mask.shape[1], left + side_w + pad)
+        ring = mask[y0_ring:y1_ring, x0_ring:x1_ring].copy()
+        ring[
+            top - y0_ring : top - y0_ring + side_h,
+            left - x0_ring : left - x0_ring + side_w,
+        ] = 0
+        if ring.sum() > 0.06 * ring.size:
+            continue
+        ys, xs = np.nonzero(mask[top : top + side_h, left : left + side_w])
+        nx = xs / max(1, side_w - 1)
+        ny = ys / max(1, side_h - 1)
+        on_diagonal = (np.abs(nx - ny) <= UNKNOWN_X_DIAGONAL) | (
+            np.abs(nx + ny - 1.0) <= UNKNOWN_X_DIAGONAL
+        )
+        if on_diagonal.mean() < 0.88:
+            continue
+        centre_x = (left + side_w / 2.0) / width
+        centre_y = (top + side_h / 2.0) / height
+        return (x0 + centre_x * w, y0 + centre_y * h)
+    return None
+
+
+def _x_is_text(
+    point: tuple[float, float],
+    band: tuple[float, float, float, float],
+    readings: list[tuple[str, float, float]],
+) -> bool:
+    """这个“X”的位置上正好有 OCR 读到的字：那是汉字笔画，不是关闭按钮。
+
+    “公”的撇和捺单独看就是两条对角线（公告页左上角的大标题就踩过这个坑）。
+    """
+    x0, _y0, w, _h = band
+    nx = (point[0] - x0) / w
+    for text, left, width in readings:
+        # OCR 经常把关闭按钮本身读成“×/X”：那正是我们要点的图标，
+        # 不能拿它当“这里是汉字笔画”的证据（2026-11-29 00:41 的活动弹窗，
+        # 弹窗右上角的 X 就是这么被跳过的）。
+        if re.fullmatch(r"[\s×xX✕✖╳·.。]+", str(text)):
+            continue
+        if left - 0.02 <= nx <= left + width + 0.02:
+            return True
+    return False
+
+
+def unknown_screen_actions(view: Image.Image) -> list[dict[str, Any]]:
+    """列出认不出来的画面上所有能按的东西，按优先顺序。
+
+    先底部右边的“确定/确认/下一步/继续……”，再左上角、右上角的 X。返回空列表
+    表示这一屏没有可点的东西（调用方点空白）。某一屏上用第一个没反应时，调用方
+    可以按顺序换下一个再试——左上角那个 X 可能只是装饰，点了不关弹窗。
+    返回项里的 ``point`` 为 None 表示这一屏只有“不能点”的按钮（继续观战/取消），
+    应当只等、连空白都不点。
+    """
+    crops = {
+        band: _band_crop(view, UNKNOWN_SCREEN_BANDS[band])
+        for band in UNKNOWN_SCREEN_BANDS
+    }
+    for corner in UNKNOWN_X_BANDS:
+        crops[corner] = _band_crop(view, UNKNOWN_X_BANDS[corner])
+    readings = wa.read_visible_texts(crops, cjk_only=False, dedupe=True)
+    actions: list[dict[str, Any]] = []
+    saw_forbidden = False
+    for band in ("bottom_right", "bottom_center"):
+        x0, y0, w, h = UNKNOWN_SCREEN_BANDS[band]
+        for text, left, width in readings.get(band, []):
+            word = text.strip()
+            if not word or len(word) > 8:
+                continue
+            if any(bad in word for bad in UNKNOWN_SCREEN_NEVER):
+                saw_forbidden = True
+                continue
+            keyword = next((k for k in UNKNOWN_SCREEN_BUTTONS if k in word), None)
+            if keyword is None:
+                continue
+            centre = left + max(width, 0.0) / 2.0
+            actions.append(
+                {
+                    "label": f"点击“{word}”",
+                    "point": (x0 + centre * w, y0 + h / 2.0),
+                    "detail": f"未识别画面上的按钮（{keyword}）",
+                }
+            )
+    for corner, band in UNKNOWN_X_BANDS.items():
+        point = find_close_x(view, band)
+        if point is None or _x_is_text(point, band, readings.get(corner, [])):
+            continue
+        where = "左上角" if corner == "top_left" else "右上角"
+        actions.append(
+            {
+                "label": "关闭未知弹窗",
+                "point": point,
+                "detail": f"{where} X",
+            }
+        )
+    if actions:
+        return actions
+    if saw_forbidden:
+        return [
+            {
+                "label": None,
+                "point": None,
+                "detail": "画面上的按钮都不能点（继续观战/取消），只等不点",
+            }
+        ]
+    return []
+
+
+def read_unknown_screen(view: Image.Image) -> dict[str, Any] | None:
+    """认不出来的画面上第一个能按的东西；没有返回 None（调用方点空白）。"""
+    actions = unknown_screen_actions(view)
+    return actions[0] if actions else None
+
+
+def real_prep_frame(
+    view: Image.Image, config: dict[str, Any] | None = None
+) -> bool:
+    """顶栏被横幅盖住、读不到回合号时，靠备战席认“这确实是备战画面”。
+
+    战斗里备战席卡牌会缩小、顶边下沉到 0.87 左右；备战画面卡牌更大更高，
+    顶边在 0.80 上下。再要求底部备战席能读出至少一张牌（读得出名字就行，
+    不要求对上目录：装备效果牌、镜像也算）：弹窗挡住画面时读不出牌名，
+    不会把弹窗误判成备战去乱买。
+    """
+    hsv = cv2.cvtColor(np.asarray(view), cv2.COLOR_RGB2HSV)
+    top = _bench_top(hsv)
+    if top is None or top >= BENCH_BATTLE_TOP:
+        return False
+    cards = wa.read_hand_cards(
+        view, wa.hand_band(config or {}), wa.load_catalogs()
+    )
+    return bool(cards)
+
+
+def is_unknown_frame(
+    rounds: int | None,
+    screen: dict[str, Any] | None,
+    state: str,
+    view: Image.Image | None = None,
+) -> bool:
+    """这一帧要不要走“认不出来的画面”兜底。
+
+    没有回合号、也没认出任何局外按钮，才可能是弹窗；但拍卖和强化选择的
+    顶栏本来就会被“拍卖开启 / LIVE FEED”横幅盖住（读不到回合号），画面
+    本身却认得出来：拍卖不等会漏掉竞价，强化选择不选就整场没有天赋。
+    备战顶栏也会被“LIVE FEED”横幅盖住——备战席卡牌读得出来、又比战斗里
+    更高，就是真备战，交给备战流程。这两种都别当弹窗去点空白。
+    战斗同理：商店展开的战斗帧里备战席卡牌很小、很低（`bench_top≥0.845`），
+    回合号偶尔读不到（2026-11-16 01:57 / 02:04 的两帧），画面就是战斗，
+    不应该当成弹窗去点空白；战斗里本来也只需要等。
+    """
+    if rounds is not None or screen is not None:
+        return False
+    if state in (STATE_AUCTION, STATE_TALENT, STATE_BATTLE):
+        return False
+    if state == STATE_PREP and view is not None and real_prep_frame(view):
+        return False
+    return True
+
+
+# 锦囊“英雄三选一”选择框压在备战画面上面，顶栏“第N回合”被整块盖住，读不到
+# 回合号。三张候选牌的名字落在选择框的牌名带上，和商店牌名是同一块区域——但
+# 商店展开时那条带在实机帧上读不出字，而且商店展开一定有“当前概率”条：
+# 先用它排除，免得把普通备战当成选择框去乱点。
+HERO_CHOICE_BLOCK_SECONDS = 4.0
+
+
+def hero_choice_options(
+    view: Image.Image, config: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
+    """锦囊弹窗里的候选牌（英雄三选一 / 效果牌三选一 / 基础装备四选一）。
+
+    至少两张候选、其中至少两张对上了卡牌目录（英雄、效果牌或装备）才算数；
+    战场上零散读到的字凑不出这个数。基础装备四选一（锦囊“精选武装”）是
+    四张横排卡，卡名恰好落在选择框的牌名带上（y≈0.29），和商店牌位同一行，
+    所以商店展开时仍按“当前概率”条排掉。
+    """
+    config = config or {}
+    if _shop_odds_bar_visible(view):
+        return []
+    options = wa.selection_dialog_options(view, config)
+    matched = [
+        option
+        for option in options
+        if str((option.get("match") or {}).get("category") or "")
+        in ("英雄", "效果牌", "装备")
+    ]
+    if len(options) < 2 or len(matched) < 2:
+        return []
+    return options
+
+
+def choice_label(option: dict[str, Any]) -> str:
+    """候选牌的显示名：优先用目录名，读不准时退回 OCR 原文。"""
+    match = option.get("match") or {}
+    name = str((match.get("item") or {}).get("name") or "").strip()
+    return name or str(option.get("text") or "").strip()
+
+
+# 局外画面先认这三条：开始游戏/开始匹配/下一步/确定、立即结算/现在退出、
+# 选择你的奖励——绝大多数局外页靠右下角和底部中间就能认出来，不必把十条
+# 窄带全读一遍（Vision 按像素收费，十条一起读要 0.3–0.6 秒）。
+OUTSIDE_FIRST_BANDS = ("bottom_right", "bottom_center", "reward_title")
+
+
+def _match_outside_layout(
+    readings: dict[str, list[tuple[str, float, float]]]
+) -> dict[str, Any] | None:
+    """命中的画面表项；``click_x_from`` 表示横坐标按 OCR 读到的文字中心算。
+
+    结算页有两种版式：双按钮（左“立即结算/现在退出”在 0.387、右“继续观战”
+    在 0.614）和单按钮（“现在退出”居中在 0.499，2026-11-21 实机）。固定
+    0.39 只对双按钮版式有效，单按钮版式会点到按钮左边外面（实机连点十几秒
+    都没反应），所以这两个按钮的横坐标一律按 OCR 报的文字中心取；读不到
+    位置（宽度为 0）时才退回表里的固定点。
+    """
+    for screen in OUTSIDE_SCREENS:
+        for band, keywords in screen["probes"].items():
+            for text, left, width in readings.get(band, []):
+                if not any(keyword in text for keyword in keywords):
+                    continue
+                return _matched_outside_click(screen, readings, band, left, width)
+    return None
+
+
+def _matched_outside_click(
+    screen: dict[str, Any],
+    readings: dict[str, list[tuple[str, float, float]]],
+    band: str,
+    left: float,
+    width: float,
+) -> dict[str, Any]:
+    """命中画面后算点击点：有的按钮文字和正文不在同一条带里。"""
+    click = screen.get("click")
+    if click is None:
+        return screen
+    matched = dict(screen)
+    x, y = click
+    # 正文命中了，但按钮在另一条带（如“队友仍在战斗”提示框）：按按钮文字
+    # 在那条带里的位置算横坐标，关键字认不出来时退回固定点。
+    click_band = screen.get("click_band")
+    if click_band:
+        keyword = str(screen.get("click_keyword") or "")
+        band_x, _by, band_width, _bh = OUTSIDE_BANDS[click_band]
+        for text, text_left, text_width in readings.get(click_band, ()):
+            if keyword and keyword in text and text_width > 0:
+                matched["click"] = (
+                    band_x + (text_left + text_width / 2) * band_width,
+                    y,
+                )
+                return matched
+        return matched
+    if not screen.get("click_x_from") or width <= 0:
+        return matched
+    # 横坐标按**真正读到这个按钮的那条带**算，不是固定用 bottom_center：
+    # 应用里“现在退出”常常只在 settle_title 带读得到（bottom_center 是
+    # 空的），旧代码用 bottom_center 的带宽度去套 settle_title 的相对位置，
+    # 或者直接退回固定的 0.39——单按钮版式的按钮在 0.5，连点十几秒都点不到。
+    band_x = OUTSIDE_BANDS[band][0]
+    band_width = OUTSIDE_BANDS[band][2]
+    matched["click"] = (band_x + (left + width / 2) * band_width, y)
+    return matched
+
+
+# 王者万象棋应用里结算按钮更高（现在退出/继续观战 y≈0.83）；旧 16:9 的
+# 0.865 在应用画面上会点到按钮下沿外面。
+NARROW_OUTSIDE_CLICK_Y = {"局外·结算选择": 0.828}
+
+
+def _adjust_outside_click(
+    screen: dict[str, Any] | None, view: Image.Image
+) -> dict[str, Any] | None:
+    """窄画面里按实测高度修正结算按钮的点击 y。"""
+    if screen is None or view.height == 0:
+        return screen
+    if view.width / view.height >= 1.70:
+        return screen
+    y = NARROW_OUTSIDE_CLICK_Y.get(str(screen.get("name") or ""))
+    if y is None or screen.get("click") is None:
+        return screen
+    adjusted = dict(screen)
+    adjusted["click"] = (screen["click"][0], y)
+    return adjusted
+
+
+def _outside_readings(
+    view: Image.Image,
+) -> tuple[dict[str, Any] | None, dict[str, list[tuple[str, float, float]]]]:
+    """``read_outside_screen`` 的完整结果：命中的画面 + 这一帧的 OCR 读数。
+
+    读数留着给 ``detect_state`` 判断“是不是拍卖”：顶栏的“拍卖开启/预览/
+    等待其他玩家战斗结束”和右下角的“出价”都在这些带里，同一份 OCR 不用
+    再读第二遍。先读 ``OUTSIDE_FIRST_BANDS`` 三条窄带，认出来就直接返回；
+    没认出来（真拍卖/备战、或者按钮在别处）才把剩下的几条读完——认出来的
+    页面（大厅、结算、翻牌、对局准备）都在这三条里。
+    """
+    crops = _outside_crops(view)
+    readings = wa.read_visible_texts(
+        {band: crops[band] for band in OUTSIDE_FIRST_BANDS},
+        cjk_only=False,
+        dedupe=True,
+    )
+    screen = _match_outside_layout(readings)
+    if screen is not None:
+        return _adjust_outside_click(screen, view), readings
+    more = wa.read_visible_texts(
+        {
+            band: crop
+            for band, crop in crops.items()
+            if band not in OUTSIDE_FIRST_BANDS
+        },
+        cjk_only=False,
+        dedupe=True,
+    )
+    for band, found in more.items():
+        readings.setdefault(band, []).extend(found)
+    return _adjust_outside_click(_match_outside_layout(readings), view), readings
+
+
+def read_outside_screen(view: Image.Image) -> dict[str, Any] | None:
+    """认“对局准备 / 局外”的画面；命中返回表里那一条，否则 None。
+
+    只读按钮文字，所以纯战斗/备战/强化选择/拍卖帧不会命中。返回的 ``click``
+    是游戏画面内的归一化点，``click`` 为 None 表示这一屏只需要等。
+    """
+    return _outside_readings(view)[0]
+
+
+_ROUND_UNKNOWN = object()
+
+
+def detect_state(
+    view: Image.Image, rounds: Any = _ROUND_UNKNOWN
+) -> tuple[str, dict[str, Any] | None]:
+    """先看顶部有没有“第N回合”：有就是局内；没有才去认对局准备/局外。
+
+    ``rounds`` 传已经读过的回合数（``None`` 表示读过但没有），省一次 OCR。
+    """
+    if rounds is _ROUND_UNKNOWN:
+        rounds = read_round(view)
+    if rounds is not None:
+        # 拍卖顶栏是“拍卖开启”，没有“第N回合”：读得到回合号就不可能是拍卖。
+        # （商店展开时右下角会变暗，不能因为饱和度低就判成拍卖。）
+        return classify(view, allow_auction=False), None
+    screen, readings = _outside_readings(view)
+    if screen is not None:
+        return str(screen["state"]), screen
+    # 同一份 OCR 里已经读过顶栏：有“拍卖开启/预览/等待…”就是拍卖的硬证据。
+    return classify(view, auction_title=_auction_title_hint(readings)), None
+
+
+# ---------------------------------------------------------------------------
+# 截图
+# ---------------------------------------------------------------------------
+
+
+class Frame:
+    def __init__(self, execute: bool = False, read_state: bool = True) -> None:
+        """截一帧游戏画面。
+
+        ``read_state=False`` 只截画面、不读“第N回合”和画面状态：动作之后
+        单纯为了核对备战席/商店而截的帧用这个，省掉一次全屏状态识别。
+        """
+        if not wa._same_window_owner(wa.frontmost_app(), wa.WINDOW_OWNER):
+            wa._focus_window(wa.WINDOW_OWNER, "activate", required=False)
+            # 切过去就立刻截，不再固定睡 0.35 秒（前台应用被反复抢走时，
+            # 每帧白等的时间比截图本身还长）。
+            wa.wait_frontmost(wa.WINDOW_OWNER)
+        # 窗口位置/缩放 2 秒内复用一份：每帧各查一次助手进程要 ~0.09 秒。
+        self.bounds, self.scale = wa.cached_window_geometry()
+        self.path = wa.new_capture_path()
+        # 动作刚做完时画面还没渲染完：等够 0.5 秒再截，否则这一帧还是动作前
+        # 那一幕（刷新商店后“分析的还是旧画面”就是这么来的）。截图助手会直接
+        # 等到那个时刻之后的那一帧，等待和截图是一步；退回 screencapture 时
+        # 才会先睡再截。只让助手编码游戏画面那一块（box），Python 不用再解
+        # 一张整屏 png；助手不可用时退回整屏截图，这里自己裁。
+        #
+        # 游戏画面那一块不是拿固定边距算的：窗口动过/缩放过的第一帧先截整屏，
+        # 在窗口里量出标题栏和工具栏的内侧（``detect_game_box``），之后一直
+        # 用这个框，窗口位置一变（缓存的 bounds 变了）就重新量。
+        box = wa.cached_game_box(self.bounds, self.scale)
+        if box is None:
+            cropped = wa._capture(self.path, after=wa.capture_deadline(), box=None)
+            image = Image.open(self.path).convert("RGB")
+            detected = wa.detect_game_box(image, self.bounds, self.scale)
+            box = wa.resolve_game_box(image, self.bounds, self.scale, detected=detected)
+            wa.remember_game_box(self.bounds, self.scale, box)
+            width, height = box[2] - box[0], box[3] - box[1]
+            if detected is None:
+                print(
+                    f"游戏画面：未能量出模拟器边框，按固定边距 {width}×{height}"
+                    f" 像素（左上 {box[0]},{box[1]}）。",
+                    flush=True,
+                )
+            else:
+                print(
+                    f"游戏画面：{width}×{height} 像素（左上 {box[0]},{box[1]}，"
+                    f"宽高比 {width / height:.3f}，基准 {wa.GAME_VIEW_ASPECT:.3f}）。",
+                    flush=True,
+                )
+        else:
+            cropped = wa._capture(self.path, after=wa.capture_deadline(), box=box)
+            image = Image.open(self.path).convert("RGB")
+        # 点击和裁剪永远用同一个框：像素框换成屏幕点数矩形给 click_action/
+        # 拖拽用，画面按同一个框裁——两套坐标不会再各算各的。
+        self.box = box
+        self.rect = wa.box_rect(box, self.scale)
+        # 这一帧是什么时候拍的：刷新/展开商店之后的“稳定等待”要按**拍照时间**
+        # 算，不能按分析它的时间算。等 OCR 跑完已经过了大半秒，按“现在”算
+        # 会被误认为已经稳定，其实分析的是刷新前的旧画面。
+        lag = max(0.0, wa.monotonic_shared() - wa.last_capture_time())
+        self.captured_at = time.time() - lag
+        self.view = image
+        if (image.width, image.height) != (box[2] - box[0], box[3] - box[1]):
+            self.view = image.crop(box)
+        # 游戏画面框被别的窗口盖住时，截到的是 VS Code/浏览器，OCR 会把编辑器
+        # 里的 JSON/文字当成牌名（2026-11-28 01:07 整屏 VS Code 挡住了王者
+        # 万象棋，程序把 固定站位 的 JSON 当成天赋候选）。这一帧直接作废。
+        covered = wa.game_window_covered(self.box, self.scale)
+        if covered is not None:
+            raise RuntimeError(
+                f"游戏窗口被“{covered}”遮挡：请把 {wa.GAME_APP_NAME} 切到前面"
+                "（或把 VS Code 移到另一个桌面/显示器），再重试"
+            )
+        # 动作前的留痕截图直接存这张裁好的画面，不再解析一遍整屏 png。
+        wa.note_frame_view(self.view)
+        if not read_state:
+            self.round = None
+            self.state, self.screen = "", None
+            return
+        # 对局内每帧顶上都有“第N回合”，有它就不必再花 OCR 去查局外画面；
+        # 没有的可能是拍卖、对局准备或局外，才把按钮文字认一遍。
+        self.round = read_round(self.view)
+        self.state, self.screen = detect_state(self.view, self.round)
+
+
+# ---------------------------------------------------------------------------
+# 备战席 / 商店
+# ---------------------------------------------------------------------------
+
+
+def _category(card: dict[str, Any]) -> str:
+    return str((card.get("match") or {}).get("category") or "")
+
+
+def _hero_name(card: dict[str, Any]) -> str:
+    """按卡牌目录解析出的英雄名（“镜像”这种 OCR 变体也能落到“镜”）。"""
+    match = card.get("match") or {}
+    if str(match.get("category") or "") != "英雄":
+        return ""
+    return str((match.get("item") or {}).get("name") or "")
+
+
+def _name(card: dict[str, Any]) -> str:
+    """卡牌名只保留汉字，去掉 OCR 带出来的引号/空格等噪声。"""
+    return re.sub(r"[^\u4e00-\u9fff]", "", str(card.get("text") or ""))
+
+
+def _display_name(card: dict[str, Any]) -> str:
+    """\u65e5\u5fd7\u91cc\u663e\u793a\u7684\u724c\u540d\uff1a\u76ee\u5f55\u89e3\u6790\u51fa\u6765\u7684\u4f18\u5148\u3002
+
+    \u5907\u6218\u5e2d\u6ee1\u65f6\u5361\u724c\u4e92\u76f8\u906e\u6321\uff0c\u540d\u79f0\u53ea\u9732\u51fa\u524d\u4e24\u4e2a\u5b57\uff08\u201c\u660e\u4e16\u201d/\u201c\u529b\u91cf\u201d/\u201c\u901f\u51fb\u201d\uff09\uff0c
+    \u6587\u5b57\u8bc6\u522b\u672c\u8eab\u5df2\u7ecf\u5bf9\u4e0a\u76ee\u5f55\uff1b\u65e5\u5fd7\u91cc\u76f4\u63a5\u6253 OCR \u539f\u6587\u4f1a\u663e\u5f97\u8bc6\u522b\u7387\u5f88\u4f4e\u3002
+    \u76ee\u5f55\u6ca1\u89e3\u6790\u51fa\u6765\u624d\u9000\u56de\u539f\u6587\u3002
+    """
+    raw = _name(card)
+    item = (card.get("match") or {}).get("item") or {}
+    resolved = str(item.get("name") or "").strip()
+    if not resolved:
+        return raw or "\u672a\u8bc6\u522b"
+    # \u89e3\u6790\u540d\u5fc5\u987b\u548c\u539f\u6587\u662f\u906e\u6321/\u9519\u5b57\u5173\u7cfb\u624d\u62ff\u6765\u663e\u793a\uff1a\u201c\u65e0\u7a77\u955c\u50cf\u201d\u4f1a\u88ab\u76ee\u5f55\u6a21\u7cca
+    # \u843d\u5230\u82f1\u96c4\u201c\u955c\u201d\u4e0a\uff0c\u76f4\u63a5\u663e\u793a\u201c\u955c\u201d\u5c31\u628a\u5b83\u85cf\u6389\u4e86\uff1b\u8fd9\u79cd\u663e\u793a\u539f\u6587\u3002
+    truncated = (
+        resolved.startswith(raw)
+        or raw.startswith(resolved)
+        or wa._similar_name(resolved, raw, 2)
+    )
+    return resolved if truncated else (raw or resolved)
+
+
+# \u201cN\u9636\u6548\u679c\u9526\u56ca\u201d\u662f\u6e38\u620f\u91cc\u7684\u9526\u56ca\u888b\uff1a\u4f7f\u7528\u540e\u5f00\u4e00\u6b21\u540c\u9636\u6548\u679c\u724c\u7684\u9009\u62e9\u754c\u9762\u3002
+# \u5b98\u65b9\u5361\u724c\u76ee\u5f55\u91cc\u6ca1\u6709\u8fd9\u5f20\u724c\uff08\u5b83\u662f\u8fd0\u884c\u65f6\u5bb9\u5668\uff09\uff0c\u6240\u4ee5\u76ee\u5f55\u5339\u914d\u4e0d\u4e0a\uff1b\u4f46\u5907\u6218\u5e2d
+# \u4e0a\u51fa\u73b0\u5c31\u8be5\u7528\u6389\uff0c\u4e0d\u80fd\u5f53\u6210\u6ca1\u89c1\u8fc7\u7684\u724c\u4e00\u76f4\u653e\u7740\uff082026-11-14 00:39 \u4e24\u5f20
+# \u201c4\u9636\u6548\u679c\u9526\u56ca\u201d\u5728\u5907\u6218\u5e2d\u4e0a\u8eba\u4e86\u6574\u4e2a\u56de\u5408\uff09\u3002OCR \u5076\u5c14\u628a\u5f00\u5934\u7684\u4ef7\u9636\u6570\u5b57\u8bfb\u4e22
+# \uff08\u201c\u9636\u6548\u679c\u9526\u56ca\u201d\uff09\uff0c\u6240\u4ee5\u6570\u5b57\u53ef\u6709\u53ef\u65e0\u3002
+EFFECT_POUCH = re.compile(r"^(?:[1-5]?\u9636)?\u6548\u679c\u9526(?:\u56ca)?$")
+
+
+def _is_effect_pouch(text: str) -> bool:
+    return bool(EFFECT_POUCH.match(re.sub(r"\s+", "", str(text))))
+
+
+def _is_effect_card(card: dict[str, Any]) -> bool:
+    """\u5907\u6218\u5e2d\u4e0a\u8be5\u4e3b\u52a8\u4f7f\u7528\u7684\u9526\u56ca\u724c\uff08\u6548\u679c\u724c\u3001\u6d88\u8017\u7c7b\u5929\u8d4b\u724c\u3001\u9526\u56ca\u888b\uff09\u3002"""
+    if _is_effect_pouch(str(card.get("text") or "")):
+        return True
+    if _category(card) not in ("\u6548\u679c\u724c", "\u5929\u8d4b\u724c"):
+        return False
+    name = _name(card)
+    # \u201c\u955c\u50cf\u201d\u4e0d\u662f\u9526\u56ca\uff1aOCR \u628a\u4e24\u4e2a\u5b57\u8bfb\u6210\u524d\u7f00\u65f6\u4f1a\u88ab\u76ee\u5f55\u5f52\u5230\u201c\u955c\u50cf\u8ff7\u79bb\u201d\u3002
+    return bool(name) and not ("\u955c\u50cf" in name and name != "\u65e0\u7a77\u955c\u50cf")
+
+
+def _effect_use_name(card: dict[str, Any]) -> str:
+    """\u4f7f\u7528\u9526\u56ca\u65f6\u4ea4\u7ed9\u62d6\u62fd\u7684\u540d\u5b57\u3002
+
+    \u53ea\u53bb\u6389\u7a7a\u767d\uff0c\u7559\u7740 OCR \u8bfb\u5230\u7684\u4ef7\u9636\u6570\u5b57\uff08\u201c4\u9636\u6548\u679c\u9526\u56ca\u201d\u201c3\u9636\u82f1\u96c4\u5151\u6362\u5238\u201d\uff09\uff1a
+    \u6bd4\u8f83\u65f6\u4e24\u8fb9\u90fd\u4f1a normalize\uff0c\u6570\u5b57\u7559\u7740\u624d\u80fd\u786e\u8ba4\u4f7f\u7528\u540e\u8fd9\u5f20\u724c\u5df2\u4ece\u5907\u6218\u5e2d\u6d88\u5931\u3002
+    """
+    return re.sub(r"\s+", "", str(card.get("text") or ""))
+
+
+def sellable_hero_card(
+    cards: list[dict[str, Any]],
+    must: set[str] | frozenset[str],
+    extras: dict[str, Any],
+    unsellable: set[str] | frozenset[str],
+) -> tuple[dict[str, Any], str] | None:
+    """\u5907\u6218\u5e2d\u4e0a\u7b2c\u4e00\u5f20\u8be5\u5356\u6389\u7684\u975e\u5fc5\u62ff\u82f1\u96c4\u724c\uff08\u6ca1\u6709\u5c31\u8fd4\u56de None\uff09\u3002
+
+    \u7b49\u7ea7\u9ad8\u4f4e\u90fd\u8981\u5356\uff1a\u5907\u6218\u5e2d\u585e\u6ee1\u540e\u7b2c\u5341\u5f20\u724c\u4f1a\u6389\u8fdb\u53f3\u8fb9\u201c\u5f00\u6218\u540e\u5220\u9664\u201d\u7684\u6ea2\u51fa\u683c\uff0c
+    \u5fc5\u62ff\u82f1\u96c4\u4e70\u8fdb\u6765\u4e5f\u4f1a\u88ab\u9876\u6389\uff082026-11-14 00:46 \u7a0b\u54ac\u91d1\u5c31\u662f\u8fd9\u4e48\u88ab\u5220\u7684\uff09\u3002
+    \u53ea\u5356\u76ee\u5f55\u91cc\u80fd\u5bf9\u5f97\u4e0a\u7684\u82f1\u96c4\u724c\uff1b\u5f08\u661f\u8fd9\u7c7b\u989d\u5916\u4e0a\u9635\u82f1\u96c4\u7559\u7740\uff0c\u201c\u955c\u50cf\u201d\u4e0d\u5356\u3002
+    """
+    for card in cards:
+        hero = _hero_name(card)
+        if (
+            not hero
+            or hero in must
+            or hero in extras  # \u989d\u5916\u82f1\u96c4\uff08\u5f08\u661f\uff09\u7559\u7740\uff0c\u4e0d\u5356
+            or hero in unsellable
+        ):
+            continue
+        # \u53ea\u5356\u76ee\u5f55\u91cc\u80fd\u5bf9\u4e0a\u7684\u82f1\u96c4\u724c\uff1b\u201c\u955c\u50cf/\u590d\u5370\u673a\u201d\u8fd9\u7c7b\u53d8\u8eab\u724c\u4e0d\u5356\u3002
+        raw = _name(card)
+        if "\u65e0\u7a77" in raw or "\u955c\u50cf" in raw or "\u4e07\u955c" in raw:
+            continue
+        if not card.get("catalog_exact"):
+            # \u5907\u6218\u5e2d\u585e\u6ee1\u65f6\u5361\u724c\u4e92\u76f8\u906e\u6321\uff0c\u540d\u79f0\u53ea\u9732\u51fa\u524d\u4e24\u4e2a\u5b57\uff08\u201c\u660e\u4e16\u201d/\u201c\u529b\u91cf\u201d/
+            # \u201c\u901f\u51fb\u201d\uff09\uff1b\u76ee\u5f55\u5df2\u7ecf\u89e3\u6790\u51fa\u5b8c\u6574\u540d\u5b57\uff0c\u8bf4\u660e\u5c31\u662f\u8fd9\u5f20\u724c\u3002\u53ea\u8ba4**\u539f\u6587
+            # \u662f\u89e3\u6790\u540d\u7684\u524d\u7f00**\u8fd9\u4e00\u79cd\u906e\u6321\uff1a\u539f\u6587\u6bd4\u89e3\u6790\u540d\u8fd8\u957f\uff08\u201c\u955c\u4ebb\u201d\u2192\u955c\uff09\u8bf4\u660e
+            # \u540e\u9762\u8fd8\u6709\u88ab\u6321\u4f4f\u7684\u5b57\uff0c\u53ef\u80fd\u662f\u201c\u955c\u50cf/\u955c\u50cf\u8ff7\u79bb\u201d\u8fd9\u7c7b\u53d8\u8eab\u724c\uff0c\u4e0d\u5356\u3002
+            if not (len(raw) >= 2 and hero.startswith(raw)):
+                continue
+        return card, hero
+    return None
+
+
+def bench_hero_order(
+    cards: list[dict[str, Any]],
+) -> list[tuple[dict[str, Any], str]]:
+    """备战席上的英雄牌，按使用优先度排序：阿轲→猪八戒→明世隐→裴擒虎→其他。
+
+    优先度取 策略/固定站位 的序号（没有这份表时退回 必拿英雄.json 的 No1→No4），
+    其他英雄（弈星这类额外英雄、卖不掉/目录里认不出的）排在最后；
+    同一档里保持备战席从左到右的顺序（排序是稳定的）。
+    非必拿英雄要求目录**精确**匹配：OCR 把“万镜”近似落到英雄“镜”上，
+    它其实是秘技牌，不能当英雄拖上场。
+    """
+    order = {hero: index for index, hero in enumerate(hero_priority_order())}
+    must = set(must_heroes())
+    heroes: list[tuple[dict[str, Any], str]] = []
+    for card in cards:
+        hero = _hero_name(card)
+        if not hero:
+            continue
+        # 必拿英雄的 OCR 容错照旧；其余英雄必须目录精确匹配——固定站位表里
+        # 也有“镜”，“万镜”近似落到它上面时仍然不能当英雄上场。
+        if hero not in must and not card.get("catalog_exact"):
+            continue
+        heroes.append((card, hero))
+    heroes.sort(key=lambda item: order.get(item[1], len(order)))
+    return heroes
+
+
+def shop_effect_top(
+    heroes: list[dict[str, Any]], config: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """商店里“每个星级优先度前四”的锦囊牌（2026-11-19 用户指定要买）。
+
+    ``策略/锦囊牌排序_按优先度csv.csv`` 按星级分表，表里的“序号”就是同星级
+    里的优先度：只买 1星～6星、序号 ≤ ``SHOP_EFFECT_TOP_RANK`` 的效果牌。
+    “秘技”“S2”两档不是星级，不在这条规则里。
+    排序：高星级先买，同星级按序号先后；买到手的牌下一帧就从备战席用掉，
+    商店没刷新时剩下的还在店里，之后几帧接着买。
+    """
+    effects = [hero for hero in heroes if hero.get("kind") == "效果牌"]
+    if not effects:
+        return []
+    priority = wa.effect_priority(config)
+    picked: list[dict[str, Any]] = []
+    for hero in effects:
+        info = priority.get(str(hero.get("match_name") or ""))
+        if info is None:
+            continue
+        star = str(info.get("star") or "")
+        rank = str(info.get("rank") or "").strip()
+        if not star.endswith("星") or not rank.isdigit():
+            continue
+        tier = star[:-1]
+        if not tier.isdigit() or not 1 <= int(tier) <= 6:
+            continue
+        if int(rank) > SHOP_EFFECT_TOP_RANK:
+            continue
+        picked.append(
+            {**hero, "effect_star": int(tier), "effect_rank": int(rank)}
+        )
+    picked.sort(key=lambda card: (-card["effect_star"], card["effect_rank"]))
+    return picked
+
+
+# 左侧“我的”抽屉展开时（开局/第一回合常见）会盖住战场和备战席，左侧出现
+# 官方/玩家/我的三个页签和“三阶无阵营组合”之类的阵容标题。点战场空白处关掉。
+LINEUP_TABS_BAND = (0.0, 0.13, 0.10, 0.45)
+LINEUP_TITLE_BAND = (0.02, 0.14, 0.30, 0.12)
+LINEUP_CLOSE_POINT = (0.62, 0.45)
+
+
+def lineup_panel_open(view: Image.Image) -> bool:
+    """左侧“我的/阵容组合”抽屉是否展开。"""
+    width, height = view.size
+
+    def crop(band: tuple[float, float, float, float]) -> Image.Image:
+        x, y, w, h = band
+        return view.crop(
+            (
+                int(width * x),
+                int(height * y),
+                int(width * (x + w)),
+                int(height * (y + h)),
+            )
+        )
+
+    readings = wa.read_visible_texts(
+        {"tabs": crop(LINEUP_TABS_BAND), "title": crop(LINEUP_TITLE_BAND)},
+        cjk_only=False,
+        dedupe=True,
+    )
+    tabs = [text for text, _, _ in readings["tabs"]]
+    if all(any(word in text for text in tabs) for word in ("官方", "玩家", "我的")):
+        return True
+    titles = [text for text, _, _ in readings["title"]]
+    return any("阵营组合" in text for text in titles)
+
+
+def confirm_bench_name(
+    frame: Frame, config: dict[str, Any], centre: float, name: str
+) -> bool:
+    """再截一帧，同一位置必须仍是完全同名的那张牌。"""
+    time.sleep(0.4)
+    again = Frame(True, read_state=False)
+    for card in bench_cards(again, config):
+        if (
+            abs(float(card["centre"]) - centre) <= again.view.width * 0.03
+            and _name(card) == name
+        ):
+            return True
+    return False
+
+
+def _bench_art_confirms(
+    art_result: dict[str, Any], ocr_text: str
+) -> tuple[str | None, float]:
+    """文字读到的名字在卡图拟合的前几名候选里出现过（允许 OCR 错一个字）。
+
+    返回（对上的候选牌名, 它的拟合分）。只比对**文字原文**，拟合分再低也
+    没关系：备战席卡图小、被遮挡，正确牌分常常只有 0.2～0.4。但反过来
+    不成立——文字对不上候选时，**不能**用拟合最高分硬套一个名字（实机
+    把“力量腰带”拟合成“武装重构”0.49，直接把牌认成了别的）。
+    """
+    target = wa.normalize(ocr_text)
+    if not target:
+        return None, 0.0
+    best: str | None = None
+    best_score = -1.0
+    for _kind, name, score in art_result.get("candidates", ()):
+        key = wa.normalize(name)
+        if not key:
+            continue
+        similar = (
+            key == target
+            or (
+                len(key) >= 2
+                and (
+                    key in target
+                    or target in key
+                    or wa._similar_name(key, target, 2)
+                )
+            )
+            # 单字英雄名（镜）：名称被邻牌挡住时只剩“镜+一点”，按开头算。
+            or (len(key) == 1 and target.startswith(key))
+        )
+        if similar and float(score) > best_score:
+            best, best_score = name, float(score)
+    return best, best_score
+
+
+def _partial_catalog_match(
+    text: str, catalogs: dict[str, list[dict[str, Any]]]
+) -> dict[str, Any] | None:
+    """被邻牌挡住、末尾读坏的牌名：去掉末尾一两个字后按**唯一前缀**对目录。
+
+    实机：整排卡牌重叠时名称只露出前面部分，“力量月”其实是“力量腰带”
+    （腰被挡住，剩下的字形被读成 月），“明世”是“明世隐”。去掉末尾 1～2
+    个碎片后如果只命中一个目录名，就采用它；命中多个（例如“镜”既可能是
+    英雄“镜”、也可能是天赋“镜像迷离”）就不猜。
+    """
+    raw = wa.normalize(text)
+    if len(raw) < 3:
+        return None
+    for cut in range(1, 3):
+        prefix = raw[: len(raw) - cut]
+        if len(prefix) < 2:
+            break
+        hits: list[dict[str, Any]] = []
+        for items in catalogs.values():
+            for item in items:
+                name = wa.normalize(str(item.get("name") or ""))
+                if name.startswith(prefix):
+                    hits.append(item)
+        if len(hits) == 1:
+            return wa._option_match(str(hits[0].get("name") or ""), catalogs)
+        if len({str(item.get("name")) for item in hits}) > 1:
+            return None
+    return None
+
+
+def bench_cards(frame: Frame, config: dict[str, Any]) -> list[dict[str, Any]]:
+    """备战席卡牌：文字读数为准，轮廓切牌只用来校正位置/做拟合确认。
+
+    用户 2026-11-28 的规则：先用 ``analyse_image`` 的轮廓把每张牌切出来，
+    逐张拿卡图去和 图鉴 主卡图拟合；拟合分低时，只要**文字识别到的名字**
+    与拟合候选里的名字相同或相似，也按可靠处理（``art_confirmed``）。
+
+    实机反例（同日 05:0x）：备战席塞满、卡牌互相遮挡时，轮廓只切出中间
+    3 张（还有负宽度），卡图拟合最高分也是错的（力量腰带→武装重构 0.49）。
+    所以融合改成**保守**的：
+    - 切出来的张数和文字读数差 2 张以上时，直接只返回文字读数；
+    - 拟合只用来确认/补全**与文字相似**的名字，不按拟合最高分硬套，
+      也不凭空添加轮廓里的“牌”。这样张数由文字读数决定，不会被坏轮廓
+      带偏；名字也只有在文字和拟合互相印证时才采用拟合名。
+    """
+    view = frame.view
+    catalogs = wa.load_catalogs()
+    cards = [
+        dict(card)
+        for card in wa.read_hand_cards(view, wa.hand_band(config), catalogs)
+        if isinstance(card, dict)
+    ]
+    # 备战席塞满时名称被邻牌挡住，末尾一两个字读坏：按唯一前缀补全目录。
+    for card in cards:
+        if not card.get("match"):
+            item = _partial_catalog_match(str(card.get("text") or ""), catalogs)
+            if item:
+                card["match"] = item
+                card["catalog_exact"] = False
+    try:
+        geometry = wa._bench_geometry(view)
+    except Exception:
+        return cards
+    tiles = [
+        tile
+        for tile in geometry.get("tiles", ())
+        if tile.get("role") == "card"
+        and (tile.get("slot") or {}).get("normalized_xywh")
+    ]
+    tiles = [
+        tile
+        for tile in tiles
+        if 0.005 < float(tile["slot"]["normalized_xywh"][2]) <= 0.30
+    ]
+    # 轮廓切牌只在**和文字读数数量对得上**时用来校正位置/做拟合确认：
+    # 备战席满、卡牌重叠时 analyse_image 只切得出中间几张（2026-11-28 实机
+    # 10 张牌只切出 3 张，还有一张宽度是负数），拿这些切牌去融合会把计数
+    # 和位置都带偏。对不上就只信文字读数，至少张数是准的。
+    if not tiles or not cards or not (
+        len(cards) - 2 <= len(tiles) <= len(cards) + 2
+    ):
+        return cards
+    used: set[int] = set()
+    for tile in tiles:
+        normalized = tile["slot"]["normalized_xywh"]
+        left, _top, width, _height = (float(value) for value in normalized)
+        centre_x = (left + width / 2) * view.width
+        # 名称行 OCR 和轮廓按横向中心配对（名称在卡片内部，横向偏差不会超过
+        # 半张牌）。
+        match_index = None
+        best_dx = None
+        for index, card in enumerate(cards):
+            if index in used:
+                continue
+            dx = abs(float(card.get("centre") or 0) - centre_x)
+            if dx > width * view.width * 0.55:
+                continue
+            if best_dx is None or dx < best_dx:
+                best_dx, match_index = dx, index
+        if match_index is None:
+            continue
+        used.add(match_index)
+        card = cards[match_index]
+        try:
+            crop = art.card_art(
+                view, {"xywh": list(normalized)}, window=art.BENCH_ART_WINDOW
+            )
+            art_result = art.match_art(crop)
+        except Exception:
+            art_result = {"score": 0.0, "match_name": None, "candidates": ()}
+        fitted, fitted_score = _bench_art_confirms(
+            art_result, str(card.get("text") or "")
+        )
+        card["centre"] = centre_x
+        card["art_score"] = round(float(art_result.get("score") or 0.0), 3)
+        card["art_confirmed"] = fitted is not None
+        card["art_candidates"] = list(art_result.get("candidates") or ())
+        # 文字没对上目录（例如被邻牌挡住、读成“诸八戒”）但和拟合候选相似，
+        # 就用候选名补全——用户 2026-11-28 的规则。文字和候选都不像时，
+        # 绝不按拟合最高分硬套（实机 力量腰带 被拟合成 武装重构 0.49）。
+        if fitted is not None and not card.get("match"):
+            item = wa._option_match(fitted, catalogs)
+            if item:
+                card["match"] = item
+                card["catalog_exact"] = False
+                card["art_score"] = round(float(fitted_score), 3)
+    return cards
+
+
+_TEMPLATE_CACHE: dict[str, np.ndarray] = {}
+
+
+def find_template(
+    view: Image.Image,
+    name: str,
+    threshold: float = 0.75,
+    region: tuple[float, float, float, float] | None = None,
+):
+    """在画面里找 UI 模板，返回 (分数, 中心点归一化坐标) 或 (最高分, None)。
+
+    ``region`` 是归一化的 (x, y, 宽, 高)，只在这一块里找：模板已知位置时
+    能把匹配范围从整屏缩到一小块，省时间。
+    """
+    return find_template_file(
+        view, TEMPLATES / f"{name}.png", threshold, region=region
+    )
+
+
+def find_template_file(
+    view: Image.Image,
+    path: Path,
+    threshold: float = 0.75,
+    region: tuple[float, float, float, float] | None = None,
+    scale_steps: tuple[float, ...] | None = None,
+    reference_width: float = READY_REFERENCE_WIDTH,
+):
+    """同 ``find_template``，模板直接给文件路径（例如 ``图标/准备/*.png``）。
+
+    ``scale_steps`` 给定时按 ``view.width / reference_width`` 缩放模板，并在
+    该比例上下各乘一遍 ``scale_steps``，取分数最高的一档：参考图是在固定
+    画面上截的，游戏窗口/分辨率一变，原尺寸模板就匹配不上了。
+    """
+    key = str(Path(path).resolve())
+    if key not in _TEMPLATE_CACHE:
+        image = Image.open(path).convert("RGB")
+        _TEMPLATE_CACHE[key] = np.asarray(image)[:, :, ::-1].copy()
+    template = _TEMPLATE_CACHE[key]
+    full_width, full_height = view.size
+    offset_x = offset_y = 0
+    if region is not None:
+        x, y, w, h = region
+        left, top = int(full_width * x), int(full_height * y)
+        right, bottom = int(full_width * (x + w)), int(full_height * (y + h))
+        view = view.crop((left, top, right, bottom))
+        offset_x, offset_y = left, top
+    scene = np.asarray(view)[:, :, ::-1]
+
+    if scale_steps is None:
+        variants = [template]
+    else:
+        base = full_width / float(reference_width)
+        variants = []
+        for step in scale_steps:
+            factor = base * step
+            if abs(factor - 1.0) < 0.005:
+                variants.append(template)
+                continue
+            size = (
+                max(8, int(round(template.shape[1] * factor))),
+                max(8, int(round(template.shape[0] * factor))),
+            )
+            variants.append(cv2.resize(template, size, interpolation=cv2.INTER_AREA))
+
+    best_score = -1.0
+    best_location = None
+    best_shape = None
+    for variant in variants:
+        if variant.shape[0] > scene.shape[0] or variant.shape[1] > scene.shape[1]:
+            continue
+        result = cv2.matchTemplate(scene, variant, cv2.TM_CCOEFF_NORMED)
+        _min, maximum, _minloc, location = cv2.minMaxLoc(result)
+        if float(maximum) > best_score:
+            best_score = float(maximum)
+            best_location = location
+            best_shape = variant.shape
+    if best_location is None or best_score < threshold:
+        return max(0.0, best_score), None
+    centre = (
+        (offset_x + best_location[0] + best_shape[1] / 2) / full_width,
+        (offset_y + best_location[1] + best_shape[0] / 2) / full_height,
+    )
+    return best_score, centre
+
+
+_KNOWN_NAMES: set[str] | None = None
+
+
+def _known_names() -> set[str]:
+    """卡牌目录里的全部卡名（用于甄别牌名条上的乱码）。"""
+    global _KNOWN_NAMES
+    if _KNOWN_NAMES is None:
+        catalogs = wa.load_catalogs()
+        _KNOWN_NAMES = {
+            wa.normalize(str(item.get("name", "")))
+            for items in catalogs.values()
+            for item in items
+        }
+    return _KNOWN_NAMES
+
+
+def _is_card_name(text: str) -> bool:
+    name = re.sub(r"[^一-鿿]", "", text)
+    return bool(name) and wa.normalize(name) in _known_names()
+
+
+# 天赋选完后的单卡预览挡住半屏，点一下战场空白处就会关掉。卡名在目录里
+# 读得出来就立刻关；读不出来（如“机器头”不在目录里）也不能干等——选完
+# 天赋后超过这么多秒页面还没动静，就按“卡在展示页”点一下空白。
+PREVIEW_DISMISS_POINT = (0.62, 0.42)
+PREVIEW_BLIND_SECONDS = 4.0
+# 强化选择页三张大卡会盖住 PREVIEW_DISMISS_POINT，卡住时只能点卡外面：
+# (0.35, 0.12) 是卡面上方的空地。
+TALENT_BLANK_POINT = (0.35, 0.12)
+TALENT_STUCK_SECONDS = 8.0
+# 点完刷新后，商店要换牌：新牌摆好之前，这一帧的读数不能拿来决定“再刷一次”
+# 或者“买哪一格”。判断按**画面内容**做，不再干等固定秒数：记下点刷新时的
+# 卡图指纹，牌面确实变了、而且这一帧的四张牌都认得出（至多一张认不出、
+# 弱分少于三张，`art.shop_reading_reliable`）就直接放行，不再要求“连续两帧
+# 指纹一样”——那一下要多等约半秒。商店折叠、看不到牌面时仍按连续两帧判断。
+# 牌面一直没变化时最多等 3 秒兜底，免得卡死。
+REFRESH_SETTLE_DISTANCE = 6.0
+REFRESH_SETTLE_TIMEOUT = 3.0
+# 商店折叠时点右下角能量按钮展开（每回合最多试两次，免得一直乱点）。
+# 点完要等它打开，别在同一两帧里就去点“准备/开战”。
+SHOP_EXPAND_TRIES = 2
+SHOP_EXPAND_BLOCK_SECONDS = 4.0
+# 同样按画面拍摄时间算：点完到判断之间要有一帧是 1 秒之后拍的，
+# 展开动画才算走完，不会拿着刚点完那一下的画面去点“准备/开战”。
+SHOP_EXPAND_WAIT_SECONDS = 1.0
+# 拍卖里点了几次同一张牌都没出现“出价”按钮（能量不够时顶栏弹“当前能量不足”），
+# 就这场放弃它，别再每秒点一次。
+AUCTION_NO_BUTTON_TRIES = 3
+
+
+def should_blind_dismiss_talent_preview(
+    selected_at: float, now: float | None = None
+) -> bool:
+    """选完天赋后页面一直没变化，就该点空白处关掉可能卡住的展示页。"""
+    if selected_at <= 0:
+        return False
+    return (now if now is not None else time.time()) - selected_at >= PREVIEW_BLIND_SECONDS
+
+
+
+def shop_expand_point(config: dict[str, Any]) -> tuple[float, float]:
+    """商店折叠时右下角能量按钮的中心（点它展开商店）。"""
+    return wa.region_center(wa._region(config, "shop", "expand_button"))
+
+
+def talent_preview_name(frame: Frame, config: dict[str, Any]) -> str | None:
+    """天赋选完后弹出的单卡预览：候选条上只剩刚选中的那一张时返回它的名字。
+
+    三选一画面会判成“强化选择”（几何上也是三卡）；预览页只显示刚选中的
+    那一张，而且商店是收起来的。强化选择也可能给三件成装（卡底写“装备”），
+    所以天赋牌和装备都算。同一张牌被 OCR 读成两条也只算一张。
+    """
+    if frame.state != STATE_PREP or shop_open(frame):
+        return None
+    options = wa.read_selection_options(
+        frame.view, wa.talent_band(config), wa.load_catalogs()
+    )
+    picked = {
+        str(((option.get("match") or {}).get("item") or {}).get("name") or "")
+        for option in options
+        if str((option.get("match") or {}).get("category") or "")
+        in ("天赋牌", "装备")
+    }
+    picked.discard("")
+    if len(picked) != 1:
+        return None
+    return picked.pop()
+
+
+def shop_open(frame: Frame) -> bool:
+    """商店展开时，牌位下方有“当前概率”条。"""
+    # 同一帧会被好几处问到（展开商店、帧有效性检查、买牌前）：牌名兜底那一步
+    # 要 OCR，问一遍就够了，结果记在 frame 上。
+    cached = getattr(frame, "shop_is_open", None)
+    if cached is not None:
+        return bool(cached)
+    # 只在“当前概率”条出现的那一块找模板：整屏找一次要 0.2 秒以上，每帧都做
+    # 太贵，而这一条的位置在实机上是固定的（同 _shop_odds_bar_visible）。
+    # 模板必须按画面宽度缩放：应用画面 2206 宽，直接拿 2792 宽的模板匹配
+    # 不到，商店明明开着也会被判成折叠（2026-11-28 02:02 买完牌后就这样）。
+    if _shop_odds_bar_visible(frame.view):
+        frame.shop_is_open = True
+        return True
+    # 牌名条上有 ≥2 个能对上卡牌目录的名字时也按商店展开处理
+    # （选择卡牌时“当前概率”会被遮住；棋盘/侧栏的乱码不算）。
+    opened = sum(1 for entry in shop_entries(frame) if _is_card_name(entry["text"])) >= 2
+    frame.shop_is_open = opened
+    return opened
+
+
+def light_glyph_band(band: Image.Image) -> Image.Image:
+    """把亮色牌名从花哨卡面上抠出来，给 Vision 再读一遍。
+
+    牌名都是白字带描边：压在暗卡面（半月、狂铁）上一读就有，压在亮背景上
+    （苍的黄色光效、猪八戒的白蓝卡面）时整张漏读。顶帽变换只留下“比周围
+    亮一圈”的笔画，名字就浮出来了，背景变成一片平灰。
+    """
+    gray = np.array(band.convert("L"))
+    size = max(25, int(band.height * 0.16)) | 1
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))
+    light = cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, kernel)
+    stretched = cv2.normalize(light, None, 0, 255, cv2.NORM_MINMAX)
+    return Image.fromarray(stretched).convert("RGB")
+
+
+def _band_entries(
+    band: Image.Image, left: int, width: int
+) -> list[dict[str, Any]]:
+    """读一条牌名带，返回 [{text, x}]；x 是整个游戏画面里的横向比例。"""
+    readings = wa.read_visible_texts(
+        {"band": band}, cjk_only=False, dedupe=False
+    )["band"]
+    catalogs = wa.load_catalogs()
+    entries: list[dict[str, Any]] = []
+    for text, left_fraction, width_fraction in readings:
+        cleaned = text.strip()
+        if width_fraction <= 0:
+            continue
+        # 英雄名有单字的（苍、曜、铠、瑶、镜），只要目录里认得就留下。
+        if len(wa.normalize(cleaned)) < 2 and wa.resolve_card_name(cleaned, catalogs) is None:
+            continue
+        entries.append(
+            {
+                "text": cleaned,
+                "x": (left + (left_fraction + width_fraction / 2) * band.width) / width,
+            }
+        )
+    return entries
+
+
+def _shop_text(hero: dict[str, Any]) -> str:
+    """日志里怎么写这个牌位：英雄写名字，其他牌写认出的牌名和种类。"""
+    if hero["name"]:
+        return hero["name"]
+    matched = hero.get("match_name")
+    if matched:
+        return f"{matched}（{hero['kind']}）"
+    return "未识别"
+
+
+def shop_entries(frame: Frame) -> list[dict[str, Any]]:
+    """商店四张大卡的名字与横向中心（读不出来的牌位直接跳过）。"""
+    view = frame.view
+    width, height = view.size
+    x, y, w, h = SHOP_NAME_BAND
+    # 王者万象棋应用的商店卡名比 16:9 高（实测 y≈0.28），旧的 0.30 起会
+    # 切掉名字上半截，商店明明开着也读不出牌名、被当成折叠。
+    if view.width / view.height < 1.70:
+        y, h = 0.25, 0.10
+    left, top = int(width * x), int(height * y)
+    band = view.crop((left, top, int(width * (x + w)), int(height * (y + h))))
+    entries = _band_entries(band, left, width)
+    if len(entries) < 4:
+        # 商店最多四张牌：原图只读出两三张，说明有名字压在亮背景上，
+        # 补一遍增强图。同一牌位（横向中心相差不到 2%）不再添，免得重复点。
+        for entry in _band_entries(light_glyph_band(band), left, width):
+            if any(abs(entry["x"] - seen["x"]) < 0.02 for seen in entries):
+                continue
+            entries.append(entry)
+    if len(entries) < 4:
+        # 还剩牌位读不出来（单字“苍”压在黄色光效上，整条带一起读会被吞掉），
+        # 就把这条带按四个牌位裁开、只读缺的那几张——一张一裁，周围干净得多。
+        entries.extend(_missing_quarter_entries(band, left, width, entries))
+    entries.sort(key=lambda entry: entry["x"])
+    return entries
+
+
+def _missing_quarter_entries(
+    band: Image.Image,
+    left: int,
+    width: int,
+    entries: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """按四个牌位各裁一条窄窗，补读整条带上漏掉的牌名。
+
+    窄窗比整条带窄得多：单字“苍”压在黄色光效上，整条带读不到，裁到牌位
+    这么宽（±6.5%）才认得出；窗口太宽（四等分那种）Vision 又会干脆跳过。
+    """
+    missing: list[tuple[int, int, int]] = []
+    for index, centre_fraction in enumerate(SHOP_CARD_CENTRES):
+        window_left = int(band.width * (centre_fraction - SHOP_CARD_WINDOW))
+        window_right = int(band.width * (centre_fraction + SHOP_CARD_WINDOW))
+        window_left, window_right = max(window_left, 0), min(window_right, band.width)
+        centre = (left + (window_left + window_right) / 2) / width
+        if any(abs(entry["x"] - centre) < SHOP_CARD_WINDOW * 0.9 for entry in entries):
+            continue
+        missing.append((index, window_left, window_right))
+    if not missing:
+        return []
+    crops = {
+        f"c{index}": band.crop((window_left, 0, window_right, band.height))
+        for index, window_left, window_right in missing
+    }
+    readings = wa.read_visible_texts(crops, cjk_only=False, dedupe=False)
+    catalogs = wa.load_catalogs()
+    added: list[dict[str, Any]] = []
+    for index, window_left, window_right in missing:
+        window_width = window_right - window_left
+        for text, left_fraction, width_fraction in readings[f"c{index}"]:
+            cleaned = text.strip()
+            if width_fraction <= 0:
+                continue
+            if (
+                len(wa.normalize(cleaned)) < 2
+                and wa.resolve_card_name(cleaned, catalogs) is None
+            ):
+                continue
+            x = (left + window_left + (left_fraction + width_fraction / 2) * window_width) / width
+            added.append({"text": cleaned, "x": x})
+    return added
+
+
+# ---------------------------------------------------------------------------
+# 动作
+# ---------------------------------------------------------------------------
+
+
+def auction_no_button_action(
+    counts: dict[str, int], label: str
+) -> tuple[int, bool]:
+    """记一次“点了拍卖卡牌却没读到出价按钮”，返回 (累计次数, 是否该放弃)。
+
+    能量不够时点卡牌只会弹顶栏“当前能量不足，无法购买卡牌”，出价按钮永远
+    不出来；连点几次就放弃这张，别每秒点一次（2026-11-15 00:21 连点了 20 次）。
+    """
+    misses = counts.get(label, 0) + 1
+    counts[label] = misses
+    return misses, misses >= AUCTION_NO_BUTTON_TRIES
+
+
+class Player:
+    def __init__(
+        self, execute: bool, level: int, fixed_level: bool = False
+    ) -> None:
+        self.execute = execute
+        self.owner = wa.WINDOW_OWNER if execute else None
+        self.config = wa.load_config()
+        # 锦囊/兑换券的选择界面读 config 里的 hero_priority：把
+        # 策略/固定站位的序号顺序注入进去（固定站位表不存在时保持原配置）。
+        # 拍卖选卡在 auction_step 里直接用 hero_priority_order() 排序。
+        priority = fixed_priority()
+        if priority:
+            self.config.setdefault("selection", {})["hero_priority"] = priority
+        self.catalogs = wa.load_catalogs()
+        self.dropped: list[str] = []
+        # 这一局场上的棋盘状态：开局清空，每回合开战前按画面更新等级。
+        self.board = BoardState()
+        self.level = level
+        # --level 给定时等级只按命令行走：不读商店概率条、也不点升级。
+        self.fixed_level = fixed_level
+        # 刚点过升级、还没核实的那一次：
+        # (升级按钮上的数字, 回合, 点击时间, 点击前的等级)。
+        # 只有下一次读数变大（这一级买到位、数字跳到下一级）才记成真的升了一级；
+        # 数字没变说明那一口没生效，不能把等级记上去。
+        self.pending_upgrade: tuple[str, int | None, float, int] | None = None
+        # “当前概率”条要走 OCR，两秒看一次就够。
+        self.odds_checked_at = 0.0
+        self.rounds = level
+        self.round_started = time.time()
+        self.hinted: set[str] = set()
+        self.unsellable: set[str] = set()
+        # 带登场/退场词条的非必拿英雄：已经先拖上场、下一帧从场上拖去出售区。
+        # 卖掉时会触发退场；直接卖备战席上的牌会少触发一次。
+        self.pending_sales: list[str] = []
+        # 每只待出售英雄已经试了几次（见 PENDING_SALE_TRIES）。
+        self.pending_sale_tries: dict[str, int] = {}
+        # 用过但没生效的牌 → 失效时间戳；到期前不再试，免得同一张牌无限重试。
+        self.stuck: dict[str, float] = {}
+        # 最近一次点选天赋的时间；之后的单卡预览才需要点空白关掉。
+        self.talent_selected_at = 0.0
+        # 停留在强化选择画面多久了：一直没变化就按“卡在展示页”点空白。
+        self.talent_screen_since = 0.0
+        # 刚点过刷新商店：换牌期间不再刷，避免刷掉刚出的英雄。判断“新牌
+        # 摆好了没有”靠卡图指纹，不再按固定秒数干等（见 begin_refresh）。
+        self.refresh_pending = False
+        self.refresh_at = 0.0
+        self.refresh_before: np.ndarray | None = None
+        self.refresh_prev: np.ndarray | None = None
+        # 商店四张牌没认全（或至少三张低于 0.5）：这一帧作废，不点任何东西，
+        # 主循环看到这个标记就跳过 --interval，立刻重拍一帧。
+        self.retake_now = False
+        # 商店折叠时点“展开商店”的次数（按回合清零，每回合最多两次）。
+        self.expand_round: int | None = None
+        self.expand_tries = 0
+        self.expand_wait_until = 0.0
+        # 商店的经济状态：剩余能量、商店是否锁定（None=没读到）。能量低于
+        # 商品售价时不点购买，先把商店锁住，下回合能量够了再买。
+        self.energy: int | None = None
+        self.shop_locked: bool | None = None
+        # 我们自己为了攒钱锁商店的那一回合，以及要留着的那张牌。只解自己
+        # 锁的商店；玩家手动锁的不动。两个都空表示没有我们自己锁的商店。
+        self.lock_round: int | None = None
+        self.hold_target: str | None = None
+        # 本局已经拥有（买到、或看到在备战席/场上）的额外英雄（如弈星）：
+        # 每局最多一只，有了就不再买。
+        self.extra_owned: set[str] = set()
+        # 本场拍卖里已经放弃（价格超过 3）的卡，别再点开反复跟价。
+        self.auction_skip: set[str] = set()
+        # 本场拍卖里点了卡牌却一直没出现“出价”按钮的次数（卡名 → 次数）：
+        # 能量不够时顶栏会弹“当前能量不足，无法购买卡牌”，按钮永远不出来。
+        self.auction_nobutton: dict[str, int] = {}
+        # 上一次报过的拍卖卡列表（和“跳过”时的列表）：同一屏每帧都会重判，
+        # 只在内容变化时写日志，免得一屏刷出几百行同样的“拍卖卡牌：”。
+        # None 表示还没报过：第一帧（哪怕牌面是空的）也要写一行，之后才去重。
+        self.auction_listing: str | None = None
+        self.auction_skipped: str | None = None
+        # 本场拍卖里我们自己出到多少（卡名 → 能量）。按钮显示的是“下一口”，
+        # 记着上一口才能分清“自己领先”和“被别人超价”，不会自己给自己加价。
+        self.auction_bids: dict[str, int] = {}
+        self.last_action = 0.0
+        # 读“升级”按钮要走 OCR，两秒看一次就够，不然每帧都多花一次识别。
+        self.upgrade_checked_at = 0.0
+        # 未识别画面上能点的东西按顺序换着试：同一屏上第一个点了没反应
+        # （比如左上角那个 X 只是装饰），下一次就换下一个。
+        self.unknown_screen_key: bytes | None = None
+        self.unknown_tries = 0
+        # 上一次点过的局外/对局准备画面（名字, 时间），防止同一按钮连点两下。
+        self.outside_last: tuple[str, float] | None = None
+        # “准备按钮未识别”的诊断截图/提示上次出现的时间（限流用）。
+        self.ready_miss_saved_at = 0.0
+        self.ready_miss_at = 0.0
+
+    def _blocked(self, name: str) -> bool:
+        until = self.stuck.get(name)
+        if until is None:
+            return False
+        if time.time() >= until:
+            del self.stuck[name]
+            return False
+        return True
+
+    def _block(self, name: str, seconds: float = 20.0) -> None:
+        self.stuck[name] = time.time() + seconds
+
+    # -- 通用 -------------------------------------------------------------
+    def _fresh(self) -> Path:
+        path = wa.new_capture_path()
+        wa._capture(path)
+        return path
+
+    def _recapture(self) -> Path:
+        return self._fresh()
+
+    def talk(self, text: str) -> None:
+        print(text, flush=True)
+
+    def click(self, frame: Frame, point: tuple[float, float], label: str) -> None:
+        wa.click_action(frame.rect, point, label, self.execute, self.owner)
+
+    # -- 商店 -------------------------------------------------------------
+    def shop_slots(self) -> list[dict[str, Any]]:
+        return wa._region(self.config, "shop", "card_slots")
+
+    def begin_refresh(self, frame: Frame) -> None:
+        """点刷新前记下四张牌的卡图指纹：新牌摆好之前不拿画面做决定。"""
+        self.refresh_pending = True
+        self.refresh_at = time.time()
+        self.refresh_before = art.row_signature(frame.view, self.shop_slots())
+        self.refresh_prev = None
+
+    def shop_settled(self, frame: Frame) -> bool:
+        """刷新后的新牌摆好了没有——按牌面内容判断，不按固定秒数等。
+
+        商店展开时，新牌已经换上的条件是：牌面指纹和点刷新时不一样（换过
+        牌），并且这一帧的读数可信（``art.shop_reading_reliable``：至多一张
+        认不出、弱分少于三张）。换牌动画中途的帧会被 0.5 那一步的可靠性门限
+        直接重拍，所以不再要求“连续两帧指纹一样”，省掉约半秒确认。
+
+        商店折叠时看不到牌面，没有卡图读数可用，仍按“指纹变了且连续两帧
+        一样”判断动画走完。牌面一直没变化时最多等 ``REFRESH_SETTLE_TIMEOUT``
+        秒兜底，免得卡死。
+        """
+        if not self.refresh_pending:
+            return True
+        current = art.row_signature(frame.view, self.shop_slots())
+        changed = (
+            art.signature_distance(self.refresh_before, current)
+            > REFRESH_SETTLE_DISTANCE
+        )
+        settled = False
+        if changed:
+            heroes = getattr(frame, "shop_cards", None)
+            if heroes is not None:
+                # 展开商店的帧在 0.5 那一步已经认过四张牌（不可靠的帧不会走到
+                # 这里），直接把它当作“动画走完”的证据。
+                settled = art.shop_reading_reliable(heroes)
+            else:
+                # 商店折叠/这一帧没认牌：看不到牌面，只能看指纹稳定。
+                settled = (
+                    self.refresh_prev is not None
+                    and art.signature_distance(self.refresh_prev, current)
+                    <= REFRESH_SETTLE_DISTANCE
+                )
+        self.refresh_prev = current
+        if settled or (
+            time.time() - self.refresh_at >= REFRESH_SETTLE_TIMEOUT
+        ):
+            self.refresh_pending = False
+            self.refresh_before = None
+            self.refresh_prev = None
+            return True
+        return False
+
+    # -- 对局准备 / 局外 ---------------------------------------------------
+    def start_match(self) -> None:
+        """新开一局（从局外点“开始游戏”/“再来一局”回来）：清掉上一局的临时状态。"""
+        self.pending_upgrade = None
+        # rounds 置 0，下一次读“第N回合”时重新计数；等级回 1，
+        # 之后由商店概率条和核实过的升级重新推进（否则上一局的等级会带进新局）。
+        self.rounds = 0
+        if not self.fixed_level:
+            self.level = 1
+        self.odds_checked_at = 0.0
+        self.hinted.clear()
+        self.unsellable.clear()
+        self.pending_sales.clear()
+        self.pending_sale_tries.clear()
+        self.stuck.clear()
+        self.auction_skip.clear()
+        self.auction_bids.clear()
+        self.auction_nobutton.clear()
+        # None 表示还没报过：第一帧（哪怕牌面是空的）也要写一行，之后才去重。
+        self.auction_listing: str | None = None
+        self.auction_skipped: str | None = None
+        self.talent_selected_at = 0.0
+        self.talent_screen_since = 0.0
+        self.refresh_pending = False
+        self.refresh_at = 0.0
+        self.refresh_before = None
+        self.refresh_prev = None
+        self.retake_now = False
+        # 上一局“已经上过场”的英雄不能带进新局：否则装备会往已经不在场上的
+        # 英雄席位拖、棋盘状态也会缺人（2026-11-18 实机：新局里 dropped 还
+        # 留着旧局的阿轲/猪八戒，场上英雄状态与画面不一致）。
+        self.dropped.clear()
+        self.extra_owned.clear()
+        self.expand_round = None
+        self.expand_tries = 0
+        self.expand_wait_until = 0.0
+        self.unknown_screen_key = None
+        self.unknown_tries = 0
+        self.outside_last = None
+        self.round_started = time.time()
+        self.board.clear()
+        self.board.save(BOARD_STATE_PATH, 0)
+        # 新开一局：下一帧重新量一次游戏画面（窗口可能被拖动/缩放过，
+        # 量出来的框决定裁剪和点击两套坐标）。
+        wa.forget_game_box()
+        self.talk("棋盘状态：新开一局，已清空（每回合开战前更新）")
+        wa.clear_auction_bids()
+        # 上一局结束、新一局开始时清理内存（2026-11-21 用户要求）：清 OCR
+        # 缓存与常驻识别进程、图鉴缓存，回收一次内存。不删任何文件。
+        wa.release_match_memory()
+        self.talk("清理：已释放 OCR/图鉴缓存与识别进程，回收内存（文件不动）")
+
+    def outside_step(self, frame: Frame) -> None:
+        screen = frame.screen or {}
+        name = str(screen.get("name") or frame.state)
+        now = time.time()
+        if (
+            self.outside_last is not None
+            and self.outside_last[0] == name
+            and now - self.outside_last[1] < 3.0
+        ):
+            # 画面切得慢时同一个按钮会被连点两下；翻牌连点会多翻一张。
+            return
+        self.outside_last = (name, now)
+        click = screen.get("click")
+        if click is None:
+            # 等待开局（20 秒倒计时）、对局加载、开局装备投放提示：等它自己走。
+            self.talk(f"{name}：等待（这一屏不用点）")
+            return
+        if screen.get("record_ranking"):
+            ranking = read_ranking(frame.view)
+            # “RANKING（没读出名次）”只是认出了这一屏，不是名次，不写进记录。
+            known = ranking if (ranking or "").startswith("第") else "名次未读出"
+            self.talk(f"结算画面：{known}")
+            if self.execute:
+                wa.record_command(
+                    f"—— 对局结束：{known}（点“立即结算/现在退出”）——"
+                )
+        wa.click_action(
+            frame.rect,
+            click,
+            str(screen.get("label") or name),
+            self.execute,
+            self.owner,
+            detail=str(screen.get("detail") or ""),
+        )
+
+    # -- 棋盘状态 ---------------------------------------------------------
+    def hero_info(self, name: str) -> tuple[int, str]:
+        """英雄目录里的 (品阶/费用, 阵营)；查不到是 (0, "")。"""
+        for item in self.catalogs.get("英雄", []):
+            if str(item.get("name") or "") != name:
+                continue
+            try:
+                quality = int(item.get("quality") or 0)
+            except (TypeError, ValueError):
+                quality = 0
+            return quality, str(item.get("faction") or "")
+        return 0, ""
+
+    def reserved_cells(self) -> set[tuple[int, int]]:
+        """必拿英雄和额外上阵英雄写死的席位：随机落子永远不占这些格。
+
+        席位以 策略/固定站位 为准（阿轲在新表里是四排五列），没有这份表时
+        退回 必拿英雄.json/额外上阵.json 的老位置。
+        """
+        fixed = fixed_cells()
+        cells: set[tuple[int, int]] = set()
+        for hero in must_heroes():
+            cell = fixed.get(hero) or deploy_cells().get(hero)
+            if cell:
+                cells.add(cell)
+        for hero, spec in extra_heroes().items():
+            cell = fixed.get(hero) or spec.get("cell")
+            if cell:
+                cells.add(tuple(cell))
+        return cells
+
+    def battlefield_shape(self) -> tuple[int, int]:
+        cells = wa._region(self.config, "battlefield", "cells")
+        return int(cells["rows"]), int(cells["columns"])
+
+    def deploy_point(
+        self, hero: str, fixed: tuple[int, int] | None = None
+    ) -> tuple[tuple[int, int] | None, tuple[float, float] | None]:
+        """英雄上阵的席位与落点。
+
+        顺序：调用方指定的席位 → 策略/固定站位 的席位（每个英雄都有）→
+        必拿英雄/额外英雄的老配置 → 该英雄已经站过的格子 → 随机空闲格。
+        固定站位表里多个英雄会写同一个席位：被别的英雄占住、或者那个席位
+        是还没上阵的必拿/额外英雄的，先让出来，落到空闲格。
+        """
+        fixed_table = fixed_cells()
+        must = set(must_heroes())
+        extras = extra_heroes()
+        own = self.board.cell_of(hero)
+        cell = fixed or fixed_table.get(hero)
+        if cell is None:
+            cell = deploy_cells().get(hero)
+        if cell is None:
+            cell = (extras.get(hero) or {}).get("cell")
+        if cell is not None and cell != own:
+            occupied = self.board.occupied()
+            # 必拿/额外英雄的固定席位留给它们自己（先上阵的低优先度英雄不占）。
+            reserved = set(self.reserved_cells())
+            if cell in occupied or (cell in reserved and hero not in must and hero not in extras):
+                cell = None
+        if cell is None:
+            cell = own
+        if cell is None:
+            rows, columns = self.battlefield_shape()
+            cell = self.board.free_cell(rows, columns, self.reserved_cells())
+        if cell is None:
+            return None, None
+        # 上阵落点在席位中心附近、面积 30% 的矩形内随机取，不再每次都点
+        # 同一个像素（用户 2026-11-28 的要求）；用棋盘状态里的 rng，方便复现。
+        return cell, wa.cell_random_point(
+            self.config, *cell, rng=self.board.rng
+        )
+
+    def deploy_hero(
+        self,
+        frame: Frame,
+        card: dict[str, Any],
+        hero: str,
+        fixed: tuple[int, int] | None = None,
+        detail: str = "",
+    ) -> bool:
+        """把英雄拖上场并记进棋盘状态；没有空格时返回 False（不拖）。"""
+        cell, point = self.deploy_point(hero, fixed)
+        if point is None or cell is None:
+            self.talk(f"棋盘：没有空闲格了，先不上阵 {hero}")
+            return False
+        where = f"（第{cell[0]}排第{cell[1]}列）"
+        self.talk(f"{detail or '策略：上阵'} {hero}{where}")
+        self.use_bench_card(frame, card, hero, point)
+        quality, faction = self.hero_info(hero)
+        self.board.deploy(hero, cell, 1, quality, faction)
+        self.board.save(BOARD_STATE_PATH, self.rounds)
+        self.talk(f"棋盘：{self.board.heroes[hero].label()}")
+        return True
+
+    def deploy_remaining(
+        self, frame: Frame, skip: str = "", budget: float = 4.0
+    ) -> None:
+        """连着上阵：把备战席上剩下的必拿英雄也拖上场（2026-11-22 用户要求加快）。
+
+        正常流程是一帧只做一个动作、下一帧重新截图+识别状态+分析商店，上一只
+        英雄之后要再等 1～2 秒才会轮到下一只（实机 19:34～19:49 两只之间隔了
+        4～10 秒）。这里每拖走一张就立刻重截一张、只重读备战席名称
+        （``read_state=False``，不做状态/商店分析），接着拖下一只，最多用
+        ``budget`` 秒。拖走一张后剩下的牌会左移，所以每次都必须重读名称。
+        刚拖的那只如果还在备战席（没拖中/认错了），立刻停手，别反复拖同一张。
+        """
+        must = set(must_heroes())
+        fixed = fixed_cells()
+        legacy = deploy_cells()
+        cells = {
+            hero: fixed.get(hero) or legacy.get(hero) for hero in must
+        }
+        deadline = time.time() + budget
+        # ``skip`` 是刚拖过的那只：重截后它还挂在备战席，说明没拖动，停手。
+        last_deployed = skip
+        while time.time() < deadline:
+            try:
+                fresh = Frame(self.execute, read_state=False)
+            except Exception as exc:  # 窗口被切走等
+                self.talk(f"重新截图失败：{exc}")
+                return
+            cards = bench_cards(fresh, self.config)
+            target = None
+            for card, hero in bench_hero_order(cards):
+                if hero in must:
+                    target = (card, hero)
+                    break
+            if target is None:
+                return
+            card, hero = target
+            if hero == last_deployed:
+                return
+            cell = cells.get(hero)
+            where = f"（第{cell[0]}排第{cell[1]}列）" if cell else ""
+            self.talk(f"策略⑤：把必拿英雄 {hero} 拖到战场{where}（连着上阵）")
+            if not self.deploy_hero(
+                fresh, card, hero, cell, detail="策略⑤：上阵必拿英雄"
+            ):
+                return
+            self.dropped.append(hero)
+            last_deployed = hero
+
+    def _detect_field_units(self, frame: Frame) -> list[dict[str, Any]]:
+        """画面上识别到的所有场上单位：血条定位 + 头顶徽章等级。
+
+        只记录**画面位置**（归一化）和等级。不拿它反过来猜席位：单位模型/
+        血条相对格子有半格偏移（实机 3排1列 的马可波罗血条在 x≈0.33，格子
+        边界是 0.3153），按“最近的格子”反推会猜成 3排2列。席位仍以上阵
+        记录为准，这里负责确认“在场”、记画面位置和等级，也给没对上的单位
+        （召唤物/镜像）留一条记录。
+        """
+        view = frame.view
+        top = 0.38 if shop_open(frame) else 0.32
+        try:
+            bars = board_heroes(
+                view,
+                top_fraction=top,
+                bottom_fraction=0.76,
+                bar_offset=0.10,
+                left_fraction=0.22,
+                right_fraction=0.80,
+            )
+        except Exception:
+            return []
+        cells = self.config.get("regions", {}).get("battlefield", {}).get("cells", {})
+        rows = int(cells.get("rows") or 4)
+        columns = int(cells.get("columns") or 7)
+        centres = [
+            (row, column, wa.cell_center(self.config, row, column))
+            for row in range(1, rows + 1)
+            for column in range(1, columns + 1)
+        ]
+        # 左边界往里收 0.004：应用画面左边的镜像台（镜 x≈0.24～0.25）不算。
+        left_min = min(
+            wa.cell_rect(self.config, row, column)[0]
+            for row in range(1, rows + 1)
+            for column in range(1, columns + 1)
+        )
+        units: list[dict[str, Any]] = []
+        for point in bars:
+            if point[0] < left_min + 0.004:
+                continue
+            # 必须贴近某个玩家格子：备战席/玩家列表里同色但低得多的血条
+            # （实测 (0.31,0.85)）会被这一步去掉。
+            near = [
+                (row, column)
+                for row, column, (cx, cy) in centres
+                if abs(point[0] - cx) <= 0.08 and abs(point[1] - cy) <= 0.14
+            ]
+            if not near:
+                continue
+            if any(
+                abs(point[0] - unit["位置"][0]) <= 0.02
+                and abs(point[1] - unit["位置"][1]) <= 0.02
+                for unit in units
+            ):
+                continue
+            level = None
+            badge_centre: tuple[float, float] | None = None
+            badge = find_level_badge(view, point, min_y=top)
+            if badge is not None:
+                level, badge_centre = badge
+            units.append(
+                {
+                    "位置": [round(float(point[0]), 3), round(float(point[1]), 3)],
+                    "等级": level,
+                    "_badge": badge_centre,
+                }
+            )
+        return units
+
+    def _match_detected(
+        self, units: list[dict[str, Any]]
+    ) -> dict[str, int]:
+        """把画面单位配给场上英雄记录（一格范围内，按距离一对一）。"""
+        pairs: list[tuple[float, str, int]] = []
+        for hero in self.board.heroes.values():
+            centre = wa.cell_center(self.config, *hero.cell)
+            for index, unit in enumerate(units):
+                point = unit["位置"]
+                if not self._bar_in_cell(point, hero.cell):
+                    continue
+                distance = (point[0] - centre[0]) ** 2 + (
+                    point[1] - centre[1]
+                ) ** 2
+                pairs.append((distance, hero.name, index))
+        pairs.sort()
+        assignments: dict[str, int] = {}
+        used: set[int] = set()
+        for _distance, name, index in pairs:
+            if name in assignments or index in used:
+                continue
+            assignments[name] = index
+            used.add(index)
+        return assignments
+
+    def refresh_board(self, frame: Frame, rounds: int | None) -> None:
+        """每回合开战前更新棋盘状态：等级看头顶徽章，装备看血条下的小图标。
+
+        位置来自我们自己的上阵记录（战场上不显示英雄名字）；等级和装备都
+        以画面为准：读不到等级就保留旧值，装备图标没认出来也不清空上一帧
+        的读数（换装动画/压暗的帧会整条掉分）。这一帧还会把画面上**所有**
+        场上单位（位置/等级）记进 ``场上识别``，并对每个英雄记
+        ``画面位置``/``在场确认``。
+        """
+        if rounds is not None:
+            self.board.updated_round = rounds
+        # 商店展开时上半屏是商品卡面，绿/青色块很多；扫描上界留在 38% 以上
+        # 才不会把卡面当血条。商店收起时第1排英雄的血条能到 34%，放宽到 32%。
+        top = 0.38 if shop_open(frame) else 0.32
+        bars = board_heroes(frame.view, top_fraction=top)
+        # 先在画面上把**所有**场上单位找出来（血条 + 徽章等级），再和上阵
+        # 记录配对：配上的用画面等级/位置确认，没配上的按老办法在记录席位
+        # 上找徽章。没识别到任何东西的英雄 ``在场确认`` 记 False（可能已经
+        # 被卖掉/根本没上阵），不在数据里删它——下一帧可能又看见。
+        units = self._detect_field_units(frame)
+        assignments = self._match_detected(units)
+        for hero in self.board.heroes.values():
+            hero.seen = False
+            index = assignments.get(hero.name)
+            if index is not None:
+                unit = units[index]
+                hero.seen = True
+                hero.screen_point = list(unit["位置"])
+                if unit.get("等级"):
+                    self.board.update_level(hero.name, unit["等级"])
+                badge_centre = unit.get("_badge")
+                equip_point = (
+                    (badge_centre[0], badge_centre[1] + 0.05)
+                    if badge_centre
+                    else tuple(unit["位置"])
+                )
+                equipped = art.find_board_equipment(frame.view, equip_point)
+                if equipped:
+                    self.board.set_equipment(
+                        hero.name, [item["name"] for item in equipped]
+                    )
+                unit["英雄"] = hero.name
+                continue
+            point = wa.cell_center(self.config, *hero.cell)
+            # 先按席位找等级徽章：牌子在英雄头顶上方 0.10～0.15，比血条高
+            # 得多，空血英雄（血条是黑的）也照样有；徽章正下方那一条就是
+            # 已穿戴装备的图标。2026-11-18 第10回合只有阿轲有血条，另外
+            # 三个人等级一直停在 1 级，就是卡在“先找血条”这一步。
+            badge = find_level_badge(frame.view, point, min_y=top)
+            if badge is not None:
+                level, centre = badge
+                hero.seen = True
+                hero.screen_point = [round(float(centre[0]), 3), round(float(centre[1]), 3)]
+                self.board.update_level(hero.name, level)
+                equipped = art.find_board_equipment(
+                    frame.view, (centre[0], centre[1] + 0.05)
+                )
+                if equipped:
+                    self.board.set_equipment(
+                        hero.name, [item["name"] for item in equipped]
+                    )
+                continue
+            near = [
+                bar
+                for bar in bars
+                if abs(bar[0] - point[0]) <= 0.12
+                and -0.03 <= point[1] - bar[1] <= 0.20
+            ]
+            if not near:
+                continue
+            # 徽章在血条上面；用离席位最近的那条血条对准本体。
+            point = min(
+                near,
+                key=lambda bar: (bar[0] - point[0]) ** 2
+                + (bar[1] - point[1]) ** 2,
+            )
+            hero.seen = True
+            hero.screen_point = [round(float(point[0]), 3), round(float(point[1]), 3)]
+            self.board.update_level(hero.name, read_level_badge(frame.view, point))
+            equipped = art.find_board_equipment(frame.view, point)
+            if equipped:
+                self.board.set_equipment(
+                    hero.name, [item["name"] for item in equipped]
+                )
+        # 只保存“有等级徽章”或“已对上英雄”的单位：纯血条色块可能是右边
+        # 的界面装饰（实机 (0.78,0.62) 没徽章），不记进场上识别。
+        self.board.set_detected(
+            [
+                unit
+                for unit in units
+                if unit.get("等级") is not None or unit.get("英雄")
+            ]
+        )
+        # 状态机的经济部分：每回合开战前读一次能量；商店展开时顺带读锁定
+        # 状态（折叠时那个小锁按钮不显示，别误判成“已锁定”）。
+        self.note_shop_state(frame)
+        self.board.save(BOARD_STATE_PATH, self.rounds)
+        for line in wa.format_board_state(self.board.as_dict(self.rounds)):
+            self.talk(line)
+
+    def note_equipment(self, hero: str | None, result: dict[str, Any] | None) -> None:
+        """刚穿上的成装立刻记进棋盘状态（下一回合刷新时会被画面读数覆盖）。
+
+        英雄还不在棋盘状态里时先按固定席位/已知席位补一条——能穿上装备说明
+        它确实在场上；没有席位可查就只跳过记录，不影响对局。
+        """
+        item = str((result or {}).get("recipe") or "")
+        if not hero or not item:
+            return
+        if hero not in self.board.heroes:
+            cell = (
+                fixed_cells().get(hero)
+                or deploy_cells().get(hero)
+                or self.board.cell_of(hero)
+            )
+            if cell is None:
+                return
+            quality, faction = self.hero_info(hero)
+            self.board.deploy(hero, cell, 1, quality, faction)
+        if self.board.add_equipment(hero, item):
+            self.board.save(BOARD_STATE_PATH, self.rounds)
+            self.talk(f"棋盘：{self.board.heroes[hero].label()}")
+
+    def effect_target(
+        self, rule: dict[str, Any], frame: Frame
+    ) -> tuple[str | None, tuple[float, float] | None]:
+        """“指定目标”锦囊要拖到哪名英雄身上：``(英雄名, 落点)``。
+
+        先按牌面限制筛（阵营/品阶/最低等级），再按 策略/固定站位 的序号
+        （没有这份表时按必拿顺序）、等级高者优先。场上状态里没有合适英雄时，
+        没有硬性限制的牌退回“血条检测到的第一名英雄”（不知道名字，返回 None）；
+        有硬性限制就不使用，免得随便拖到别人身上白费。
+        """
+        spec = rule.get("目标") or {}
+        required_tag = effect_required_tag(rule)
+        if spec.get("敌方"):
+            # 心之引力要选敌方英雄；棋盘状态只记己方，宁可留着也不拖错人。
+            if "敌方目标" not in self.hinted:
+                self.hinted.add("敌方目标")
+                self.talk("锦囊要指定敌方英雄，棋盘状态没有敌方信息，这类牌先留着")
+            return None, None
+        hit = self.board.target_cell(
+            spec, hero_priority_order(), required_tag=required_tag
+        )
+        left, right, top, bottom = self._field_bar_bounds()
+
+        def field_bars(cell: tuple[int, int] | None = None):
+            """玩家格子里的血条（排除镜像台/玩家列表）；给了格就只要那一格。"""
+            points = board_heroes(
+                frame.view,
+                top_fraction=top,
+                bottom_fraction=bottom,
+                bar_offset=0.10,
+                left_fraction=left,
+                right_fraction=right,
+            )
+            if cell is None:
+                return points
+            return [point for point in points if self._bar_in_cell(point, cell)]
+
+        if hit is not None:
+            name, cell = hit
+            anchor = wa.cell_center(self.config, *cell)
+            # 落点不能直接用记录的格子中心：应用里单位模型/血条相对格子有
+            # 偏移（实机阿轲记录格与血条差约 0.07），唤醒这类“拖到英雄身上”
+            # 的牌会拖到空地。和出售一样，取离该格最近的血条，落点用
+            # bar_offset 0.10 的身体/脚边（拖到头顶有时不算命中）。
+            nearest = self._nearest_bar_point(field_bars(cell), anchor)
+            return name, nearest or anchor
+        if required_tag:
+            # “触发其登场/整备效果”的牌：场上没有带这个词条的英雄就留着，
+            # 不能退回“随便拖给第一个英雄”。
+            key = f"等{required_tag}目标"
+            if key not in self.hinted:
+                self.hinted.add(key)
+                self.talk(
+                    f"锦囊要求目标英雄带“{required_tag}”词条，"
+                    "场上没有符合条件的英雄，先留着"
+                )
+            return None, None
+        if not any(key in spec for key in ("阵营", "品阶", "最低等级")):
+            bars = field_bars()
+            if bars:
+                return None, bars[0]
+        return None, None
+
+    # -- 备战 -------------------------------------------------------------
+    def use_bench_card(
+        self,
+        frame: Frame,
+        card: dict[str, Any],
+        name: str,
+        point: tuple[float, float] | None = None,
+    ) -> None:
+        """把备战席上识别到的那张牌拖到战场。
+
+        起点直接用名称行 OCR 给出的横向中心（备战席卡牌检测会把最左边的
+        效果牌当成别的角色，序号对不上）。``point`` 是固定席位（上阵英雄用），
+        不给就落在战场默认落点。
+        """
+        start = (
+            frame.rect[0] + float(card["centre"]) / frame.scale,
+            frame.rect[1]
+            + frame.view.height * wa.hand_click_y(self.config) / frame.scale,
+        )
+        end = wa.normalized_point(
+            frame.rect, *(point or wa.drop_center(self.config))
+        )
+        if self.execute:
+            wa._require_on_game(start, self.owner, f"拖拽 {name}")
+            wa._require_on_game(end, self.owner, "拖拽落点")
+        wa._report(f"拖拽 {name}", start, f"→ 落点 ({end[0]:.0f}, {end[1]:.0f})")
+        if self.execute:
+            wa.record_command(
+                f"拖拽 {name} ({start[0]:.0f},{start[1]:.0f}) → "
+                f"战场 ({end[0]:.0f},{end[1]:.0f})"
+            )
+            wa._mouse(
+                "drag",
+                round(start[0]),
+                round(start[1]),
+                round(end[0]),
+                round(end[1]),
+                f"{wa.DRAG_SECONDS:.2f}",
+            )
+
+    def use_effect_card(
+        self,
+        frame: Frame,
+        name: str,
+        target: tuple[float, float] | None = None,
+        picks: int = 1,
+    ) -> None:
+        """拖到战场（或指定英雄身上）并处理随后弹出的选择界面。
+
+        锦囊/无穷镜像/万镜都走这里；``target`` 是“指定目标”锦囊的落点，
+        ``picks`` 是选择框里要选几张（五选二这类必须选完才算用完）。
+        """
+        wa.selection_action(
+            self.config,
+            frame.path,
+            frame.box,
+            frame.rect,
+            self.execute,
+            self.owner,
+            use=name,
+            recapture=self._recapture,
+            target=target,
+            picks=max(1, picks),
+            # 商店展开时牌名行和选择框是同一块区域：有“当前概率”条、店里
+            # 的英雄牌也对得上目录，但这不是选择框——把候选交给
+            # hero_choice_options 判断，避免跳过拖拽直接点店里的牌（买牌）。
+            dialog_check=lambda view: bool(hero_choice_options(view, self.config)),
+            # 精选武装给基础装备四选一：按“装备类型”给场上英雄挑。
+            equipment=wa.equipment_strategy(),
+            heroes_on_board=[hero.name for hero in self.board.heroes.values()],
+            hero_equip_types=self._hero_equip_types(),
+        )
+
+    def equip(
+        self,
+        frame: Frame,
+        name: str,
+        point: tuple[float, float],
+        hero: str | None = None,
+        card: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """拖装备并点成装；返回 ``equip_action`` 的结果（含实际选中的成装名）。"""
+        # 起点用名称行 OCR 给出的位置：equip_action 自带的备战席识别在实机帧上
+        # 经常只读出“卡1 未识别”，会把装备步骤每次都判成失败。
+        start = None
+        screenshot = frame.path
+        if card is not None:
+            # 装备卡按缩略图认出来后，起点用图标中心；没有图标坐标时退回
+            # 名称行 OCR 的横坐标和固定的名称行高度。
+            y_px = card.get("centre_y")
+            if y_px is None:
+                y_px = frame.view.height * wa.hand_click_y(self.config)
+            start = (
+                frame.rect[0] + float(card["centre"]) / frame.scale,
+                frame.rect[1] + float(y_px) / frame.scale,
+            )
+        else:
+            # 没给出卡牌位置时 equip_action 要自己认备战席，那套检测是按整屏
+            # 校准的（行窗口按整屏宽度的比例算），必须喂整屏截图：这一帧的
+            # 截图只编码了游戏画面，得另截一张整屏的。
+            screenshot = wa._fresh()
+        return wa.equip_action(
+            self.config,
+            screenshot,
+            frame.rect,
+            frame.scale,
+            point,
+            self.execute,
+            self.owner,
+            hero=hero,
+            name=name,
+            # 场上英雄不一定认得出来；认不出来时按攻击型挑成装。
+            default_type=None if hero else "攻击",
+            destination_label=f"英雄位置({point[0]:.2f},{point[1]:.2f})",
+            start=start,
+            hero_equip_types=self._hero_equip_types(),
+        )
+
+    def equip_points(
+        self, frame: Frame, point: tuple[float, float] | None = None
+    ) -> list[tuple[float, float]]:
+        """把装备往哪儿拖：先试指定英雄的席位，再试场上英雄（血条），最后默认落点。"""
+        default = wa.drop_center(self.config)
+        points = [point] if point is not None else []
+        # 血条扫描的上界按商店开没开分开：商店展开时上排是商品卡面，绿/青
+        # 配色很艳，从 33% 开始扫会把卡面里的色块当血条，把装备拖到商店上；
+        # 商店收起时 38% 会切掉第一排英雄（猪八戒就在 1排4列）的血条，
+        # 那种画面下半张是空的，放宽到 33% 才不会漏。
+        top = 0.38 if shop_open(frame) else 0.33
+        points += board_heroes(frame.view, top_fraction=top)
+        if not points:
+            points = [default]
+        points.sort(key=lambda p: (p[0] - default[0]) ** 2 + (p[1] - default[1]) ** 2)
+        if point is not None:
+            # 按装备类型挑中的英雄席位永远第一个试。
+            points = [point] + [p for p in points if p != point]
+        if default not in points[:3]:
+            points = points[:3] + [default]
+        return points[:4]
+
+    def _hero_equip_types(self) -> dict[str, str]:
+        """本局可能用到的英雄 → 适配装备类型（显式配置 + 固定站位职业）。"""
+        strategy = wa.equipment_strategy()
+        heroes = (
+            set(self.board.heroes)
+            | set(self.dropped)
+            | {entry["name"] for entry in fixed_hero_entries()}
+        )
+        return {
+            hero: hero_equipment_type(hero, strategy) for hero in sorted(heroes)
+        }
+
+    def equip_target(
+        self, card: dict[str, Any]
+    ) -> tuple[str | None, tuple[float, float] | None]:
+        """按装备类型挑适配的英雄。
+
+        物理装优先给攻击型（刺客/战士/射手），法术装给法术型（法师/法坦/
+        法刺/法战/法射），防御/通用装给防御型（坦克/辅助）。英雄的适配
+        类型先看 策略/装备 的“英雄类型”，没有就按 策略/固定站位 的职业推。
+
+        返回 (英雄名, 该英雄的席位)。场上有多名同类英雄时按固定站位的序号
+        挑（序号小优先）；一个适配的都没上阵时按原来的优先表兜底，落点交给
+        血条检测；类型认不出来时返回 (None, None)。
+        """
+        match = card.get("match") or {}
+        if str(match.get("category") or "") != "装备":
+            return None, None
+        kind = str((match.get("item") or {}).get("equipmentType") or "")
+        strategy = wa.equipment_strategy()
+        priority = list(
+            strategy["type_heroes"].get(kind) or EQUIP_HERO_PRIORITY.get(kind) or ()
+        )
+        if not priority and not EQUIP_KIND_TYPES.get(kind):
+            return None, None
+        on_field = list(self.board.heroes) or list(self.dropped)
+        order = {hero: index for index, hero in enumerate(hero_priority_order())}
+        ordered: list[str] = [hero for hero in priority if hero in on_field]
+        wanted = EQUIP_KIND_TYPES.get(kind, ())
+        for hero in sorted(on_field, key=lambda name: order.get(name, len(order))):
+            if hero in ordered:
+                continue
+            if hero_equipment_type(hero, strategy) in wanted:
+                ordered.append(hero)
+        if not ordered:
+            ordered = priority
+        if not ordered:
+            return None, None
+        pick = ordered[0]
+        if pick not in on_field:
+            # 适配的英雄一个都没上阵：沿用旧行为，落点交给血条检测。
+            return pick, None
+        cell = (
+            self.board.cell_of(pick)
+            or fixed_cells().get(pick)
+            or deploy_cells().get(pick)
+        )
+        return pick, (wa.cell_center(self.config, *cell) if cell else None)
+
+    def equipment_cards(
+        self, frame: Frame, cards: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """备战席上可铸造成装的装备牌（按牌面缩略图认，不只看 OCR 名字）。
+
+        名称行 OCR 偶尔读错/读丢装备名；牌面图标不会变。这里对非英雄、
+        非效果牌的牌位再跑一次缩略图拟合，认出装备后用图标中心作为拖拽
+        起点，并把目录条目塞进 ``match``，后面的 ``equip_target`` 照常
+        按装备类型挑英雄。
+        """
+        strategy = wa.equipment_strategy()
+        catalogs = wa.load_catalogs()
+        index = {
+            wa.normalize(str(item.get("name", ""))): item
+            for item in catalogs.get("装备", [])
+        }
+        found: list[dict[str, Any]] = []
+        for card in cards:
+            name = _name(card)
+            if name and self._blocked(name):
+                continue
+            if _category(card) in ("英雄", "效果牌", "天赋牌"):
+                continue
+            icon = wa.match_bench_equipment(
+                frame.view,
+                float(card["centre"]),
+                threshold=float(strategy["threshold"]),
+                margin=float(strategy["margin"]),
+            )
+            if icon is None:
+                # 缩略图没认出来、但 OCR 已经对上装备目录时，仍按原名试一次
+                # （起点退回名称行）；免得个别画面把本来能穿的装备丢掉。
+                if _category(card) != "装备":
+                    continue
+                item = index.get(wa.normalize(name))
+                if item is None or not wa.equipment_recipes(item):
+                    continue
+                merged = dict(card)
+                merged["match"] = {"category": "装备", "item": item}
+                found.append(merged)
+                continue
+            if self._blocked(icon["name"]):
+                continue
+            item = index.get(wa.normalize(icon["name"]))
+            if item is None or not wa.equipment_recipes(item):
+                continue
+            merged = dict(card)
+            merged["text"] = icon["name"]
+            merged["centre"] = icon["point"][0] * frame.view.width
+            merged["centre_y"] = icon["point"][1] * frame.view.height
+            merged["match"] = {"category": "装备", "item": item}
+            merged["art_score"] = icon["score"]
+            found.append(merged)
+        return found
+
+    def equip_card(
+        self,
+        frame: Frame,
+        name: str,
+        hero: str | None = None,
+        card: dict[str, Any] | None = None,
+        point: tuple[float, float] | None = None,
+    ) -> bool:
+        """试几个位置把装备装上；装备卡从备战席消失才算成功。"""
+        for target in self.equip_points(frame, point):
+            self.talk(
+                f"策略③：把 {name} 拖到英雄位置"
+                f"({target[0]:.2f}, {target[1]:.2f})"
+                + (f"，目标 {hero}" if hero else "")
+            )
+            try:
+                result = self.equip(frame, name, target, hero, card)
+            except (RuntimeError, ValueError) as exc:
+                self.talk(f"跳过这个位置：{exc}")
+                continue
+            time.sleep(0.6)
+            after = bench_cards(Frame(True, read_state=False), self.config)
+            if not any(_name(card) == name for card in after):
+                self.talk(f"策略③：{name} 已装上（成装按英雄类型选）")
+                if self.execute:
+                    self.note_equipment(hero, result)
+                return True
+            self.talk(f"策略③：{name} 还在备战席，这个位置没装上，换下一个。")
+        self._block(name)
+        self.talk(f"提示：装备 {name} 试过几个位置都没装上，20 秒内先跳过。")
+        return False
+
+    def select_bench_card(self, frame: Frame, card: dict[str, Any]) -> None:
+        wa.click_action(
+            frame.rect,
+            (
+                float(card["centre"]) / frame.view.width,
+                wa.hand_click_y(self.config),
+            ),
+            "选中备战席卡牌",
+            self.execute,
+            self.owner,
+        )
+
+    def sell_bench_card(self, frame: Frame, card: dict[str, Any], name: str) -> None:
+        """按住卡牌拖到屏幕左右两侧的“出售”区松手（单击只会弹详情）。"""
+        centre = float(card["centre"]) / frame.view.width
+        start = (
+            frame.rect[0] + float(card["centre"]) / frame.scale,
+            frame.rect[1]
+            + frame.view.height * wa.hand_click_y(self.config) / frame.scale,
+        )
+        if not self.execute:
+            self.talk(f"演练：把 {name} 拖到屏幕左侧的出售区。")
+            return
+        sides, sell_y = wa.sell_zones(frame.view)
+        for side, x in sides:
+            end = (
+                frame.rect[0] + x * frame.rect[2],
+                frame.rect[1] + sell_y * frame.rect[3],
+            )
+            wa._require_on_game(start, self.owner, f"出售 {name}")
+            wa.record_command(
+                f"出售 {name} ({start[0]:.0f},{start[1]:.0f}) → "
+                f"{side}侧出售区 ({end[0]:.0f},{end[1]:.0f})"
+            )
+            wa._mouse(
+                "drag",
+                round(start[0]),
+                round(start[1]),
+                round(end[0]),
+                round(end[1]),
+                f"{wa.DRAG_SECONDS:.2f}",
+            )
+            time.sleep(0.8)
+            after = Frame(True, read_state=False)
+            names = [_name(item) for item in bench_cards(after, self.config)]
+            if name not in names and _hero_name(card) not in [
+                _hero_name(item) for item in bench_cards(after, self.config)
+            ]:
+                self.talk(f"已出售 {name}（拖到{side}侧出售区）")
+                return
+        raise RuntimeError(f"{name} 拖到出售区后仍在备战席（可能禁止售卖）")
+
+    @staticmethod
+    def _nearest_bar_point(
+        bars: list[tuple[float, float]],
+        cell_point: tuple[float, float],
+        max_dx: float = 0.12,
+        max_dy: float = 0.12,
+    ) -> tuple[float, float] | None:
+        """离记录席位最近的那条血条（限制在一格左右，防止拖到隔壁英雄）。
+
+        单位模型相对格子中心有偏移：2026-11-28 00:28 的大乔记录在 4排3列，
+        血条却在 x≈0.31（差 0.07）。从格子中心按下去会抓到空地。
+        """
+        candidates = [
+            bar
+            for bar in bars
+            if abs(bar[0] - cell_point[0]) <= max_dx
+            and abs(bar[1] - cell_point[1]) <= max_dy
+        ]
+        if not candidates:
+            return None
+        return min(
+            candidates,
+            key=lambda bar: (bar[0] - cell_point[0]) ** 2
+            + (bar[1] - cell_point[1]) ** 2,
+        )
+
+    def _field_bar_bounds(self) -> tuple[float, float, float, float]:
+        """场内英雄的血条扫描范围（左, 右, 上, 下，归一化）。
+
+        只扫玩家自己的 4×7 格子。应用画面左边还有一块独立的“镜像台”：
+        无穷镜像召唤出来的镜站在 x≈0.21～0.24，用旧左界 0.18 会把她的
+        血条当成第 1 列英雄——2026-11-28 04:52 出售 3排1列的英雄时，
+        “最近的血条”就是镜像台上的镜，拖到出售区什么也没卖掉，
+        真正的英雄还留在场上。格子左边界（应用为 0.2527）再留 0.008
+        的边距，正好把镜像台排除在外。
+        """
+        fallback = (0.18, 0.82, 0.32, 0.76)
+        try:
+            rects = self.config["regions"]["battlefield"]["cells"]["rects"]
+        except (KeyError, TypeError):
+            return fallback
+        flat = [
+            rect
+            for row in rects or ()
+            for rect in (row if isinstance(row, list) else (row,))
+            if len(rect) == 4
+        ]
+        rects = flat
+        if not rects:
+            return fallback
+        left = min(float(rect[0]) for rect in rects) - 0.008
+        right = max(float(rect[0]) + float(rect[2]) for rect in rects) + 0.008
+        # 血条在格子上面 0.04～0.08，扫描上界要往上让一格。
+        top = min(float(rect[1]) for rect in rects) - 0.09
+        bottom = max(float(rect[1]) + float(rect[3]) for rect in rects) + 0.01
+        return left, right, top, bottom
+
+    def _bar_in_cell(
+        self, point: tuple[float, float], cell: tuple[int, int]
+    ) -> bool:
+        """这条血条是不是属于这一格里的英雄（模型可能往右偏一点）。
+
+        格子左边界往里收 0.004：应用画面左边的镜像台上，镜的血条正好
+        贴着第 1 列格子的左边界（x≈0.24～0.25 随镜头/血条长度浮动），
+        不收这一下会把她当成第 1 列英雄拖走（2026-11-28 04:52 和 04:55
+        两次出售失败都是这个原因）。模型相对格心通常往右偏（马可波罗
+        记录在 3排1列、血条在 x≈0.33），所以右边界放宽 0.02。
+        """
+        x, y, width, height = wa.cell_rect(self.config, *cell)
+        return (
+            x + 0.004 <= point[0] <= x + width + 0.02
+            and y - 0.10 <= point[1] <= y + height + 0.03
+        )
+
+    def _bar_belongs_to_other_hero(
+        self,
+        hero: str,
+        point: tuple[float, float],
+        cell_point: tuple[float, float],
+    ) -> str | None:
+        """这条血条是不是更像场上另一名英雄的（模型偏移会把它推到邻格）。"""
+        own = (point[0] - cell_point[0]) ** 2 + (point[1] - cell_point[1]) ** 2
+        for other, board_hero in self.board.heroes.items():
+            if other == hero:
+                continue
+            other_point = wa.cell_center(self.config, *board_hero.cell)
+            distance = (point[0] - other_point[0]) ** 2 + (
+                point[1] - other_point[1]
+            ) ** 2
+            if distance < own:
+                return other
+        return None
+
+    def sell_field_hero(
+        self, frame: Frame, hero: str, cell: tuple[int, int]
+    ) -> None:
+        """把场上的英雄拖到屏幕左右两侧的出售区。
+
+        带登场/退场词条的非必拿英雄先上阵再卖：登场效果在打出时触发，退场
+        效果在卖出时触发（用户 2026-11-27 的规则）。终点和卖备战席卡牌一样
+        是左右出售区。
+
+        **起点不能直接用记录的上阵席位**：单位模型和血条相对格子中心有
+        偏移（实机 2026-11-28 00:28 的大乔：记录 4排3列，血条在 x≈0.31、
+        离格子中心 0.07），从格子中心按下去是空地，拖到出售区只会把英雄
+        退回备战席。这里改从“离这个格子最近的血条”按下去，和校准脚本
+        （`wanxiangqi_calibrate.py` 的 `field_heroes`）一致。
+        """
+        cell_point = wa.cell_center(self.config, *cell)
+        if not self.execute:
+            self.talk(f"演练：把场上的 {hero} 拖到屏幕左侧的出售区。")
+            return
+
+        left, right, top, bottom = self._field_bar_bounds()
+
+        def bars(view: Image.Image) -> list[tuple[float, float]]:
+            # 只扫玩家格子：左边镜像台上的镜（x≈0.21～0.24）不算。
+            # bar_offset 0.10 落在身体/脚边，校准脚本就是这么拖的。
+            return board_heroes(
+                view,
+                top_fraction=top,
+                bottom_fraction=bottom,
+                bar_offset=0.10,
+                left_fraction=left,
+                right_fraction=right,
+            )
+
+        # 离记录席位最近的那条血条就是刚上阵的英雄，但必须落在这**一格**
+        # 的范围里。旧代码找不到时退回格子中心，结果从空地上按下去；而在
+        # 左边镜像台附近，镜像单位的血条还可能比英雄本人的更近——抓错人
+        # 拖到出售区什么也卖不掉（2026-11-28 04:52/04:55）。找不到就报错，
+        # 让上层重截一帧（英雄可能已经退回备战席）。
+        in_cell = [
+            bar for bar in bars(frame.view) if self._bar_in_cell(bar, cell)
+        ]
+        point = self._nearest_bar_point(in_cell, cell_point)
+        if point is None:
+            raise RuntimeError(
+                f"{hero} 席位附近没有它的血条（可能已不在场上/退回备战席）"
+            )
+        if point != cell_point:
+            # 再对一次其他英雄的席位：如果这条血条离别人记录的格子更近，
+            # 它多半就是别人（模型偏移可能把它推到相邻格），不要动。
+            other = self._bar_belongs_to_other_hero(hero, point, cell_point)
+            if other is not None:
+                raise RuntimeError(
+                    f"{hero} 席位附近最近的血条更像 {other}，不拖去出售"
+                )
+        start = wa.normalized_point(frame.rect, *point)
+
+        def bar_near(view: Image.Image) -> bool:
+            # 席位横向间距约 0.08、纵向约 0.08：容差要比它小，别把隔壁英雄
+            # 当成“没卖掉”。
+            return any(
+                abs(x - point[0]) <= 0.06 and abs(y - point[1]) <= 0.07
+                for x, y in bars(view)
+            )
+
+        before_count = len(bars(frame.view))
+        before_near = bar_near(frame.view)
+        sides, sell_y = wa.sell_zones(frame.view)
+        for side, x in sides:
+            end = (
+                frame.rect[0] + x * frame.rect[2],
+                frame.rect[1] + sell_y * frame.rect[3],
+            )
+            wa._require_on_game(start, self.owner, f"出售场上英雄 {hero}")
+            wa.record_command(
+                f"出售场上英雄 {hero} ({start[0]:.0f},{start[1]:.0f}) → "
+                f"{side}侧出售区 ({end[0]:.0f},{end[1]:.0f})"
+            )
+            wa._mouse(
+                "drag",
+                round(start[0]),
+                round(start[1]),
+                round(end[0]),
+                round(end[1]),
+                f"{wa.DRAG_SECONDS:.2f}",
+            )
+            time.sleep(0.8)
+            after = Frame(True, read_state=False)
+            remaining = bars(after.view)
+            if not bar_near(after.view) and (
+                before_near or len(remaining) < before_count
+            ):
+                self.talk(f"已出售场上英雄 {hero}（拖到{side}侧出售区）")
+                return
+        raise RuntimeError(f"{hero} 拖到出售区后仍在场上（可能禁止售卖）")
+
+    def _finish_pending_sale(self, hero: str) -> None:
+        """这只英雄的“先上阵再出售”流程结束（成功、放弃或改走别的卖法）。"""
+        if hero in self.pending_sales:
+            self.pending_sales.remove(hero)
+        self.pending_sale_tries.pop(hero, None)
+
+    def _give_up_pending_sale(self, hero: str, reason: str) -> None:
+        self.unsellable.add(hero)
+        self.talk(f"跳过出售：{hero} {reason}")
+        self._finish_pending_sale(hero)
+
+    def _rescue_pending_sale(self, hero: str) -> bool:
+        """场上出售失败后，看英雄是不是退回了备战席；是就改从备战席卖。
+
+        2026-11-28：拖到出售区后游戏把英雄退回备战席，但同一帧的备战席
+        读数漏了这张牌（OCR 没读到），程序继续按“还在场上”去拖，结果
+        两次都拖空。这里在失败后重新截一帧，以新读数为准。返回 True 表示
+        已经处理过（卖掉了或记录为不可出售），调用方不要再重试。
+        """
+        if not self.execute:
+            return False
+        try:
+            fresh = Frame(True, read_state=False)
+            card = next(
+                (
+                    item
+                    for item in bench_cards(fresh, self.config)
+                    if _hero_name(item) == hero or _name(item) == hero
+                ),
+                None,
+            )
+        except Exception as exc:
+            self.talk(f"出售失败后重新截图失败：{exc}")
+            return False
+        if card is None:
+            return False
+        self.talk(f"策略：{hero} 已退回备战席，改从备战席出售")
+        self.board.remove(hero)
+        try:
+            self.sell_bench_card(fresh, card, hero)
+        except RuntimeError as exc:
+            self.unsellable.add(hero)
+            self.talk(f"跳过出售：{exc}")
+        else:
+            time.sleep(0.6)
+            self.board.save(BOARD_STATE_PATH, self.rounds)
+        return True
+
+    def buy(self, frame: Frame, entry: dict[str, Any]) -> None:
+        self.click(frame, (entry["x"], SHOP_CLICK_Y), f"购买 {entry['text']}")
+
+    # -- 商店经济 ---------------------------------------------------------
+    def shop_price(self, frame: Frame, hero: dict[str, Any]) -> int | None:
+        """这张牌的能量售价（牌面右上角徽章上的数字，也就是英雄费用）。
+
+        目录里认得出的英雄用图鉴里的费用——和徽章是同一个数，但不会像小字
+        徽章那样把 3 读成 2/4；目录里没有的新英雄才去读徽章。
+        """
+        quality, _faction = self.hero_info(str(hero.get("name") or ""))
+        if quality > 0:
+            return quality
+        return wa.read_shop_price(
+            frame.view, self.config, int(hero.get("slot") or 0)
+        )
+
+    def energy_now(self, frame: Frame) -> int | None:
+        """读一次剩余能量，顺手更新状态机（读不到就保留上一次读数）。"""
+        energy = wa.read_energy(frame.view, self.config)
+        if energy is not None:
+            self.energy = energy
+            self.board.energy = energy
+        return energy
+
+    def hold_shop(
+        self, frame: Frame, name: str, price: int, energy: int
+    ) -> bool:
+        """能量买不起：不点购买，锁定商店等下一回合。返回 True 表示这一帧点了锁定。
+
+        锁定按钮是个开关——已经锁着再点会解锁，所以只在**确认未锁定**并且
+        本回合还没点过时点一次；已经锁着的商店（不管是谁锁的）都不再点。
+        """
+        locked = wa.read_shop_lock(frame.view, self.config)
+        if locked is not None:
+            self.shop_locked = locked
+            self.board.shop_locked = locked
+        key = f"攒钱买{name}{self.rounds}"
+        if key not in self.hinted:
+            self.hinted.add(key)
+            self.talk(
+                f"策略：剩余能量 {energy} < {name} 的售价 {price}，不点购买；"
+                "锁定商店，下回合能量够了再买"
+            )
+        if locked is False and self.lock_round != self.rounds:
+            self.lock_round = self.rounds
+            self.hold_target = name
+            self.click(
+                frame,
+                wa.shop_lock_center(self.config),
+                "锁定商店（能量不够，下回合再买）",
+            )
+            self.shop_locked = True
+            self.board.shop_locked = True
+            self.board.save(BOARD_STATE_PATH, self.rounds)
+            return True
+        return False
+
+    def unlock_shop(self, frame: Frame) -> None:
+        """解开我们自己锁的商店（要留的牌已经买到了、或者不在商店里了）。"""
+        self.lock_round = None
+        self.hold_target = None
+        self.click(
+            frame,
+            wa.shop_lock_center(self.config),
+            "解锁商店（要留的牌已经不在商店）",
+        )
+        self.shop_locked = False
+        self.board.shop_locked = False
+        self.board.save(BOARD_STATE_PATH, self.rounds)
+
+    def note_shop_state(self, frame: Frame) -> None:
+        """读剩余能量和商店锁定状态；有变化就写进棋盘状态并报一行。"""
+        energy = wa.read_energy(frame.view, self.config)
+        # 商店折叠时锁定按钮不显示，那边只是一块青色背景，读出来会像“已
+        # 锁定”；只在商店展开时读锁定状态。
+        locked = (
+            wa.read_shop_lock(frame.view, self.config)
+            if shop_open(frame)
+            else None
+        )
+        changed = False
+        parts: list[str] = []
+        if energy is not None and energy != self.energy:
+            self.energy = energy
+            self.board.energy = energy
+            parts.append(f"能量 {energy}")
+            changed = True
+        if locked is not None and locked != self.shop_locked:
+            self.shop_locked = locked
+            self.board.shop_locked = locked
+            parts.append("商店已锁定" if locked else "商店未锁定")
+            changed = True
+        if not changed:
+            return
+        self.board.save(BOARD_STATE_PATH, self.rounds)
+        self.talk("商店状态：" + "，".join(parts))
+
+    def expand_shop(self, frame: Frame) -> bool:
+        """备战里商店折叠了就点右下角能量按钮展开。
+
+        返回 True 表示这一帧只在等商店打开（或者刚点了展开），不要再做别的
+        动作——尤其是别在同一两帧里去点“准备/开战”，那会在商店打开前开战。
+        点空白关天赋预览、关阵容面板都会把商店收起，所以备战一进来就检查一次，
+        备战席动作做完、轮到买牌时再检查一次；每回合最多补点两次。
+        """
+        # 按这一帧的**拍摄时间**判断，不按分析它的时间：动作后下一帧几乎立刻
+        # 就截好了，等 OCR 读完再看“现在”会误以为早就过了一秒，其实是刚点完
+        # 展开/刷新那一瞬间的旧画面。
+        if frame.captured_at < self.expand_wait_until:
+            key = f"等商店展开{self.rounds}"
+            if key not in self.hinted:
+                self.hinted.add(key)
+                self.talk("策略：刚点过展开商店，等它打开")
+            return True
+        if shop_open(frame):
+            return False
+        if not self.shop_settled(frame):
+            # 刷新动画里商店会短暂收起，别急着点能量按钮，等新牌摆好。
+            key = f"等商店刷新{self.rounds}"
+            if key not in self.hinted:
+                self.hinted.add(key)
+                self.talk("策略④：刚刷新过商店，先等新牌稳定再决定是否继续刷")
+            return True
+        if self.expand_round != self.rounds:
+            self.expand_round = self.rounds
+            self.expand_tries = 0
+        if self.expand_tries >= SHOP_EXPAND_TRIES or self._blocked("展开商店"):
+            return False
+        self.expand_tries += 1
+        self._block("展开商店", SHOP_EXPAND_BLOCK_SECONDS)
+        self.expand_wait_until = time.time() + SHOP_EXPAND_WAIT_SECONDS
+        self.talk("策略：商店折叠了，点击右下角能量按钮展开商店")
+        self.click(frame, shop_expand_point(self.config), "展开商店")
+        return True
+
+    def selection_step(self, frame: Frame) -> bool:
+        """备战画面上压着的锦囊选择框：按优先度点一张，点了返回 True。
+
+        只在读不到回合号、也没认出局外画面的帧上调用（选择框把顶栏盖住了）。
+        英雄三选一先挑必拿英雄（``selection.hero_priority``），都不在就选第一张；
+        效果牌三选一按锦囊牌排序表；基础装备四选一（精选武装）按 ``策略/装备``
+        的“装备类型”给场上英雄挑（见 ``wa.choose_equipment_selection``）。
+        点完歇几秒再看下一帧，免得连点两张。
+        """
+        if self._blocked("锦囊选择框"):
+            return False
+        options = hero_choice_options(frame.view, self.config)
+        if not options:
+            return False
+        listing = "、".join(choice_label(option) for option in options)
+        choice, reason = wa.choose_selection(
+            options,
+            wa.hero_priority(self.config),
+            wa.effect_priority(self.config),
+            None,
+            wa.equipment_strategy(),
+            [hero.name for hero in self.board.heroes.values()],
+        )
+        label = choice_label(choice)
+        self.talk(f"锦囊选择框：候选 {listing} → {label}（{reason}）")
+        wa.set_action_context(f"第{max(1, self.rounds)}回合 锦囊选择")
+        wa.click_action(
+            frame.rect,
+            (choice["centre"] / frame.view.width, wa.selection_click_y(self.config)),
+            "选择卡牌",
+            self.execute,
+            self.owner,
+            detail=f"{label}（{reason}）",
+        )
+        self._block("锦囊选择框", HERO_CHOICE_BLOCK_SECONDS)
+        return True
+
+    def prep_step(self, frame: Frame) -> bool:
+        """执行一个备战动作；没有可做的动作时点击准备并返回 True。"""
+        must = must_heroes()
+        # 额外上阵的英雄（策略/额外上阵.json，如 1 费弈星）：四级以前买一只，
+        # 每局最多一只，场上/备战席已经有一只就不再买。
+        extras = extra_heroes()
+        # Frame 截图时已经读过顶栏“第N回合”；同一张图不必再 OCR 一次。
+        rounds = getattr(frame, "round", None)
+        if rounds is None:
+            rounds = read_round(frame.view)
+        if rounds is not None and rounds != self.rounds:
+            self.rounds = rounds
+            # 上一回合的天赋展示页不会跨回合留着，别拿旧时间戳去点空白。
+            self.talent_selected_at = 0.0
+            self.expand_wait_until = 0.0
+        # 开局左侧“我的/阵容组合”抽屉常是展开的，会挡住备战席和准备按钮，
+        # 点战场空白处把它收起来，再按备战流程走。
+        if lineup_panel_open(frame.view):
+            self.talk("左侧阵容面板挡住了备战，点击战场空白处关闭")
+            self.click(frame, LINEUP_CLOSE_POINT, "关闭阵容面板")
+            return True
+        # 每回合开战前更新一次棋盘状态（英雄等级/位置）。放在收起阵容面板
+        # 之后，看得见战场才读得准；每回合只做一次，不会拖慢每个备战动作。
+        if self.board.updated_round != self.rounds:
+            self.refresh_board(frame, rounds if rounds is not None else self.rounds)
+        # 棋手等级以商店“当前概率”条为准（官方概率表），回合数只用来报进度。
+        # 概率条约两秒读一次；商店收起时读不到标题，parser 返回 None，
+        # 等级保持原值——绝不按回合公式猜。
+        if (
+            not self.fixed_level
+            and time.time() - self.odds_checked_at >= 2.0
+        ):
+            self.odds_checked_at = time.time()
+            odds_level = read_shop_odds(frame.view)
+            if odds_level is not None and odds_level != self.level:
+                previous = self.level
+                self.level = odds_level
+                self.talk(
+                    f"商店概率表：棋手 {odds_level} 级"
+                    + (
+                        f"（原按 {previous} 级算）"
+                        if previous != odds_level
+                        else ""
+                    )
+                    + f"，按{'四级及以后' if odds_level >= 4 else '四级以前'}的规则"
+                )
+                if odds_level >= 4:
+                    # 概率条已经显示升级后的等级，上一次点击算买成功了；
+                    # 免得 pending 一直挂着（level≥4 后不再读升级按钮）。
+                    self.pending_upgrade = None
+        cards = bench_cards(frame, self.config)
+        # 镜像牌按**文字原文**判断（“无穷镜像”会被目录模糊落到英雄“镜”上，
+        # 解析名不能拿去比 MIRROR_USE_CARDS）；日志仍显示解析后的完整名字。
+        names = [_name(card) for card in cards]
+        self.talk(
+            "备战席："
+            + ("、".join(_display_name(card) for card in cards) if cards else "空")
+        )
+
+        # 0. 天赋选完后的单卡预览：整屏只剩刚选中的那一张卡，点空白处关掉
+        #    （那张卡只是展示，不关掉会一直挡住备战操作）。卡名能落回目录
+        #    就立刻关；目录里没有的天赋（如“机器头”）读不出来，也不能干等：
+        #    页面几秒没变化就按“卡在展示页”点空白。点空白只会收起商店/预览，
+        #    在备战里没有副作用，所以商店收起时点一下是安全的。
+        if self.talent_selected_at > 0:
+            preview = talent_preview_name(frame, self.config)
+            if preview is not None:
+                self.talent_selected_at = 0.0
+                self.talk(f"策略：天赋“{preview}”的预览卡还开着，点空白处关闭")
+                self.click(frame, PREVIEW_DISMISS_POINT, "关闭天赋预览")
+                return True
+            if (
+                should_blind_dismiss_talent_preview(self.talent_selected_at)
+                and not shop_open(frame)
+            ):
+                self.talent_selected_at = 0.0
+                self.talk(
+                    "策略：选完天赋后页面长时间没变化，可能卡在天赋展示页，"
+                    "点空白处关闭"
+                )
+                self.click(frame, PREVIEW_DISMISS_POINT, "关闭天赋展示")
+                return True
+
+        # 商店折叠了就展开：点空白关预览/阵容面板都会把商店收起，进了备战
+        # 第一件事就是让商店重新可见，买牌前还会再检查一次。
+        if self.expand_shop(frame):
+            return True
+
+        # 0.4 上一帧先把带登场/退场词条的非必拿英雄拖上场了：这一帧从场上
+        #     把它卖掉（登场效果在打出时触发，退场效果在卖出时触发）。直接
+        #     卖备战席上的牌会少触发一次退场。清掉棋盘记录，空出的格留给别人。
+        if self.pending_sales:
+            hero = self.pending_sales[0]
+            cell = self.board.cell_of(hero)
+            still_bench = next(
+                (
+                    card
+                    for card in cards
+                    if _hero_name(card) == hero or _name(card) == hero
+                ),
+                None,
+            )
+            if still_bench is not None:
+                # 上一帧那一下没把它拖上场（牌还在备战席）：别在“先上阵”上
+                # 死循环，直接从备战席卖掉；棋盘里那条临时记录也撤掉。
+                self._finish_pending_sale(hero)
+                self.board.remove(hero)
+                self.talk(f"策略：{hero} 上一帧没上阵成功，改从备战席出售")
+                try:
+                    self.sell_bench_card(frame, still_bench, hero)
+                except RuntimeError as exc:
+                    self.unsellable.add(hero)
+                    self.talk(f"跳过出售：{exc}")
+                else:
+                    time.sleep(0.6)
+                return True
+            if cell is not None:
+                tries = self.pending_sale_tries.get(hero, 0)
+                if tries >= PENDING_SALE_TRIES:
+                    self._give_up_pending_sale(
+                        hero, f"试了 {tries} 次都没卖出去"
+                    )
+                    return True
+                self.talk(
+                    f"策略：出售已上阵的 {hero}（先上阵触发登场/退场再卖出）"
+                )
+                try:
+                    self.sell_field_hero(frame, hero, cell)
+                except RuntimeError as exc:
+                    # 场上拖拽失败有两种情况：血条找错（英雄还在场上），
+                    # 或者拖到出售区又被退回备战席。先重截一帧看它是不是
+                    # 退回备战席了——是就改从备战席卖，同时撤掉棋盘记录。
+                    if self._rescue_pending_sale(hero):
+                        self._finish_pending_sale(hero)
+                        return True
+                    self.pending_sale_tries[hero] = tries + 1
+                    if tries + 1 >= PENDING_SALE_TRIES:
+                        self._give_up_pending_sale(hero, str(exc))
+                    else:
+                        self.talk(f"这次没卖成（{exc}），下一帧再试")
+                    return True
+                else:
+                    self.board.remove(hero)
+                    self.board.save(BOARD_STATE_PATH, self.rounds)
+                    self.talk(f"棋盘：{hero} 已出售")
+                    self._finish_pending_sale(hero)
+                    return True
+            self._finish_pending_sale(hero)
+
+        # 0.5 商店展开时，最多只能有一张牌认不出，而且不能有三张以上分数低于
+        #     0.5（换牌/开门动画、悬浮蓝光、压暗的帧会整体掉分）。认不出两张
+        #     以上时，认不出的可能正是必拿英雄，刷新会把它刷掉、买牌也可能
+        #     点错格：这一帧作废，不发任何鼠标事件，立刻重拍。只差一张时照常
+        #     分析，那一格不给英雄名、买牌不会点它。
+        if shop_open(frame):
+            heroes = art.shop_heroes(frame.view, self.shop_slots())
+            frame.shop_cards = heroes
+            if not art.shop_reading_reliable(heroes):
+                key = f"商店没认全{self.rounds}"
+                if key not in self.hinted:
+                    self.hinted.add(key)
+                    detail = "、".join(
+                        f"牌位{hero['slot']} "
+                        f"{hero['match_name'] or '未识别'} {hero['score']:.2f}"
+                        for hero in heroes
+                    )
+                    self.talk(
+                        f"策略④：商店这一帧没看清（{detail}），"
+                        "不执行任何操作，立即重新截图"
+                    )
+                self.retake_now = True
+                return True
+            # 商店看清了：顺手更新剩余能量和锁定状态（状态机 + 日志）。
+            self.note_shop_state(frame)
+
+        # 1. 镜像牌：无穷镜像、万镜（名字完全一致，且要第二帧复现才算）
+        for mirror in MIRROR_USE_CARDS:
+            if mirror not in names or self._blocked(mirror):
+                continue
+            index = names.index(mirror)
+            centre = float(cards[index]["centre"])
+            if not confirm_bench_name(frame, self.config, centre, mirror):
+                self.talk(f"提示：只读到一次“{mirror}”，第二帧没复现，按规则不使用。")
+                continue
+            self.talk(f"策略①：使用备战席的{mirror}")
+            try:
+                self.use_effect_card(frame, mirror)
+            except (RuntimeError, ValueError) as exc:
+                self._block(mirror)
+                self.talk(f"跳过：{exc}")
+            return True
+        unused_mirror = [
+            name for name in names if "镜像" in name and name != "无穷镜像"
+        ]
+        if unused_mirror:
+            if "mirror" not in self.hinted:
+                self.hinted.add("mirror")
+                self.talk(
+                    "提示：备战席的“镜像”不是可用镜像牌"
+                    "（只有“无穷镜像”“万镜”会用），按规则不使用。"
+                )
+
+        # 2. 能量够升级就升级（等级四以前的规则；按钮只在付得起时出现）
+        if (
+            not self.fixed_level
+            and self.level < 4
+            and not self._blocked("升级")
+            and time.time() - self.upgrade_checked_at >= 2.0
+        ):
+            self.upgrade_checked_at = time.time()
+            region = wa.player_region(self.config, "upgrade", frame.view)
+            available, cost = wa.read_upgrade_pill(frame.view, region)
+
+            # 先核实上一次点击：按钮上的数字会随着等级跳（16 → 下一级的费用）。
+            # 数字没变，说明上一次没点进去（能量不够、点在过场动画上），
+            # 这时绝不能把等级记上去，否则会以为已经四级、再也不买等级。
+            pending = self.pending_upgrade
+            if pending is not None:
+                before, pending_round, clicked_at, level_before = pending
+                other_round = (
+                    pending_round is not None
+                    and rounds is not None
+                    and rounds != pending_round
+                )
+                if other_round or time.time() - clicked_at > 12.0:
+                    self.pending_upgrade = None
+                elif available and cost != "未识别":
+                    self.pending_upgrade = None
+                    if upgrade_number_rose(before, cost):
+                        # 概率条可能已经先把等级刷新上去了；这里按“点击前 +1”
+                        # 取较大者，既不会重复计数，也不会把没核实的那一级漏掉。
+                        self.level = min(9, max(self.level, level_before + 1))
+                        self.talk(
+                            f"升级成功：升级费用 {before} → {cost}，"
+                            f"按 {self.level} 级算"
+                        )
+                        if self.level >= 4:
+                            self.talk(
+                                "策略：已到 4 级，接下来按等级四及以后的规则"
+                            )
+                        return True
+                    if cost == before:
+                        self.talk(f"上一次升级没生效（费用仍是 {cost}），重新尝试")
+                    else:
+                        self.talk(
+                            f"上一次升级没有升上去（费用 {before} → {cost}），重新尝试"
+                        )
+
+            if available:
+                energy = wa.read_energy(frame.view, self.config)
+                if (
+                    energy is not None
+                    and cost.isdigit()
+                    and energy < int(cost)
+                ):
+                    self.talk(
+                        f"提示：能量 {energy} 不够升级（需要 {cost}），先不点"
+                    )
+                else:
+                    self.talk(
+                        f"策略②：能量足够升级（费用 {cost}），点击升级"
+                    )
+                    try:
+                        wa.upgrade_action(
+                            self.config,
+                            frame.path,
+                            frame.box,
+                            frame.rect,
+                            self.execute,
+                            self.owner,
+                        )
+                        if self.execute and cost.isdigit():
+                            # 等 6 秒后按钮数字变了，才算真的升了一级。
+                            self.pending_upgrade = (
+                                cost,
+                                rounds,
+                                time.time(),
+                                self.level,
+                            )
+                    except RuntimeError as exc:
+                        self.talk(f"跳过升级：{exc}")
+                    self._block("升级", 6.0)
+                    return True
+
+        # 3. 锦囊牌（效果牌；“复印机”这类目录归在天赋牌里的消耗牌也算；
+        #    目录里没有的“N阶效果锦囊”锦囊袋按名字认，见 _is_effect_card）
+        effects = [
+            card
+            for card in cards
+            if _is_effect_card(card) and not self._blocked(_effect_use_name(card))
+        ]
+        for card in effects:
+            name = _effect_use_name(card)
+            rule = effect_rule(name)
+            target = None
+            target_hero = None
+            if str((rule or {}).get("性质") or "") == "指定目标":
+                target_hero, target = self.effect_target(rule, frame)
+                if target is None:
+                    # 描述要求拖到英雄身上，场上却没有满足阵营/品阶/等级
+                    # 限制的英雄：这张牌先留着，别随便丢到战场上白费。
+                    key = f"等目标{name}"
+                    if key not in self.hinted:
+                        self.hinted.add(key)
+                        self.talk(
+                            f"锦囊 {name}：牌面要求指定英雄，"
+                            "场上没有满足条件的英雄，先留着"
+                        )
+                    continue
+            picks = max(1, effect_picks(name))
+            hint = f"（拖到{target_hero or '英雄'}身上）" if target is not None else ""
+            if picks > 1:
+                hint += f"（要选 {picks} 张）"
+            self.talk(f"策略②：使用锦囊牌 {name}{hint}")
+            try:
+                self.use_effect_card(frame, name, target=target, picks=picks)
+            except (RuntimeError, ValueError) as exc:
+                self._block(name)
+                self.talk(f"跳过：{exc}")
+            else:
+                if "遗志" in name and target_hero is not None:
+                    # 遗志把目标英雄从场上移除：棋盘状态同步删掉，空出的格
+                    # 之后可以给别的英雄。
+                    self.board.remove(target_hero)
+                    self.board.save(BOARD_STATE_PATH, self.rounds)
+                    self.talk(f"棋盘：{target_hero} 已被遗志移除")
+            return True
+
+        # 4.5 额外英雄（弈星）：看到它在备战席就算“本局已有一只”，不再买
+        #     第二只。上阵放到第 6 步，和其他备战席英雄一起按使用优先度处理
+        #     （阿轲→猪八戒→明世隐→裴擒虎→其他，额外英雄属于“其他”）。
+        for card in cards:
+            hero = _hero_name(card)
+            if hero in extras:
+                self.extra_owned.add(hero)
+
+        # 4. 卖掉非必拿英雄（策略里排在购买之前；等级高低都一样）。
+        candidate = sellable_hero_card(cards, must, extras, self.unsellable)
+        if candidate is not None:
+            card, hero = candidate
+            # 固定站位表里带登场/退场词条的英雄要先上阵：登场在打出时触发，
+            # 退场在卖出时触发。这一帧只做“拖上场”，下一帧在 0.4 从场上卖掉。
+            if _sell_after_deploy(hero) and hero not in self.board.heroes:
+                self.talk(
+                    f"策略：{hero} 带登场/退场词条，先上阵再出售"
+                    f"（{_name(card)}）"
+                )
+                if self.deploy_hero(
+                    frame, card, hero, detail="策略：先上阵（登场/退场）"
+                ):
+                    self.pending_sales.append(hero)
+                    return True
+                self.talk(f"{hero} 上阵失败（可能满席），改从备战席直接出售")
+            self.talk(f"策略：出售非必拿英雄 {hero}（{_name(card)}）")
+            try:
+                self.sell_bench_card(frame, card, hero)
+            except RuntimeError as exc:
+                self.unsellable.add(hero)
+                self.talk(f"跳过出售：{exc}")
+            else:
+                # 出售后画面会重新判断，避免同一张牌连点
+                time.sleep(0.6)
+                return True
+
+        # 5. 商店：轮到买牌时如果还是折叠的（例如刚用完装备），再展开一次。
+        shop_is_open = shop_open(frame)
+        if not shop_is_open and self.expand_shop(frame):
+            return True
+
+        # 5.1 商店里的必拿英雄；四级以前顺带买一只额外英雄（弈星）。
+        # 牌位按主卡图拟合认英雄（wanxiangqi_art）：比读牌名快得多，也不会把
+        # “例退场：获得1张1阶英雄兑换券”这类说明字当成牌名。
+        if shop_is_open:
+            if not self.shop_settled(frame):
+                # 这一帧是点刷新之前（或者刚点完那一瞬间）拍的：牌面还在换，
+                # 拿它点“必拿英雄”的格子可能买到刚换进来的别的牌。
+                key = f"等商店换牌{self.rounds}"
+                if key not in self.hinted:
+                    self.hinted.add(key)
+                    self.talk("策略④：刚刷新过商店，等新牌摆好再分析商店")
+                return True
+            # 这一帧展开商店时已经认过一遍（0.5 那段），直接复用。
+            heroes = getattr(frame, "shop_cards", None)
+            if heroes is None:
+                heroes = art.shop_heroes(frame.view, self.shop_slots())
+            self.talk("商店：" + "、".join(_shop_text(hero) for hero in heroes))
+            # 必拿英雄优先：从左到右找第一张。
+            must_hit = next(
+                (hero for hero in heroes if hero["name"] in must), None
+            )
+            # 能量不够买下的牌：这一回合不点购买、也不刷新，锁定商店等
+            # 下一回合能量够了再买（2026-11-18 22:23：能量 1 时每帧连点
+            # “购买猪八戒”十几秒都买不到）。
+            held_for_money = False
+            if must_hit is not None:
+                price = self.shop_price(frame, must_hit)
+                energy = self.energy_now(frame)
+                if (
+                    energy is not None
+                    and price is not None
+                    and energy < price
+                ):
+                    if self.hold_shop(frame, must_hit["name"], price, energy):
+                        return True
+                    held_for_money = True
+                else:
+                    self.talk(
+                        f"策略④：购买必拿英雄 {must_hit['name']}"
+                        f"（牌位 {must_hit['slot']}）"
+                    )
+                    self.buy(
+                        frame, {"x": must_hit["x"], "text": must_hit["name"]}
+                    )
+                    return True
+            extra_names = [hero["name"] for hero in heroes if hero["name"]]
+            extra_target = extra_buy_candidate(
+                self.level, extra_names, self.extra_owned, names, extras
+            )
+            if held_for_money or (
+                extra_target is not None
+                and self._blocked(f"购买{extra_target}")
+            ):
+                # 刚点过购买、买牌动画里同一张牌还在：这几帧不再点；
+                # 必拿英雄都买不起时也先不买额外英雄，能量留着买必拿。
+                extra_target = None
+            if extra_target is not None:
+                hit = next(
+                    hero for hero in heroes if hero["name"] == extra_target
+                )
+                price = self.shop_price(frame, hit)
+                energy = self.energy_now(frame)
+                if (
+                    energy is not None
+                    and price is not None
+                    and energy < price
+                ):
+                    if self.hold_shop(frame, extra_target, price, energy):
+                        return True
+                    held_for_money = True
+                else:
+                    self.talk(
+                        f"策略：四级以前买一只{extra_target}上场"
+                        f"（本局仅此一只，备战席当前没有）"
+                    )
+                    self.buy(frame, {"x": hit["x"], "text": extra_target})
+                    # 买牌动画里商店还会短暂显示这张牌，几秒内不再点，免得连买。
+                    self._block(f"购买{extra_target}", 3.0)
+                    return True
+            # 5.2 商店里的锦囊牌：每个星级优先度前四的买下来（2026-11-19）。
+            # 能量不够就和必拿英雄一样不点购买、锁定商店，等下一回合再买。
+            # 必拿英雄都还买不起时（held_for_money）先不花能量买锦囊。
+            effect_target = None
+            if not held_for_money:
+                for card in shop_effect_top(heroes, self.config):
+                    if self._blocked(f"购买{card['match_name']}"):
+                        continue
+                    effect_target = card
+                    break
+            if effect_target is not None:
+                effect_name = str(effect_target["match_name"])
+                price = self.shop_price(frame, effect_target)
+                energy = self.energy_now(frame)
+                if (
+                    energy is not None
+                    and price is not None
+                    and energy < price
+                ):
+                    if self.hold_shop(frame, effect_name, price, energy):
+                        return True
+                    held_for_money = True
+                else:
+                    self.talk(
+                        f"策略：商店的锦囊牌 {effect_name}"
+                        f"（{effect_target['effect_star']}星优先度"
+                        f"{effect_target['effect_rank']}，在优先度前四）购买"
+                    )
+                    self.buy(
+                        frame, {"x": effect_target["x"], "text": effect_name}
+                    )
+                    # 买牌动画里商店还会短暂显示这张牌，几秒内不再点。
+                    self._block(f"购买{effect_name}", 3.0)
+                    return True
+            # 自己锁的商店：要留的牌已经不在商店（买到了、或者被换走了），
+            # 解开锁定，恢复正常的刷新流程。锦囊牌没有 name，用认出的牌名比。
+            if self.hold_target is not None:
+                still_there = any(
+                    (hero.get("name") or hero.get("match_name"))
+                    == self.hold_target
+                    for hero in heroes
+                )
+                if not still_there:
+                    if self.shop_locked is True:
+                        self.unlock_shop(frame)
+                        return True
+                    self.lock_round = None
+                    self.hold_target = None
+            # 三级及以前不刷新商店：只买必拿英雄，剩下的能量留给升级/留到四级。
+            if self.level < 4:
+                key = f"不刷店{self.rounds}"
+                if key not in self.hinted:
+                    self.hinted.add(key)
+                    self.talk(
+                        f"策略：等级 {self.level}（≤3）不刷新商店，"
+                        f"只买必拿英雄和{('、'.join(extras) or '额外英雄')}"
+                    )
+            # 等级四以后：没有必拿英雄就刷新。刚点过刷新的帧在上面 5.1 的
+            # shop_settled 就拦下了——新牌没摆好之前不会走到这里，所以不会
+            # 把刚刷出来的必拿英雄又刷掉（“刷新后遗漏英雄”）。
+            # 先看免费刷新：按钮写“免费刷新 ×N”时刷新不花能量，直接刷——
+            # 升级花掉能量后仍能按流程刷新，靠的就是这几次免费次数。
+            # 免费次数用完，才按“剩余能量 < 4 就不刷”执行。
+            # 备战席上还有必拿英雄没上阵时先别刷，先把人放上去（下一帧再刷）。
+            bench_must = any(_hero_name(card) in must for card in cards)
+            # 攒钱锁店时不刷新：刷新会把锁着要留的那张牌换掉，钱也白攒了。
+            holding_shop = held_for_money or self.hold_target is not None
+            if self.level >= 4 and not bench_must and not holding_shop:
+                free = read_free_refresh(frame.view, self.config)
+                if free > 0:
+                    listing = "、".join(_shop_text(hero) for hero in heroes) or "无"
+                    self.talk(
+                        f"策略④：商店没有必拿英雄，免费刷新还剩 {free} 次，"
+                        "刷新商店"
+                    )
+                    if self.execute:
+                        wa.record_command(
+                            f"刷新前的商店读数：{listing}；免费刷新 {free} 次"
+                        )
+                    self.begin_refresh(frame)
+                    self.click(frame, wa.refresh_center(self.config), "刷新商店")
+                    return True
+                energy = wa.read_energy(frame.view, self.config)
+                if energy is None:
+                    # 经济读不到就不花能量：宁可这一帧不刷，也不盲刷。
+                    # 每秒都会重读一帧，读得到且 ≥ 4 时自然会刷。
+                    key = f"能量读不到{self.rounds}"
+                    if key not in self.hinted:
+                        self.hinted.add(key)
+                        self.talk(
+                            "策略④：商店没有必拿英雄，但读不到剩余能量；"
+                            "不花能量刷新，等读得到再刷"
+                        )
+                elif energy < 4:
+                    key = f"能量不足{self.rounds}"
+                    if key not in self.hinted:
+                        self.hinted.add(key)
+                        self.talk(
+                            f"策略④：商店没有必拿英雄，剩余能量 {energy} < 4，"
+                            "按策略不再刷新"
+                        )
+                else:
+                    listing = "、".join(_shop_text(hero) for hero in heroes) or "无"
+                    self.talk(
+                        f"策略④：商店没有必拿英雄，剩余能量 {energy}，刷新商店"
+                    )
+                    if self.execute:
+                        wa.record_command(
+                            f"刷新前的商店读数：{listing}；能量 {energy}"
+                        )
+                    self.begin_refresh(frame)
+                    self.click(frame, wa.refresh_center(self.config), "刷新商店")
+                    return True
+
+        # 6. 备战席英雄上场，按使用优先度：策略/固定站位 的序号（没有这份
+        #    表时退回 阿轲 → 猪八戒 → 明世隐 → 裴擒虎 → 其他，2026-11-19
+        #    用户指定）。每个英雄都有固定席位：必拿英雄、额外英雄（弈星）
+        #    优先保留自己的席位，其余英雄按表上的席位，撞车时落到空闲格。
+        #    每帧只上一个，下一帧再从剩下的里挑优先度最高的。
+        fixed = fixed_cells()
+        legacy = deploy_cells()
+        for card, hero in bench_hero_order(cards):
+            cell = fixed.get(hero) or legacy.get(hero)
+            if hero in must:
+                where = f"（第{cell[0]}排第{cell[1]}列）" if cell else ""
+                self.talk(f"策略⑤：把必拿英雄 {hero} 拖到战场{where}")
+                if self.deploy_hero(
+                    frame, card, hero, cell, detail="策略⑤：上阵必拿英雄"
+                ):
+                    self.dropped.append(hero)
+                    # 不重新走整帧分析，直接把还剩下的必拿英雄也放上去：
+                    # 每只省掉一次状态识别和商店分析（约 1～2 秒）。
+                    self.deploy_remaining(frame, skip=hero)
+                return True
+            if self._blocked(f"上阵{hero}"):
+                continue
+            if hero in self.unsellable:
+                # 卖不掉的非必拿英雄（禁止售卖/拖到出售区没反应）：别再把
+                # 它拖上场占格子。它只是卖不掉，留在备战席等玩家处理。
+                continue
+            if cell is None:
+                cell = (extras.get(hero) or {}).get("cell")
+            where = f"（第{cell[0]}排第{cell[1]}列）" if cell else ""
+            self.talk(f"策略：把{hero}拖到战场{where}（其他英雄，排在必拿之后）")
+            if self.deploy_hero(
+                frame, card, hero, cell, detail="策略：上阵其他英雄"
+            ):
+                self._block(f"上阵{hero}", 3.0)
+            else:
+                self._block(f"上阵{hero}", 20.0)
+            return True
+
+        # 7. 装备牌（按类型挑英雄：物理→阿轲/裴擒虎，法术→猪八戒，
+        #    防御→猪八戒/明世隐；目标席位就是该英雄的固定上阵位置）
+        #    排在最后：买牌、刷新、上阵都做完、没有别的动作时再穿装备，
+        #    免得先穿装备占了备战席动作的顺序（2026-11-16 用户要求）。
+        # 装备按牌面缩略图认（名称行 OCR 只用来预筛英雄/效果牌）：OCR 读错
+        # 装备名时以前整张牌会被跳过，读对了也可能把起点定在名称行上。
+        equipment = self.equipment_cards(frame, cards)
+        if equipment:
+            card = equipment[0]
+            name = _name(card)
+            hero, point = self.equip_target(card)
+            if hero is None:
+                hero = next((item for item in reversed(self.dropped) if item in must), None)
+            if self.equip_card(frame, name, hero, card, point):
+                return True
+            # 没装上：equip_card 已经把这张牌设为 20 秒内不再尝试。
+
+        # 没有可执行的动作：点击准备 / 开战（见 ready_button）。
+        found = ready_button(frame.view)
+        if found is not None:
+            label, centre = found
+            self.talk(f"没有可执行的动作，点击{label}")
+            self.click(frame, centre, label)
+            return True
+        # 按钮已经变成“取消准备”说明这一回合已经点过准备了；再点一下是撤销，
+        # 所以只记一次状态，不点。
+        if cancel_ready_button(frame.view) is not None:
+            key = f"已准备{self.rounds}"
+            if key not in self.hinted:
+                self.hinted.add(key)
+                self.talk("已经点过准备（看到“取消准备”按钮），等待开战，不再点它")
+            return False
+        # 战斗里游戏本身就不显示准备/开战按钮（只有备战才显示），所以这句
+        # 会连着出现很久；限流到 10 秒一次，免得日志被刷屏。
+        if time.time() - self.ready_miss_at >= 10.0:
+            self.ready_miss_at = time.time()
+            self.talk("暂时没有可执行的动作（也没有看到“准备/开战”按钮）。")
+            # 存一张留证：准备按钮为什么没认出来（同一屏只存第一次）。
+            if time.time() - self.ready_miss_saved_at >= 15.0:
+                self.ready_miss_saved_at = time.time()
+                wa.save_new_screen(frame.view, "准备按钮未识别")
+        return False
+
+    # -- 天赋 -------------------------------------------------------------
+    def talent_step(self, frame: Frame) -> None:
+        now = time.time()
+        if self.talent_screen_since <= 0.0:
+            self.talent_screen_since = now
+        elif (
+            now - self.talent_screen_since >= TALENT_STUCK_SECONDS
+            and not self._blocked("天赋展示")
+        ):
+            # 页面一直停在三选一、点了几次都没变化：多半是选完后卡在单卡
+            # 展示页（展示页也会被读成强化选择）。点卡片外面的空地关掉它，
+            # 下一帧重新判断；一直点卡是点不动的。
+            self._block("天赋展示", 12.0)
+            self.talent_screen_since = now
+            self.talk("策略：天赋选择画面长时间没变化，可能卡在天赋展示，点空白处关闭")
+            self.click(frame, TALENT_BLANK_POINT, "关闭天赋展示")
+            return
+        self.talk("策略：按天赋牌排序选择天赋")
+        try:
+            choice = wa.talent_action(
+                self.config,
+                frame.path,
+                frame.box,
+                frame.rect,
+                self.execute,
+                self.owner,
+            )
+            self._record_talent(choice, "按优先度")
+            # 选完会弹一张预览卡，下一轮备战要把它点掉。
+            self.talent_selected_at = time.time()
+            return
+        except RuntimeError as exc:
+            options = wa.read_selection_options(
+                frame.view, wa.talent_band(self.config), self.catalogs
+            )
+            if len(options) < 2:
+                raise
+            choice = options[0]
+            self.talk(
+                f"天赋不在优先度表里（{exc}），改选最左边一张："
+                f"{choice.get('text') or '?'}"
+            )
+            wa.click_action(
+                frame.rect,
+                (
+                    float(choice["centre"]) / frame.view.width,
+                    wa.talent_click_y(self.config),
+                ),
+                "选择天赋（表外兜底）",
+                self.execute,
+                self.owner,
+            )
+            self._record_talent(choice, "表外兜底")
+            self.talent_selected_at = time.time()
+
+    def _record_talent(
+        self, choice: dict[str, Any] | None, note: str = ""
+    ) -> None:
+        """把这一轮选的天赋记进本局状态（``日志/棋盘状态.json`` 的“天赋”）。"""
+        if not self.execute or not choice:
+            return
+        name = str(choice.get("name") or choice.get("text") or "").strip()
+        if not name:
+            return
+        self.board.add_talent(name, self.rounds, note)
+        self.board.save(BOARD_STATE_PATH, self.rounds)
+        self.talk(
+            f"棋盘：本局天赋 +{name}（第{self.rounds}回合，"
+            f"共 {len(self.board.talents)} 张）"
+        )
+
+    # -- 拍卖 -------------------------------------------------------------
+    def _view(self, frame: Frame) -> Image.Image:
+        view = wa.open_view(self._recapture(), frame.box)
+        # 这次重截就是某个动作之后看到的画面：动作“后”截图直接复用它。
+        wa.note_frame_view(view)
+        return view
+
+    def auction_step(self, frame: Frame) -> None:
+        must = must_heroes()
+        extras = extra_heroes()
+        cards = wa.read_auction_cards(frame.view, self.config, self.catalogs)
+        listing = "、".join(
+            str(card.get("name") or card.get("text") or "?") for card in cards
+        )
+        # 拍卖准备（最多两分钟）和“没有可竞拍的牌”时每一帧都会走到这里：
+        # 同一份牌面只报一次，不然一整场刷出几百行一样的“跳过”，真正的
+        # 变化全被埋掉。
+        if listing != self.auction_listing:
+            self.auction_listing = listing
+            self.talk(f"拍卖卡牌：{listing or '（空）'}")
+        # 可选的非必拿英雄按 策略/固定站位 的序号排：序号小的先拍（表里没有
+        # 的英雄排最后，同档保持从左到右）。
+        order = {
+            hero: index for index, hero in enumerate(hero_priority_order())
+        }
+        chosen = None
+        for card in sorted(
+            cards,
+            key=lambda item: order.get(str(item.get("name") or ""), len(order)),
+        ):
+            name = str(card.get("name") or "")
+            category = str(card.get("category") or "")
+            if category == "英雄" and name and name not in must:
+                if name in self.auction_skip:
+                    # 本场拍卖已经放弃过一次，别再点开反复跟价。
+                    continue
+                if name in extras and name in self.extra_owned:
+                    # 弈星每局一只；场上/备战席已经有了，不再拍第二只。
+                    continue
+                chosen = card
+                break
+        if chosen is None:
+            if listing != self.auction_skipped:
+                self.auction_skipped = listing
+                self.talk("拍卖：没有可竞拍的非必拿英雄牌，跳过")
+            return
+
+        label = str(chosen.get("name") or chosen.get("text") or "?")
+        limit = 3
+        # 点卡牌是让“出价”按钮出现的前提。
+        wa.click_action(
+            frame.rect, chosen["centre"], "选择拍卖卡牌", self.execute, self.owner,
+            detail=label,
+        )
+        if self.execute:
+            time.sleep(0.6)
+        after_view = self._view(frame)
+        price = wa.read_bid_price(after_view, self.config)
+        if price is None:
+            misses, give_up = auction_no_button_action(
+                self.auction_nobutton, label
+            )
+            if give_up:
+                # 连点几次都不出“出价”按钮：多半是能量不够，顶栏在弹
+                # “当前能量不足，无法购买卡牌”。这场别再点它，下一帧换一张。
+                self.auction_skip.add(label)
+                self.talk(
+                    f"拍卖：{label} 连点 {misses} 次都没有出价按钮"
+                    "（能量不足？），这场放弃这张"
+                )
+            else:
+                self.talk("拍卖：点了卡牌还没出现“出价”按钮，下一帧再看")
+            return
+        self.auction_nobutton.pop(label, None)
+        self.talk(f"策略：竞拍 {label}（按钮下一口 {price}），超过 {limit} 能量放弃")
+        bid_x, bid_y, bid_width, bid_height = wa.auction_bid_button(
+            self.config, after_view
+        )
+        bid_point = (bid_x + bid_width / 2, bid_y + bid_height / 2)
+        # 自己已经出到多少，跨帧记着（也在 日志/拍卖出价状态.json 里留一份，
+        # 另一个进程重复调用 auction 时就不会从“没出过价”重新开始）。
+        last = self.auction_bids.get(label)
+        if last is None:
+            last = wa.load_auction_bid(label)
+        repeats = 0
+        said: tuple[str, int | None] | None = None
+        deadline = time.time() + 45
+        while time.time() < deadline:
+            decision, reason = wa.auction_decision(price, last, limit, repeats)
+            if decision == "stop":
+                if price is None:
+                    self.talk(
+                        f"拍卖：{label} 的拍卖结束（已在 {last} 能量出价）"
+                        if last
+                        else "拍卖：结束"
+                    )
+                elif price > limit:
+                    self.auction_skip.add(label)
+                    self.talk(f"拍卖：出价 {price} 超过 {limit} 能量，放弃 {label}")
+                else:
+                    self.talk(f"拍卖：{reason}")
+                return
+            if decision == "wait":
+                if said != (decision, price):
+                    said = (decision, price)
+                    self.talk(f"拍卖：{reason}")
+                low = price is not None and last is not None and price <= last
+                repeats = repeats + 1 if low else 0
+            else:
+                wa.click_action(
+                    frame.rect, bid_point, "出价", self.execute, self.owner,
+                    detail=f"{label}，{price} 能量（上限 {limit}）",
+                )
+                last = price
+                self.auction_bids[label] = price
+                repeats = 0
+                said = None
+                if self.execute:
+                    wa.save_auction_bid(label, price)
+                else:
+                    # 演练不会真的点击，价格不会变；出一次价就交给下一帧。
+                    return
+            time.sleep(1.2)
+            price = wa.read_bid_price(self._view(frame), self.config)
+        self.talk(f"拍卖：{label} 跟价超时，停止（最后出价 {last}）")
+
+
+# ---------------------------------------------------------------------------
+# 主循环
+# ---------------------------------------------------------------------------
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="按策略自动打一局王者万象棋。")
+    parser.add_argument("--execute", action="store_true", help="真正发送鼠标事件。")
+    parser.add_argument(
+        "--interval",
+        type=float,
+        default=0.5,
+        help=(
+            "两帧起点之间的最小间隔（秒）；每帧本身要截图+OCR 约 0.7～1 秒，"
+            "已经超过默认值。真正点完鼠标后下一张截图至少等 0.5 秒（画面渲染），"
+            "不够的话由截图那一步补足。"
+        ),
+    )
+    parser.add_argument(
+        "--level",
+        type=int,
+        default=0,
+        help=(
+            "固定棋手等级（此时不读商店概率条、也不点升级）；"
+            "不给时从商店“当前概率”条读真实等级，读不到就按 1 级起步、"
+            "只认核实过的升级（第 9 回合实际可能仍只有 3 级）。"
+        ),
+    )
+    parser.add_argument(
+        "--frames", type=int, default=0, help="只处理这么多帧后退出（0 表示一直运行）。"
+    )
+    parser.add_argument(
+        "--once", action="store_true", help="处理一帧就退出（调试用）。"
+    )
+    parser.add_argument(
+        "--owner",
+        default=wa.WINDOW_OWNER,
+        help=(
+            "游戏窗口所有者名称（默认 腾讯应用宝-移动应用引，即王者万象棋的"
+            "引擎窗口；换回 BlueStacks 时传 BlueStacks）。"
+        ),
+    )
+    args = parser.parse_args(argv)
+    # 窗口所有者写回模块常量：Frame、Player 和截图路径都读它。
+    wa.WINDOW_OWNER = args.owner
+    # 截图占用会涨到几十 GB；空间紧张时先清掉几天前的旧截图，免得写满后
+    # 截图/OCR 全部失败、识别成“未识别画面”乱点。
+    removed = wa.clean_old_captures()
+    if removed:
+        print(f"磁盘空间紧张：已清理 {removed} 个旧截图文件", flush=True)
+    if wa.free_disk_gb() < 1.0:
+        print(
+            f"磁盘空间不足（剩余 {wa.free_disk_gb():.2f} GB）："
+            "请先清理 日志/动作截图 或 新画面 再运行。",
+            flush=True,
+        )
+        return 1
+
+    # 终端输出同时追加到 日志/运行输出.log（每行带时间戳），方便事后核对。
+    command = " ".join(argv if argv is not None else sys.argv[1:])
+    wa.start_output_log(
+        f"启动 wanxiangqi_strategy.py {command}"
+        f"（{'执行' if args.execute else '演练'}）".replace("  ", " ")
+    )
+
+    if args.execute:
+        wa._require_executable()
+        wa._focus_window(wa.WINDOW_OWNER, "activate", required=True)
+
+    player = Player(args.execute, args.level or 1, bool(args.level))
+    if args.execute:
+        wa.clear_auction_bids()
+        wa.record_command(f"—— 对局开始：必拿英雄 {'、'.join(must_heroes())} ——")
+    wa.set_action_context("第1回合 备战")
+    if args.level:
+        print(
+            f"必拿英雄：{'、'.join(must_heroes())}；等级固定为 {args.level}"
+            f"（{'等级四以后' if args.level >= 4 else '等级四以前'}的规则）",
+            flush=True,
+        )
+    else:
+        print(
+            f"必拿英雄：{'、'.join(must_heroes())}；"
+            "等级读商店“当前概率”条（首次读到前按 1 级）",
+            flush=True,
+        )
+    last_state = None
+    count = 0
+    ranking_checked_at = 0.0
+
+    def pace(frame_started: float) -> None:
+        """等到下一帧该开始的时间点：间隔从这一帧开始截图时算起。
+
+        每帧截图+OCR 本身就要 0.7～1 秒，动作做完再固定补睡 0.5 秒纯属空等，
+        节奏只会被拖慢；只要两帧起点之间不短于 ``--interval`` 就够了。
+        """
+        time.sleep(max(0.05, args.interval - (time.monotonic() - frame_started)))
+
+    try:
+        while True:
+            if args.frames and count >= args.frames:
+                break
+            count += 1
+            frame_started = time.monotonic()
+            # 磁盘写满时截图/OCR 的临时文件都会失败，这一帧什么都读不出来，
+            # 继续跑只会把正常页面当成“未识别画面”乱点。先清理旧截图，
+            # 还是不够就暂停，别发鼠标事件。
+            if wa.free_disk_gb() < 1.0:
+                removed_now = wa.clean_old_captures()
+                if wa.free_disk_gb() < 1.0:
+                    print(
+                        f"磁盘空间不足（剩余 {wa.free_disk_gb():.2f} GB，"
+                        f"已清理 {removed_now} 个旧截图）：暂停 10 秒，"
+                        "请清理 日志/动作截图 或 新画面",
+                        flush=True,
+                    )
+                    if args.once:
+                        break
+                    time.sleep(10)
+                    continue
+            try:
+                frame = Frame(args.execute)
+            except Exception as exc:  # 窗口被切走等
+                print(f"截图失败：{exc}", flush=True)
+                if args.once:
+                    break
+                pace(frame_started)
+                continue
+            # 既没有“第N回合”也没认出任何按钮。两种可能：
+            #
+            # 1. 结算→翻牌的过渡帧（点完“立即结算/现在退出”后名次还会挂两三秒，
+            #    翻牌页才淡入）。这一屏右下角是“继续观战”，绝不能当成普通弹窗
+            #    去点按钮，也不能点空白——只提示、等下一屏。
+            # 2. 认不出来的弹窗（活动页、新手引导、错误提示……）：存一张到
+            #    新画面/，再找右下角的“确认/下一步/继续”或左上角的 X 点掉；
+            #    都没有就点左边空地。
+            #
+            # 拍卖进行时也常常没有回合号：顶栏会被“拍卖开启”横幅盖住，而
+            # 拍卖画面本身又没有可认的按钮文字，于是同样落进这里。拍卖不能
+            # 等——一等就整场不竞价（23:26 那一场就这么漏掉了），所以
+            # classify 认成拍卖的帧照常交给 auction_step。
+            unknown = is_unknown_frame(
+                frame.round, frame.screen, frame.state, frame.view
+            )
+            if unknown:
+                # 先认“是不是结算页”：这一屏右下角是“继续观战”，绝不能当成普通
+                # 弹窗去点。要点东西之前一定当场再认一次（上一次读数可能是两秒
+                # 前的旧画面）；等的时候两秒认一次就够了。
+                ranking: str | None = None
+                if (
+                    not player._blocked("未识别画面")
+                    or time.time() - ranking_checked_at >= 2.0
+                ):
+                    ranking_checked_at = time.time()
+                    ranking = read_ranking(frame.view)
+                if ranking is not None:
+                    key = f"等下一屏：{ranking}"
+                    if key not in player.hinted:
+                        player.hinted.add(key)
+                        print(
+                            f"对局结束：{ranking}（等翻牌/名次一览出现，不乱点）",
+                            flush=True,
+                        )
+                        if args.execute:
+                            wa.record_command(
+                                f"—— 对局结束：{ranking}（等下一屏，未点击）——"
+                            )
+                else:
+                    # 认不出来的画面：先存图（同一屏只存第一张），再看能不能按。
+                    wa.save_new_screen(frame.view, "未识别画面")
+                    if not player._blocked("未识别画面"):
+                        actions = unknown_screen_actions(frame.view)
+                        # 不管点是点、是等，这一屏 2.5 秒内不再重复识别/点击。
+                        player._block("未识别画面", UNKNOWN_SCREEN_BLOCK_SECONDS)
+                        if actions and actions[0].get("point") is None:
+                            # 只有“继续观战/取消”这类不能点的按钮：连空白都不点。
+                            key = f"只有不能点的按钮：{actions[0].get('detail')}"
+                            if key not in player.hinted:
+                                player.hinted.add(key)
+                                print(
+                                    f"未识别画面：{actions[0].get('detail')}",
+                                    flush=True,
+                                )
+                        else:
+                            if not actions:
+                                point = UNKNOWN_SCREEN_BLANK
+                                label = "点击空白处"
+                                detail = "未识别画面，没有可点的按钮"
+                            else:
+                                # 同一屏上换着试：第一个点了没反应（画面没变），
+                                # 下一次就点下一个候选，别一直点同一个没用的地方。
+                                screen = wa.screen_key(frame.view)
+                                if screen != player.unknown_screen_key:
+                                    player.unknown_screen_key = screen
+                                    player.unknown_tries = 0
+                                action = actions[
+                                    player.unknown_tries % len(actions)
+                                ]
+                                player.unknown_tries += 1
+                                point = tuple(action["point"])
+                                label = str(action["label"])
+                                detail = str(action["detail"])
+                            wa.set_action_context(
+                                f"第{max(1, player.rounds)}回合 未识别画面"
+                            )
+                            wa.click_action(
+                                frame.rect,
+                                point,
+                                label,
+                                args.execute,
+                                player.owner,
+                                detail=detail,
+                            )
+                if args.once:
+                    break
+                pace(frame_started)
+                continue
+            # 锦囊“三选一”选择框压在备战画面上，顶栏被盖住、读不到回合号。
+            # 这一帧会被备战席判成真备战（real_prep_frame），直接走备战流程会
+            # 去点商店/准备，所以先看是不是选择框：认出来就按优先度点一张。
+            # 精选武装的“基础装备四选一”是同一块牌名带上的四张卡，卡面盖住
+            # 了战场和顶栏，有时会被判成战斗/强化选择（2026-11-18 20:33 就
+            # 这样停在原地）：三种状态都先让选择框流程看一眼，认不出来才
+            # 交给原来的备战/战斗/天赋流程。
+            if (
+                frame.round is None
+                and frame.screen is None
+                and frame.state in (STATE_PREP, STATE_BATTLE, STATE_TALENT)
+                and player.selection_step(frame)
+            ):
+                if args.once:
+                    break
+                pace(frame_started)
+                continue
+            label = str(frame.screen["name"]) if frame.screen else frame.state
+            if (
+                label == "对局准备·角色选择"
+                and not str(last_state or "").startswith("对局准备")
+            ):
+                # 从局外“再来一局”回来，上一局的等级加成/失效牌/拍卖记录都要清掉。
+                player.start_match()
+            wa.set_action_context(f"第{max(1, player.rounds)}回合 {label}")
+            if label != last_state:
+                print(f"状态：{label}", flush=True)
+                # 离开强化选择就重新计时：下一轮再进来算新的停留。
+                player.talent_screen_since = 0.0
+                if last_state == STATE_AUCTION and frame.state != STATE_AUCTION:
+                    # 离开拍卖才清空“本场已放弃”和我们自己的出价记录。
+                    player.auction_skip.clear()
+                    player.auction_bids.clear()
+                    player.auction_nobutton.clear()
+                    player.auction_listing = None
+                    player.auction_skipped = None
+                    wa.clear_auction_bids()
+                if (
+                    last_state is not None
+                    and frame.state == STATE_PREP
+                    and time.time() - player.round_started >= 8.0
+                ):
+                    player.round_started = time.time()
+                    player.hinted.discard("equip")
+                    player.stuck.clear()
+                last_state = label
+            try:
+                if frame.state == STATE_PREP:
+                    player.prep_step(frame)
+                elif frame.state == STATE_TALENT:
+                    player.talent_step(frame)
+                elif frame.state == STATE_AUCTION:
+                    player.auction_step(frame)
+                elif frame.state in (STATE_PREGAME, STATE_LOBBY):
+                    player.outside_step(frame)
+            except (RuntimeError, ValueError, KeyError, OSError) as exc:
+                print(f"跳过：{exc}", flush=True)
+            if args.once:
+                break
+            if player.retake_now:
+                # 商店这一帧没认全：不等到 --interval，立刻重拍一帧。
+                player.retake_now = False
+                time.sleep(0.05)
+            else:
+                pace(frame_started)
+    except KeyboardInterrupt:
+        print("停止。", flush=True)
+        if args.execute:
+            wa.record_command("—— 手动停止 ——")
+    finally:
+        # 最后一个动作可能还没等到下一帧（--once、退出、出错）：把“后”图补上。
+        wa.flush_pending_after_shot()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

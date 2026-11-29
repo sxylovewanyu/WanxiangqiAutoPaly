@@ -1,0 +1,26 @@
+# macOS / editor
+.DS_Store
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# 运行时生成/编译的助手与缓存
+.cache/
+captures/
+
+# 日志、截图、训练/标注素材（仓库只保留能跑起来的最小部分）
+日志/
+新画面/
+主要画面截图/
+画面当前状态确认/
+TestPic/
+自动化优化点/
+tests/
+
+# 配置文件的本地备份
+config/*.bak-*
+
+# 临时输出
+*.log
