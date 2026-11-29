@@ -1279,8 +1279,34 @@ def classify(
                 return STATE_AUCTION
     top = _bench_top(hsv)
     if top is not None and top >= BENCH_BATTLE_TOP:
+        # 备战席为空时，_bench_top 也会在底部扫到一条暗边（落在“战斗”的
+        # 0.845 以下），把正常备战误判成战斗（2026-11-29 用户反馈）。
+        # 先快速切一遍备战席：真有卡牌下沉才是战斗；一张牌都没有时再看
+        # 右下角有没有“准备/取消准备”按钮（只在备战出现）。
+        if _bench_card_count(view) == 0 and _prep_button_visible(view):
+            return STATE_PREP
         return STATE_BATTLE
     return STATE_PREP
+
+
+def _bench_card_count(view: Image.Image) -> int:
+    """快速数备战席卡牌（轮廓切割，不做 OCR）；切不出来按 0 张。"""
+    try:
+        geometry = wa._bench_geometry(view)
+    except Exception:
+        return 0
+    return int(geometry.get("card_count") or 0)
+
+
+def _prep_button_visible(view: Image.Image) -> bool:
+    """右下角有“准备/开战/取消准备”按钮（备战专属 UI）。"""
+    try:
+        return (
+            ready_button(view) is not None
+            or cancel_ready_button(view) is not None
+        )
+    except Exception:
+        return False
 
 
 def board_heroes(
