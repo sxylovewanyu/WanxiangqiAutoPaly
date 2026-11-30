@@ -604,6 +604,26 @@ def _bench_top(hsv: np.ndarray) -> float | None:
 BENCH_BATTLE_TOP = 0.845
 
 
+def _bench_cards_empty(hsv: np.ndarray) -> bool:
+    """备战席是否空的（没有卡牌）。
+
+    备战席空是备战状态的特征（上场后清空），不是战斗。检测逻辑：
+    备战席区域（y 0.75~0.995, x 0.22~0.78）里没有明显的卡牌轮廓
+    （卡牌是亮色/彩色，空备战席是暗色/背景色）。
+    """
+    height = hsv.shape[0]
+    y0, y1 = int(height * 0.75), int(height * 0.995)
+    x0, x1 = int(hsv.shape[1] * 0.22), int(hsv.shape[1] * 0.78)
+    # 备战席区域的饱和度和亮度：卡牌区域 S/V 较高（彩色/亮），空区域低
+    region = hsv[y0:y1, x0:x1]
+    saturation = region[:, :, 1]
+    value = region[:, :, 2]
+    # 卡牌像素：S > 50 且 V > 80（彩色亮区）
+    card_pixels = ((saturation > 50) & (value > 80)).mean()
+    # 卡牌占比 < 5% 视为空备战席（空区域只有背景/暗边）
+    return card_pixels < 0.05
+
+
 # 牌名条位置：游戏在备战/战斗间会切画幅（实测 2206×1452 与 2206×1380），
 # 牌名条相对底部的位置也随之微调（1452→y0.895、1380→y0.92，差 30px）。
 # 旧代码用固定 HAND_BAND(y=0.895) 裁剪，切到 1380 画幅（战斗）时裁到牌名条
@@ -1220,6 +1240,23 @@ def cancel_ready_button(view: Image.Image) -> tuple[float, float] | None:
     blob = _ready_icon_blob(view)
     if blob is not None and _is_cancel_icon(blob[0]):
         return blob[1]
+    # 2026-11-30 用户反馈：OCR 读到"取消"但模板匹配失败时，也算"取消准备"按钮。
+    # 备战席空 + bench_top 高时，如果读到"取消"，说明已点过准备（按钮变成取消准备），
+    # 不应误判为战斗。
+    try:
+        width, height = view.size
+        region = READY_BUTTON_REGION
+        x, y, w, h = region
+        left, top = int(width*x), int(height*y)
+        right, bottom = int(width*(x+w)), int(height*(y+h))
+        crop = view.crop((left, top, right, bottom))
+        readings = wa.read_visible_texts({"btn": crop}, cjk_only=False, dedupe=True)["btn"]
+        for text, left_f, _width_f in readings:
+            if "取消" in text:
+                # 返回按钮区域中心（归一化）
+                return (x + w/2, y + h/2)
+    except Exception:
+        pass
     return None
 
 
@@ -1482,7 +1519,13 @@ def classify(
         # 成战斗，顶边量到 0.865）。用户判据（2026-11-29）：**战斗中没有
         # “准备/取消准备/开战”按钮**——认出按钮就一定是备战，不论卡牌多少；
         # 没认出按钮才按“卡牌下沉”判战斗。
+        # 2026-11-30 用户反馈：备战席为空（阿轲上场后清空）也会误判战斗——
+        # 空备战席测不出卡牌顶边，_bench_top 返回暗边异常值。备战席空是
+        # 备战状态的特征（上场后清空），不应判战斗。
         if _prep_button_visible(view):
+            return STATE_PREP
+        # 备战席空 → 备战（上场后清空是正常备战状态，不是战斗）。
+        if _bench_cards_empty(hsv):
             return STATE_PREP
         return STATE_BATTLE
     return STATE_PREP
@@ -2155,7 +2198,7 @@ class BoardState:
         )
 
 
-ROUND_BAND = (0.44, 0.005, 0.12, 0.037)
+ROUND_BAND = (0.40, 0.0, 0.20, 0.15)  # 2026-11-30 扩大：y 0.15 覆盖 y=195 的回合号
 # “第N回合”这几个字只有 30 来像素高，Vision 在小图上时灵时不灵：同一帧
 # 放大 1 倍只读出“27s”，放大 3 倍才读出“第2回合”。逐级放大重试，哪一级
 # 先读到算哪一级——实测 1× 能读 50%，补到 4× 能读 66%，再往上几乎不再涨。
@@ -2475,6 +2518,9 @@ def read_ranking(view: Image.Image) -> str | None:
 OUTSIDE_BANDS = {
     "top_left": (0.0, 0.0, 0.32, 0.08),
     "top_title": (0.34, 0.08, 0.32, 0.12),
+    # 2026-11-30 用户反馈：赛后互动/阵容组合在 y=217 (0.15)，x=0.905。
+    # 新加 top_right band 覆盖。
+    "top_right": (0.70, 0.10, 0.30, 0.12),
     # 王者万象棋应用的“匹配成功”标题比 16:9 低（实测 y≈0.18~0.21），
     # 旧 top_title 带只到 0.20；加一条更高的居中带专门认它。
     "match_title": (0.30, 0.11, 0.40, 0.16),
@@ -2586,6 +2632,17 @@ OUTSIDE_SCREENS: list[dict[str, Any]] = [
         "probes": {"top_left": ("万象大赛",), "bottom_right": ("再来",)},
         "click": (0.88, 0.93),
         "label": "再来一局",
+    },
+    {
+        "name": "局外·赛后互动",
+        "state": STATE_LOBBY,
+        # 2026-11-30 用户反馈：赛后互动/阵容组合页面无法识别，反复点空白。
+        # OCR 读到“排位万象大赛/阵容组合/赛后互动”，没有“再来”按钮。
+        # 用 top_right band（y 0.10~0.22, x 0.70~1.0）覆盖 y=217 的位置。
+        "probes": {"top_right": ("赛后互动", "阵容组合")},
+        "click": (0.5, 0.75),
+        "label": "赛后页面点空白返回",
+        "detail": "赛后互动/阵容组合页面点空白返回",
     },
     {
         "name": "局外·结算选择",
@@ -2740,7 +2797,7 @@ UNKNOWN_SCREEN_BUTTONS = ("确定", "确认", "下一步", "继续", "知道了"
 # 所以干脆连“观”字都不点）、弹窗里的“取消/不使用”。
 UNKNOWN_SCREEN_NEVER = ("观", "取消", "不使用", "保护卡", "关闭")
 # 左边中间一般是空地：点它不会触发任何按钮。
-UNKNOWN_SCREEN_BLANK = (0.05, 0.55)
+UNKNOWN_SCREEN_BLANK = (0.05, 0.75)  # 2026-11-30 用户要求：往下挪，原 (0.05, 0.55) 点到头像
 # 同一屏上最多这么多秒点一次：未识别画面常常连着好几帧，别每秒都点。
 UNKNOWN_SCREEN_BLOCK_SECONDS = 2.5
 
