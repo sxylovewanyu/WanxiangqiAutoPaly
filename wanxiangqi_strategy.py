@@ -6803,7 +6803,11 @@ class Player:
         fixed = fixed_cells()
         legacy = deploy_cells()
         for card, hero in bench_hero_order(cards):
-            if hero not in must and hero not in extras:
+            # 2026-11-30 用户规则“上场然后出售”：带登场/退场词条的非必拿英雄
+            # （如甄姬）也要上场——上场触发“登场”效果，再出售触发“退场”效果，
+            # 不能只卖给不出场。只有不带词条的非必拿英雄才由第 4 步直接卖。
+            sell_after = _sell_after_deploy(hero)
+            if hero not in must and hero not in extras and not sell_after:
                 continue
             if self._blocked(f"上阵{hero}") or self._deploy_capped(hero):
                 continue
@@ -6831,6 +6835,10 @@ class Player:
             ):
                 self._block(f"上阵{hero}", 3.0)
                 self.dropped.append(hero)
+                # 带登场/退场词条的英雄（如甄姬）：上场触发登场后，下一帧从
+                # 场上卖掉触发退场（用户 2026-11-30 规则“上场然后出售”）。
+                if sell_after:
+                    self.pending_sales.append(hero)
                 return True
 
         # 1. 镜像牌：无穷镜像、万镜（名字完全一致，且要第二帧复现才算）
