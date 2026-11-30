@@ -24,3 +24,4 @@ config/*.bak-*
 
 # 临时输出
 *.log
+tmp_last_battle.jpg

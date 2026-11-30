@@ -354,9 +354,10 @@ WINDOW_OWNER = GAME_ENGINE_OWNER
 WINDOW_HOSTS = ("腾讯应用宝",)
 TITLE_BAR_PT = 0.0
 SIDEBAR_PT = 0.0
-# 拖拽手感：0.6 秒的缓动拖动在实际游戏里显得迟钝（卡牌要慢悠悠爬完整屏），
-# 0.28 秒足够让游戏把它认成“拖动”而不是“点击”，手感利落。
-DRAG_SECONDS = 0.28
+# 拖拽手感：0.6 秒的缓动拖动在实际游戏里显得迟钝（卡牌要慢悠悠爬完整屏）。
+# 2026-11-30 用户要求“拖拽加速”：0.28 → 0.18，配合 mouse.swift 的 ease-out
+# 曲线（起步快），整体拖得更快；0.18 秒仍足够让游戏认成“拖动”而非“点击”。
+DRAG_SECONDS = 0.18
 
 # Fallbacks when config/coordinates.json has no ``selection`` block.
 # 名称行要留够上下留白：3 选 1 的英雄名字在 y≈0.29–0.33，窄到 0.063 高
@@ -2549,12 +2550,15 @@ def _option_match(text: str, catalogs: dict[str, list[dict[str, Any]]]) -> dict[
         if hits:
             category, item = hits[0]
             return {"category": category, "item": item, "score": 1.0}
-        prefixed = {
-            normalize(str(item.get("name", ""))): (category, item)
-            for category in SELECTION_CATALOGS
-            for item in catalogs.get(category, [])
-            if normalize(str(item.get("name", ""))).startswith(read)
-        }
+        # 装备和天赋牌可能同名（梦魇之牙），dict 会覆盖：装备优先。
+        prefixed: dict[str, tuple[str, dict[str, Any]]] = {}
+        for category in SELECTION_CATALOGS:
+            for item in catalogs.get(category, []):
+                name = normalize(str(item.get("name", "")))
+                if not name.startswith(read):
+                    continue
+                if name not in prefixed or category == "装备":
+                    prefixed[name] = (category, item)
         if len(prefixed) == 1:
             category, item = next(iter(prefixed.values()))
             name = normalize(str(item.get("name", "")))

@@ -77,8 +77,10 @@ func drag(from start: CGPoint, to end: CGPoint, seconds: Double) {
     let steps = max(10, Int(seconds * 120))
     for step in 1...steps {
         let progress = Double(step) / Double(steps)
-        // Ease in/out so the card follows the cursor instead of teleporting.
-        let eased = progress * progress * (3 - 2 * progress)
+        // 2026-11-30 用户要求“拖拽加速”：原来是 smoothstep（前段慢、中段快、
+        // 后段慢）。改成 ease-out（起步快、末尾才缓），整体拖得更快，仍保持
+        // 平滑不卡顿。游戏要的是“卡跟得上光标”，不是精确缓动。
+        let eased = 1 - (1 - progress) * (1 - progress)
         let location = point(
             start.x + (end.x - start.x) * eased,
             start.y + (end.y - start.y) * eased
@@ -104,7 +106,8 @@ func dragPath(_ waypoints: [CGPoint], seconds: Double, hold: Double) {
         let steps = max(8, Int(legSeconds * 120))
         for step in 1...steps {
             let progress = Double(step) / Double(steps)
-            let eased = progress * progress * (3 - 2 * progress)
+            // 2026-11-30 拖拽加速：同 drag，用 ease-out 替代 smoothstep。
+            let eased = 1 - (1 - progress) * (1 - progress)
             let location = point(
                 start.x + (end.x - start.x) * eased,
                 start.y + (end.y - start.y) * eased
@@ -232,10 +235,27 @@ case "frontmost":
     print(NSWorkspace.shared.frontmostApplication?.localizedName ?? "")
 case "activate":
     guard let owner = arguments.dropFirst().first else { fail("缺少应用名称") }
-    let apps = NSWorkspace.shared.runningApplications.filter {
+    // 2026-11-30：owner 是 CGWindow 的窗口所有者名（中文名常被截断，如
+    // “腾讯应用宝-移动应用引”），和 NSRunningApplication.localizedName
+    // （“yyb_mac”）对不上，按 localizedName 找会“未找到应用”。改成先按
+    // 窗口所有者名找到窗口的 PID，再激活那个 PID 的应用；退一步才按名匹配。
+    var targetApp: NSRunningApplication? = NSWorkspace.shared.runningApplications.filter {
         $0.localizedName == owner
+    }.first
+    if targetApp == nil {
+        // 用 CGWindowList 按 owner 名找到窗口的 PID
+        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        if let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] {
+            for window in list {
+                if let name = window[kCGWindowOwnerName as String] as? String, name == owner,
+                   let pid = window[kCGWindowOwnerPID as String] as? pid_t {
+                    targetApp = NSRunningApplication(processIdentifier: pid)
+                    break
+                }
+            }
+        }
     }
-    guard let app = apps.first else { fail("未找到应用 \(owner)") }
+    guard let app = targetApp else { fail("未找到应用 \(owner)") }
     app.activate(options: [.activateIgnoringOtherApps])
     usleep(300_000)
 case "move":

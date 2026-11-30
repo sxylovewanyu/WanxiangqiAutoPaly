@@ -355,9 +355,17 @@ def _infer_card_count(
     """Guess the bench card count (and weapon slot) of a live screenshot."""
     name_row = find_name_row(hsv, row_start, row_end, top)
     card_bottom = find_card_bottom(gray, row_start + 6, row_end - 6, name_row)
-    card_width = CARD_ASPECT * (card_bottom - top)
+    card_height = card_bottom - top
     pitch, strength = _dominant_pitch(gray, top, row_start, row_end)
-    if pitch is None or strength < PITCH_MIN_STRENGTH:
+    # 2026-11-30 修 bug（用户“战斗阶段卡牌变小误识别”）：卡牌宽度优先用实测
+    # pitch（紧密排列的卡牌 pitch≈卡宽），而不是固定 CARD_ASPECT=1.10（备战
+    # 大卡比例）从卡高推。战斗小卡宽高比 0.77，用 1.10 推会高估 43%（223 vs
+    # 157px），导致卡数算错 → fit_pitch 切牌边界错位 → 卡牌误识别。
+    if pitch is not None and strength >= PITCH_MIN_STRENGTH:
+        card_width = float(pitch)  # 实测间距≈卡宽，比 aspect 推算准
+    else:
+        # 检测不到 pitch 时才退回 aspect 推算（兼頙备战大卡，保留原逻辑）。
+        card_width = CARD_ASPECT * card_height
         pitch = card_width
     tiles = max(1, round((row_end - row_start - card_width) / pitch) + 1)
     # A weapon slot in front of the cards lengthens the row by one pitch, but
