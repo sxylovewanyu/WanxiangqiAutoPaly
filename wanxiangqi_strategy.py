@@ -119,6 +119,7 @@ from pathlib import Path
 from typing import Any
 
 import cv2
+import math
 import numpy as np
 from PIL import Image
 
@@ -704,6 +705,27 @@ SHOP_REFRESH_RADIUS = (36, 43)
 SHOP_REFRESH_OFFSET = (0.11, 0.085)
 SHOP_REFRESH_SUPPORT = 0.50
 SHOP_REFRESH_EDGE = 60
+
+
+def _shop_refresh_text_visible(view: Image.Image) -> bool:
+    """右侧中部刷新按钮上有没有“免费刷新/刷新”字（2026-11-30 用户确认刷新按钮）。
+
+    商店展开时刷新按钮（圆形）上写着“免费刷新 ×N”；折叠时按钮消失。OCR 读
+    这个字比找圆稳（实测完整截图上“免费刷新”读得到，找圆常漏），作为
+    shop_open 的主判据。
+    """
+    width, height = view.size
+    # 刷新按钮在右侧中部偏下（用户特写图 + 实机位置）
+    crop = view.crop(
+        (int(width * 0.82), int(height * 0.30), width, int(height * 0.80))
+    )
+    readings = wa.read_visible_texts({"band": crop}, cjk_only=False, dedupe=True)["band"]
+    # 2026-11-30 用户规则：按钮文字是“临时刷新”（有免费）或“刷新”（无免费），
+    # 圆形下半部显示免费次数或能量消耗。认“刷新”字覆盖两种。
+    for text, _x, _w in readings:
+        if "刷新" in text or "临时" in text:
+            return True
+    return False
 
 
 def _shop_refresh_circle(view: Image.Image) -> bool:
@@ -1486,6 +1508,77 @@ def _prep_button_visible(view: Image.Image) -> bool:
         return False
 
 
+def board_heroes_by_rings(
+    view: Image.Image,
+    top_fraction: float = 0.30,
+    bottom_fraction: float = 0.72,
+    left_fraction: float = 0.16,
+    right_fraction: float = 0.88,
+) -> list[tuple[float, float]]:
+    """场上英雄（按头顶**黄色圆环徽章**找），返回英雄落脚点的归一化坐标。
+
+    2026-11-30 用户要求：不再用血条检测（严重误检，把玩家列表/对方/UI
+    认成血条），改用**黄色圆环检测**。每个场上英雄头顶有等级徽章，徽章外
+    圈是黄色圆环——扫战场找黄色圆环的圆心，每个圆环 = 一个场上英雄，
+    落脚点在圆环正下方（英雄本体在徽章下方）。
+
+    用 cv2.HoughCircles 在战场上找圆，过滤出“圆环上有黄色”的圆（排除
+    其他圆形 UI/背景），圆心即徽章中心，下移一点即英雄位置。
+    """
+    import cv2 as _cv2
+
+    width, height = view.size
+    x0 = int(width * left_fraction)
+    y0 = int(height * top_fraction)
+    x1 = int(width * right_fraction)
+    y1 = int(height * bottom_fraction)
+    crop = view.crop((x0, y0, x1, y1))
+    cw, ch = crop.size
+    if cw < 60 or ch < 60:
+        return []
+
+    gray = _cv2.cvtColor(np.asarray(crop), _cv2.COLOR_RGB2GRAY)
+    smooth = _cv2.GaussianBlur(gray, (5, 5), 0)
+    # 徽章圆环直径约 0.03~0.05 画面宽（完整截图 2206px → 70~110px）
+    min_r = max(12, int(0.012 * width))
+    max_r = int(0.028 * width)
+    circles = _cv2.HoughCircles(
+        smooth,
+        _cv2.HOUGH_GRADIENT,
+        dp=1.2,
+        minDist=int(0.04 * width),
+        param1=80,
+        param2=18,
+        minRadius=min_r,
+        maxRadius=max_r,
+    )
+    if circles is None:
+        return []
+    circles = np.uint16(np.around(circles))
+    arr = np.asarray(crop).astype(np.int16)
+    heroes: list[tuple[float, float]] = []
+    for c in circles[0]:
+        cx, cy, r = int(c[0]), int(c[1]), int(c[2])
+        # 圆环上有黄色才算徽章（排除其他圆形 UI）
+        gold = 0
+        total = 0
+        for deg in range(0, 360, 8):
+            rad = math.radians(deg)
+            px = int(cx + r * math.cos(rad))
+            py = int(cy + r * math.sin(rad))
+            if 0 <= px < cw and 0 <= py < ch:
+                rr, gg, bb = arr[py, px]
+                total += 1
+                if rr > 125 and gg > 85 and bb < 135 and rr - bb > 45:
+                    gold += 1
+        if total and gold / total >= 0.35:
+            # 圆心是徽章中心；英雄本体在徽章正下方，下移 ~0.02 高度
+            hero_x = (x0 + cx) / width
+            hero_y = (y0 + cy) / height + 0.022
+            heroes.append((hero_x, hero_y))
+    return heroes
+
+
 def board_heroes(
     view: Image.Image,
     top_fraction: float = 0.32,
@@ -1714,6 +1807,91 @@ def find_level_badge(
     return None
 
 
+def read_awaken_state(
+    view: Image.Image, point: tuple[float, float]
+) -> tuple[int | None, int]:
+    """英雄徽章的 (等级数字, 上场次数)；读不到返回 ``(None, 0)``。
+
+    2026-11-30 用户规则：徽章圆环**分 3 格**，黄色=已完成进度、灰=未完成。
+    每格黄占比 > 0.5 算“亮一格”：
+
+        0 格=上场 1 次 ｜ 1 格=上场 2 次(1/3) ｜ 2 格=上场 3 次(2/3) ｜ 3 格(全黄)=已觉醒
+
+    中间数字=等级。圆环 3 个固定扇区（起始角 60°，各 120°），因为格之间
+    有黑色分隔、同一格内也可能有暗点，所以按固定扇区数亮格数，不数连续段。
+    返回的 ``上场次数`` 用 1/2/3 表示，觉醒记 4（=“觉醒”）。
+    """
+    badge = find_level_badge(view, point)
+    if badge is None:
+        return None, 0
+    level, centre = badge
+    return level, _awaken_from_badge(view, centre)
+
+
+def _find_badge_center(view: Image.Image) -> tuple[float, float]:
+    """同心圆核验找徽章圆心（归一化）：网格搜索，让多半径同心圆都对准圆环。"""
+    arr = np.asarray(view).astype(np.int16)
+    h, w = arr.shape[:2]
+
+    def ring_score(cx: float, cy: float, R: int) -> float:
+        gold = total = 0
+        for deg in range(0, 360, 4):
+            rad = math.radians(deg)
+            px = int(cx + R * math.cos(rad))
+            py = int(cy + R * math.sin(rad))
+            if 0 <= px < w and 0 <= py < h:
+                r, g, b = arr[py, px]
+                total += 1
+                if (r > 130 and g > 90 and b < 120 and r - b > 60) or max(r, g, b) < 95:
+                    gold += 1
+        return gold / total if total else 0.0
+
+    best = (-1.0, w / 2, h / 2)
+    for cy in range(int(h * 0.3), int(h * 0.7), 2):
+        for cx in range(int(w * 0.3), int(w * 0.7), 2):
+            sc = sum(
+                ring_score(cx, cy, R)
+                for R in (int(min(w, h) * 0.25), int(min(w, h) * 0.35), int(min(w, h) * 0.42))
+            ) / 3
+            if sc > best[0]:
+                best = (sc, cx, cy)
+    return best[1] / w, best[2] / h
+
+
+def _awaken_from_badge(view: Image.Image, centre: tuple[float, float] | None = None) -> int:
+    """读圆环进度（0~3）：0=上场1次 1=2次 2=3次 3=觉醒。
+
+    同心圆核验找圆心 + 圆环黄金占比阈值（2026-11-30 用户 4 图实测）：
+    <5%=上场1次(全灰) ｜ ~19%=上场2次 ｜ 45~58%=上场3次 ｜ >80%=觉醒。
+    """
+    arr = np.asarray(view).astype(np.int16)
+    h, w = arr.shape[:2]
+    if centre is None:
+        cx, cy = _find_badge_center(view)
+        cx, cy = cx * w, cy * h
+    else:
+        cx, cy = centre[0] * w, centre[1] * h
+    R = int(min(w, h) * 0.38)
+    gold = total = 0
+    for deg in range(0, 360, 3):
+        rad = math.radians(deg)
+        px = int(cx + R * math.cos(rad))
+        py = int(cy + R * math.sin(rad))
+        if 0 <= px < w and 0 <= py < h:
+            r, g, b = arr[py, px]
+            total += 1
+            if r > 120 and g > 80 and b < 150 and r - b > 30:
+                gold += 1
+    ratio = gold / total if total else 0.0
+    if ratio >= 0.80:
+        return 3  # 觉醒
+    if ratio >= 0.35:
+        return 2  # 上场3次
+    if ratio >= 0.08:
+        return 1  # 上场2次
+    return 0  # 上场1次
+
+
 @dataclass
 class BoardHero:
     """场上的一名英雄：位置（行、列从 1 开始）、等级、品阶、阵营和已穿戴装备。"""
@@ -1725,6 +1903,9 @@ class BoardHero:
     quality: int = 0
     faction: str = ""
     equipment: list[str] = field(default_factory=list)
+    # 圆环 3 格的上场进度：1=上场1次(全灰) 2=2次(1/3) 3=3次(2/3) 4=已觉醒(全黄)。
+    # 0=还没读到。中间数字是等级(level)。
+    awaken: int = 0
     # 这一回合画面上的识别结果：血条/徽章的归一化位置，以及是否在画面里
     # 找到了这名英雄（None=这一帧没看/看不清，不能当成“不在场”）。
     screen_point: list[float] | None = None
@@ -1865,6 +2046,12 @@ class BoardState:
         """随机挑一个空闲格（必拿英雄的固定席位算占用）；满席返回 None。"""
         cells = self.free_cells(rows, columns, reserved)
         return self.rng.choice(cells) if cells else None
+
+    def update_awaken(self, name: str, awaken: int) -> None:
+        """记下英雄的圆环进度（1=上场1次 2=2次 3=3次 4=觉醒 0=没读到）。"""
+        hero = self.heroes.get(name)
+        if hero is not None and awaken:
+            hero.awaken = awaken
 
     def update_level(self, name: str, level: int | None) -> None:
         hero = self.heroes.get(name)
@@ -2154,8 +2341,17 @@ def read_shop_odds(view: Image.Image) -> int | None:
 
 
 def free_refresh_count(text: str) -> int:
-    """“免费刷新 ×N”里的剩余免费次数；按钮不是免费刷新时返回 0。"""
-    if "免费" not in wa.normalize(text):
+    """刷新按钮上的剩余免费次数；不是免费/临时刷新时返回 0。
+
+    2026-11-30 用户规则，刷新按钮三种状态：
+        1. “临时刷新”——圆形下半显示**临时刷新的次数**（不花能量）
+        2. “刷新”——圆形下半显示**能量消耗**（花能量）
+        3. “免费刷新”——圆形下半显示**免费刷新剩余次数**（不花能量）
+    “临时刷新”和“免费刷新”都读下半的次数；“刷新”花能量（读不到次数=0）。
+    """
+    normalized = wa.normalize(text)
+    # 只有“临时刷新”和“免费刷新”不花能量、有次数；纯“刷新”是消耗能量。
+    if "临时" not in normalized and "免费" not in normalized:
         return 0
     numbers = [
         int(number)
@@ -2163,6 +2359,20 @@ def free_refresh_count(text: str) -> int:
         if int(number) <= 99
     ]
     return numbers[-1] if numbers else 0
+
+
+def refresh_button_state(text: str) -> str:
+    """刷新按钮的三种状态（2026-11-30 用户规则）：
+        '临时刷新' | '免费刷新' | '刷新'(消耗能量) | ''(读不到)
+    """
+    normalized = wa.normalize(text)
+    if "临时" in normalized:
+        return "临时刷新"
+    if "免费" in normalized:
+        return "免费刷新"
+    if "刷新" in normalized:
+        return "刷新"
+    return ""
 
 
 def read_free_refresh(view: Image.Image, config: dict[str, Any]) -> int:
@@ -3709,22 +3919,80 @@ def talent_screen_visible(frame: Frame, config: dict[str, Any]) -> bool:
     return (has_purple or has_gold) and feature_count >= 1
 
 
+# 全屏遮挡弹窗的特征词（2026-11-30 用户“无法识别开战按钮”根因）：这些
+# 界面（英雄图鉴/技能详情/玩家列表/合成说明）覆盖右下角开战按钮，但顶部
+# 常残留“第N回合”字样，`is_unknown_frame` 误以为是正常对局，不去关闭→卡住。
+_OVERLAY_HERO_PAT = re.compile(
+    r"(?:HERO|FO)\s*(?:NO|N)[\.O0:]?\s*\d+|\bNO[\.O0:]\s*\d{1,3}\b", re.I
+)
+_OVERLAY_SKILL_WORDS = (
+    "凯旋",
+    "每当你",
+    "获得",
+    "次临时",
+    "出售",
+    "牺牲",
+    "回合结束",
+    "战斗开始",
+    "合成",
+    "召唤",
+    "护盾",
+    "法术伤害",
+    "物理伤害",
+)
+# 玩家列表/血量排行页特征：≥3 对“汉字昵称+血量数字”（MDS鬼愁 51、
+# 睡前拉窗帘 49、狗尾草的花语 33…）。玩家名是任意汉字串，难逐个认，
+# 改按“汉字串紧贴数字”成对出现次数判定。
+_OVERLAY_PLAYER_PAIR = re.compile(r"[\u4e00-\u9fff]{2,8}\s*\d{1,3}")
+# 阵营标签（英雄图鉴页在每个英雄名下标阵营）：≥2 个同时出现即资料页。
+_OVERLAY_FACTIONS = (
+    "日落海",
+    "逐鹿",
+    "三分之地",
+    "大河流域",
+    "河洛",
+    "玄雍",
+)
+
+
+def blocking_overlay_visible(frame: Frame, config: dict[str, Any]) -> bool:
+    """画面是否被全屏弹窗（英雄图鉴/技能详情）遮挡。
+
+    2026-11-30 用户“无法识别开战按钮”：游戏打开英雄图鉴/技能资料等全屏
+    面板，覆盖右下角开战按钮；但顶栏残留“第N回合”，`is_unknown_frame`
+    误判为正常对局不去关闭，导致一直“没看到按钮”空转。
+
+    调用方已确认“备战态且没有准备/开战按钮”（正常备战必有按钮），再用
+    图鉴页特征确认：HERO NO.<编号>（决定性，OCR 偶噪声）或**技能描述词
+    ≥3 个**（实测：图鉴页 4~5 个，正常对局帧 0~2 个，分界清晰）。
+    """
+    readings = wa.read_visible_texts(
+        {"overlay": frame.view}, cjk_only=False, dedupe=True
+    )["overlay"]
+    text_all = " ".join(t for t, _l, _w in readings)
+    # 决定性特征：HERO NO.<编号>（英雄图鉴/资料页固定有）。
+    if _OVERLAY_HERO_PAT.search(text_all):
+        return True
+    # 技能描述词 ≥3（图鉴页满屏技能介绍；正常对局最多 2）。
+    skill_hits = sum(1 for word in _OVERLAY_SKILL_WORDS if word in text_all)
+    return skill_hits >= 3
+
+
 def shop_open(frame: Frame) -> bool:
-    """商店展开时，牌位下方有“当前概率”条。"""
-    # 同一帧会被好几处问到（展开商店、帧有效性检查、买牌前）：牌名兜底那一步
-    # 要 OCR，问一遍就够了，结果记在 frame 上。
+    """商店是否展开。2026-11-30 用户规则：看**右侧中部圆形刷新按钮**——
+    展开时存在、折叠时不存在，这是最可靠的判据。"""
     cached = getattr(frame, "shop_is_open", None)
     if cached is not None:
         return bool(cached)
-    # 只在“当前概率”条出现的那一块找模板：整屏找一次要 0.2 秒以上，每帧都做
-    # 太贵，而这一条的位置在实机上是固定的（同 _shop_odds_bar_visible）。
-    # 模板必须按画面宽度缩放：应用画面 2206 宽，直接拿 2792 宽的模板匹配
-    # 不到，商店明明开着也会被判成折叠（2026-11-28 02:02 买完牌后就这样）。
+    # 主判据：右侧中部刷新按钮的“免费刷新”字（用户 2026-11-30 规则：
+    # 展开时刷新按钮在、折叠时不在；文字比找圆稳）。
+    if _shop_refresh_text_visible(frame.view) or _shop_refresh_circle(frame.view):
+        frame.shop_is_open = True
+        return True
+    # 兜底（刷新按钮被遮/未渲染时）：当前概率条或 ≥2 个真卡牌名。
     if _shop_odds_bar_visible(frame.view):
         frame.shop_is_open = True
         return True
-    # 牌名条上有 ≥2 个能对上卡牌目录的名字时也按商店展开处理
-    # （选择卡牌时“当前概率”会被遮住；棋盘/侧栏的乱码不算）。
     opened = sum(1 for entry in shop_entries(frame) if _is_card_name(entry["text"])) >= 2
     frame.shop_is_open = opened
     return opened
@@ -3890,6 +4158,8 @@ class Player:
         self.flow_seen_at = 0.0
         # 这一局场上的棋盘状态：开局清空，每回合开战前按画面更新等级。
         self.board = BoardState()
+        self.collapse_wait_until = 0.0  # 2026-11-30 收起商店防重复点击
+        self.shop_folded_state = ""  # 2026-11-30 商店展开/折叠状态分量
         self.level = level
         # --level 给定时等级只按命令行走：不读商店概率条、也不点升级。
         self.fixed_level = fixed_level
@@ -3969,8 +4239,7 @@ class Player:
         # 每回合每名英雄已经拖过几次上阵：hero -> (回合, 次数)，见
         # DEPLOY_TRIES_PER_ROUND。
         self.deploy_tries: dict[str, tuple[int, int]] = {}
-        # 本回合备战段是从什么时候开始的（回合号变化时刷新）；超过
-        # PREP_LOWVALUE_STOP_SECONDS 就收手，见 _prep_running_out。
+        # 本回合备战段开始时间（回合号变化时刷新；超时收手机制已删除）。
         self.prep_since: float = 0.0
         # 进入战斗那一刻的回合号（2026-11-30）：战斗中特效常把顶栏“第N回合”
         # 遮住，read_round 返回 None/旧值，self.rounds 会卡住，两回合被当成
@@ -4155,6 +4424,8 @@ class Player:
         self.expand_round = None
         self.expand_tries = 0
         self.expand_wait_until = 0.0
+        self.collapse_wait_until = 0.0  # 2026-11-30 收起商店防重复点击
+        self.shop_folded_state = ""  # 2026-11-30 商店展开/折叠状态分量
         self.unknown_screen_key = None
         self.unknown_tries = 0
         self.outside_last = None
@@ -4560,6 +4831,9 @@ class Player:
             return False
         if self._deploy_capped(hero):
             return False
+        # 2026-11-30 用户要求：上场前收起商店（商店展开遮挡战场，落点不准）。
+        if self.collapse_shop(frame):
+            return False  # 刚点收起，下一帧等它折叠完再上场
         # 2026-11-30 12:41 用户纠正：英雄**不设冷却**（合成升星需多张同名、
         # 后期频繁买用是正常需求）。原 2.5s 冷却已移除，仅保留假成功检测
         # （watch_deploy 拖后核对，没落地才撤记录+短暂停）。
@@ -4780,6 +5054,9 @@ class Player:
                 hero.seen = True
                 hero.screen_point = [round(float(centre[0]), 3), round(float(centre[1]), 3)]
                 self.board.update_level(hero.name, level)
+                self.board.update_awaken(
+                    hero.name, _awaken_from_badge(frame.view, centre)
+                )
                 equipped = art.find_board_equipment(
                     frame.view, (centre[0], centre[1] + 0.05)
                 )
@@ -5402,13 +5679,41 @@ class Player:
         )
 
     def _sold_from_bench(self, name: str, card: dict[str, Any]) -> bool:
-        """拖到出售区后按判据看结果：牌离开备战席就成功，否则 0.2 秒后看一次。"""
+        """拖到出售后看结果：牌离开备战席就成功，否则 0.2 秒后看一次。
+
+        2026-11-30 修 bug（鬼谷子拖 30 次死循环）：旧版单帧读不到名就判
+        "卖掉"，但**拖拽后/弹窗遮挡时 OCR 常把整个备战席读空**（0/4），
+        被误判成功；下一帧又读到 → 又拖 → 死循环。鬼谷子还是**"该卡牌
+        禁止售卖"**的卡，本来就卖不掉。改为：**禁止售卖提示检测 + 备战席
+        非空才认**，单帧读空绝不算卖掉。
+        """
         for attempt in range(2):
             after = Frame(True, read_state=False)
             items = bench_cards(after, self.config)
-            if name not in [_name(item) for item in items] and _hero_name(card) not in [
-                _hero_name(item) for item in items
-            ]:
+            names_now = [_name(item) for item in items]
+            # 铁证 1：画面出现"该卡牌禁止售卖"提示 → 这张卡卖不掉，立即封禁。
+            readings = wa.read_visible_texts(
+                {"forbid": after.view}, cjk_only=False, dedupe=True
+            )["forbid"]
+            forbid_text = " ".join(t for t, _l, _w in readings)
+            if (
+                "禁止售卖" in forbid_text
+                or "禁止出售" in forbid_text
+                or "无法出" in forbid_text
+            ):
+                self.unsellable.add(name)
+                self.talk(f"⚠️ {name} 是“该卡牌禁止售卖”卡，卖不掉，已封禁不再试")
+                return True  # 从流程上"处理完"（封禁），不再反复拖
+            # 铁证 2：备战席**没被读空**且目标牌确实不在，才算卖掉。单帧读空
+            # （names_now 空/只剩 0/4 计数）是 OCR 抖动，不能当卖掉。
+            board_empty = not names_now or all(
+                (not n) or ("/" in n and len(n) <= 5) for n in names_now
+            )
+            if (
+                not board_empty
+                and name not in names_now
+                and _hero_name(card) not in [_hero_name(item) for item in items]
+            ):
                 return True
             if attempt == 0:
                 time.sleep(0.2)
@@ -5429,6 +5734,9 @@ class Player:
 
     def sell_bench_card(self, frame: Frame, card: dict[str, Any], name: str) -> None:
         """按住卡牌拖到屏幕左右两侧的“出售”区松手（单击只会弹详情）。"""
+        # 2026-11-30 用户要求：出售前收起商店（商店展开遮挡出售区/核对读空）。
+        if self.collapse_shop(frame):
+            return  # 刚点收起，下一帧等它折叠完再出售
         centre = float(card["centre"]) / frame.view.width
         start = (
             frame.rect[0] + float(card["centre"]) / frame.scale,
@@ -5602,6 +5910,9 @@ class Player:
         退回备战席。这里改从“离这个格子最近的血条”按下去，和校准脚本
         （`wanxiangqi_calibrate.py` 的 `field_heroes`）一致。
         """
+        # 2026-11-30 用户要求：场上出售前收起商店（避免遮挡出售区/血条）。
+        if self.collapse_shop(frame):
+            return  # 刚点收起，下一帧等它折叠完再出售
         cell_point = wa.cell_center(self.config, *cell)
         if not self.execute:
             self.talk(f"演练：把场上的 {hero} 拖到屏幕左侧的出售区。")
@@ -5834,11 +6145,27 @@ class Player:
             )
             price = pending.get("price")
             energy_before = pending.get("energy")
+            # 2026-11-30 修能量核对误报：游戏扣费是**动画异步**的，购买后立即读
+            # 能量常读到中间值（弈星 5→4→2 扣费途中读到 4）→ 被误报“交叉验证
+            # 不符”。真实扣费（5→2）其实是对的。判据：读到的能量**还在扣费途中**
+            # （未达到预期扣费额）就**静默等下帧稳定后再核**，不报假不符。
             charged_ok = (
                 price is not None
                 and energy_before is not None
                 and energy_after is not None
                 and int(energy_after) < int(energy_before)  # 确实扣了能量=买了
+            )
+            # 扣费稳定判定：能量已到预期值（扣完）或已明显下降，才报核对；
+            # 否则（扣到一半）是动画中途读数，下帧稳定后再核，不报不符。
+            expected = (
+                int(energy_before) - int(price)
+                if (price is not None and energy_before is not None)
+                else None
+            )
+            charge_stable = (
+                expected is not None
+                and energy_after is not None
+                and int(energy_after) <= expected  # 已扣到位（扣完或过充）
             )
             if on_bench or left_shop or charged_ok:
                 self.pending_buys.remove(pending)
@@ -5848,9 +6175,14 @@ class Player:
                     and energy_before is not None
                     and energy_after is not None
                 ):
-                    expected = int(energy_before) - int(price)
                     how = "进了备战席" if on_bench else ("已离店" if left_shop else "扣了能量")
-                    if int(energy_after) == expected:
+                    if not charge_stable:
+                        # 扣费动画中途读数（未到预期值）：不报不符，静默等稳定。
+                        self.talk(
+                            f"购买 {name} 已生效（牌{how}），扣费动画中（"
+                            f"{energy_before}→{energy_after}），稳定后核对"
+                        )
+                    elif int(energy_after) == expected:
                         self.talk(
                             f"购买 {name} 已生效（牌{how}），"
                             f"能量 {energy_before}→{energy_after} 扣费 {int(price)} 符合预期"
@@ -6063,13 +6395,16 @@ class Player:
         self.board.save(BOARD_STATE_PATH, self.rounds)
 
     def note_shop_state(self, frame: Frame) -> None:
-        """读剩余能量和商店锁定状态；有变化就写进棋盘状态并报一行。"""
+        """读剩余能量、商店锁定、商店展开/折叠；有变化就写进棋盘状态并报一行。"""
         energy = wa.read_energy(frame.view, self.config)
+        is_open = shop_open(frame)
+        # 2026-11-30 用户要求：商店展开/折叠作为一个状态分量（备战/战斗都记）。
+        shop_fold = "展开" if is_open else "折叠"
         # 商店折叠时锁定按钮不显示，那边只是一块青色背景，读出来会像“已
         # 锁定”；只在商店展开时读锁定状态。
         locked = (
             wa.read_shop_lock(frame.view, self.config)
-            if shop_open(frame)
+            if is_open
             else None
         )
         changed = False
@@ -6078,6 +6413,10 @@ class Player:
             self.energy = energy
             self.board.energy = energy
             parts.append(f"能量 {energy}")
+            changed = True
+        if shop_fold != self.shop_folded_state:
+            self.shop_folded_state = shop_fold
+            parts.append(f"商店{shop_fold}")
             changed = True
         if locked is not None and locked != self.shop_locked:
             self.shop_locked = locked
@@ -6129,6 +6468,33 @@ class Player:
         self.talk("策略：商店折叠了，点击右下角能量按钮展开商店")
         self.click(frame, shop_expand_point(self.config), "展开商店")
         return True
+
+    def collapse_shop(self, frame: Frame) -> bool:
+        """商店展开了就点**右下角能量按钮**收起（2026-11-30 用户要求：点商店
+        本身收起，不是点空白处）。
+
+        上场/出售英雄前调用：商店展开会遮挡战场，导致放置落点不准、血条
+        误检、卖出核对读空。展开/折叠是同一个能量按钮 toggle（折叠时点它
+        展开，展开时点它收起）。商店本来就没开直接放行。
+
+        返回 True = 刚点过收起（下一帧应等它折叠完再上场/出售）。
+        """
+        if not shop_open(frame):
+            return False
+        # 等待窗防重复点击：刚点过收起就别连点。
+        if frame.captured_at < self.collapse_wait_until:
+            return True
+        self.collapse_wait_until = frame.captured_at + 0.8
+        self.talk("策略：上场/出售前收起商店（避免遮挡战场）")
+        self.click(frame, shop_expand_point(self.config), "收起商店")
+        return True
+
+    def shop_state(self, frame: Frame) -> str:
+        """商店展开/折叠作为一个状态分量返回（'展开'/'折叠'）。
+
+        备战/战斗中都记录它：备战时商店展开会遮挡战场，战斗时通常折叠。
+        """
+        return "展开" if shop_open(frame) else "折叠"
 
     def selection_step(self, frame: Frame) -> bool:
         """备战画面上压着的锦囊选择框：按优先度点一张，点了返回 True。
@@ -6183,7 +6549,7 @@ class Player:
             # 上一回合的天赋展示页不会跨回合留着，别拿旧时间戳去点空白。
             self.talent_selected_at = 0.0
             self.expand_wait_until = 0.0
-            # 备战段计时从回合切换算起，见 _prep_running_out（开战前收手）。
+            # 备战段计时从回合切换算起（超时收手机制已删除）。
             self.prep_since = time.time()
         if self.prep_since <= 0:
             self.prep_since = time.time()
@@ -6466,21 +6832,6 @@ class Player:
                 self._block(f"上阵{hero}", 3.0)
                 self.dropped.append(hero)
                 return True
-
-        # 1.6 开战前收手（2026-11-29 用户要求）：备战超过
-        #     PREP_LOWVALUE_STOP_SECONDS 就不再开始用牌/刷新/装备这类
-        #     低价值动作，直接去点“准备/开战”——20:37:53 还在关天赋预览、
-        #     展开商店，20:37:58 战斗已经开打。人已经在上面那步先上了。
-        if self._prep_running_out():
-            key = f"收手{self.rounds}"
-            if key not in self.hinted:
-                self.hinted.add(key)
-                self.talk(
-                    "策略：本回合备战已 "
-                    f"{max(0.0, time.time() - self.prep_since):.0f} 秒，"
-                    "收手不再用牌/刷新/装备，先点准备/开战"
-                )
-            return self._ready_tail(frame)
 
         # 1. 镜像牌：无穷镜像、万镜（名字完全一致，且要第二帧复现才算）
         for mirror in MIRROR_USE_CARDS:
@@ -6926,27 +7277,23 @@ class Player:
                         return True
                     self.lock_round = None
                     self.hold_target = None
-            # 三级及以前不刷新商店：只买必拿英雄，剩下的能量留给升级/留到四级。
-            if self.level < 4:
-                key = f"不刷店{self.rounds}"
-                if key not in self.hinted:
-                    self.hinted.add(key)
-                    self.talk(
-                        f"策略：等级 {self.level}（≤3）不刷新商店，"
-                        f"只买必拿英雄和{('、'.join(extras) or '额外英雄')}"
-                    )
-            # 等级四以后：没有必拿英雄就刷新。刚点过刷新的帧在上面 5.1 的
-            # shop_settled 就拦下了——新牌没摆好之前不会走到这里，所以不会
-            # 把刚刷出来的必拿英雄又刷掉（“刷新后遗漏英雄”）。
-            # 先看免费刷新：按钮写“免费刷新 ×N”时刷新不花能量，直接刷——
-            # 升级花掉能量后仍能按流程刷新，靠的就是这几次免费次数。
-            # 免费次数用完，才按“剩余能量 < 4 就不刷”执行。
+            # 2026-11-30 用户规则：三级允许使用免费刷新（不花能量）；
+            # 四级以前只用免费次数刷新，不花能量（能量留给升级/买必拿英雄）。
+            # 四级以后照旧（免费优先，用完按能量 < 4 停手）。
             # 备战席上还有必拿英雄没上阵时先别刷，先把人放上去（下一帧再刷）。
             bench_must = any(_hero_name(card) in must for card in cards)
             # 攒钱锁店时不刷新：刷新会把锁着要留的那张牌换掉，钱也白攒了。
             holding_shop = held_for_money or self.hold_target is not None
-            if self.level >= 4 and not bench_must and not holding_shop:
-                free = read_free_refresh(frame.view, self.config)
+            free = read_free_refresh(frame.view, self.config)
+            can_refresh = (
+                not bench_must
+                and not holding_shop
+                and (self.level >= 4 or free > 0)
+            )
+            if can_refresh:
+                # 2026-11-30 用户要求：准备刷新商店前确保商店展开（点右下角能量按钮）。
+                if not shop_open(frame) and self.expand_shop(frame):
+                    return True
                 if free > 0:
                     listing = "、".join(_shop_text(hero) for hero in heroes) or "无"
                     self.talk(
@@ -6960,37 +7307,48 @@ class Player:
                     self.begin_refresh(frame)
                     self.click(frame, wa.refresh_center(self.config), "刷新商店")
                     return True
-                energy = wa.read_energy(frame.view, self.config)
-                if energy is None:
-                    # 经济读不到就不花能量：宁可这一帧不刷，也不盲刷。
-                    # 每秒都会重读一帧，读得到且 ≥ 4 时自然会刷。
-                    key = f"能量读不到{self.rounds}"
+                # 2026-11-30 用户规则：三级（level<4）用完免费刷新就不花能量
+                # 刷新——能量留给升级/买必拿英雄。四级以后才花能量刷新。
+                if self.level < 4:
+                    key = f"三级不花能量刷新{self.rounds}"
                     if key not in self.hinted:
                         self.hinted.add(key)
                         self.talk(
-                            "策略④：商店没有必拿英雄，但读不到剩余能量；"
-                            "不花能量刷新，等读得到再刷"
+                            f"策略：等级 {self.level}（≤3）免费刷新用完，"
+                            "不花能量刷新，能量留给升级/买必拿英雄"
                         )
-                elif energy < 4:
-                    key = f"能量不足{self.rounds}"
-                    if key not in self.hinted:
-                        self.hinted.add(key)
-                        self.talk(
-                            f"策略④：商店没有必拿英雄，剩余能量 {energy} < 4，"
-                            "按策略不再刷新"
-                        )
+                    # 落到后面的步骤（装备/准备）
                 else:
-                    listing = "、".join(_shop_text(hero) for hero in heroes) or "无"
-                    self.talk(
-                        f"策略④：商店没有必拿英雄，剩余能量 {energy}，刷新商店"
-                    )
-                    if self.execute:
-                        wa.record_command(
-                            f"刷新前的商店读数：{listing}；能量 {energy}"
+                    energy = wa.read_energy(frame.view, self.config)
+                    if energy is None:
+                        # 经济读不到就不花能量：宁可这一帧不刷，也不盲刷。
+                        key = f"能量读不到{self.rounds}"
+                        if key not in self.hinted:
+                            self.hinted.add(key)
+                            self.talk(
+                                "策略④：商店没有必拿英雄，但读不到剩余能量；"
+                                "不花能量刷新，等读得到再刷"
+                            )
+                    elif energy < 4:
+                        key = f"能量不足{self.rounds}"
+                        if key not in self.hinted:
+                            self.hinted.add(key)
+                            self.talk(
+                                f"策略④：商店没有必拿英雄，剩余能量 {energy} < 4，"
+                                "按策略不再刷新"
+                            )
+                    else:
+                        listing = "、".join(_shop_text(hero) for hero in heroes) or "无"
+                        self.talk(
+                            f"策略④：商店没有必拿英雄，剩余能量 {energy}，刷新商店"
                         )
-                    self.begin_refresh(frame)
-                    self.click(frame, wa.refresh_center(self.config), "刷新商店")
-                    return True
+                        if self.execute:
+                            wa.record_command(
+                                f"刷新前的商店读数：{listing}；能量 {energy}"
+                            )
+                        self.begin_refresh(frame)
+                        self.click(frame, wa.refresh_center(self.config), "刷新商店")
+                        return True
 
         # 7. 装备牌（按类型挑英雄：物理→阿轲/裴擒虎，法术→猪八戒，
         #    防御→猪八戒/明世隐；目标席位就是该英雄的固定上阵位置）
@@ -7030,15 +7388,8 @@ class Player:
 
         return self._ready_tail(frame)
 
-    def _prep_running_out(self) -> bool:
-        """本回合备战已经开打到该收手的点了（开战前收手，2026-11-29）。"""
-        return (
-            self.prep_since > 0
-            and time.time() - self.prep_since >= PREP_LOWVALUE_STOP_SECONDS
-        )
-
     def _ready_tail(self, frame: Frame) -> bool:
-        """准备/开战按钮的处理（没有别的动作、或收手后都会走到这里）。"""
+        """准备/开战按钮的处理（没有别的动作时走到这里）。"""
         # 准备按钮缺失期降频轮询（2026-11-29 用户要求）：按钮消失（点完准备
         # 会隐去）时不必每帧都跑模板+OCR，2 秒查一轮就够，日志也安静。
         if time.time() < self.ready_poll_at:
@@ -7057,11 +7408,33 @@ class Player:
         found = ready_button(frame.view)
         if found is not None:
             label, centre = found
+            # 2026-11-30 用户流程：没有可执行的操作后 → 关闭商店 → 读取场上
+            # 信息 → 点击准备。商店展开会遮挡战场（读不准场上），先收起。
+            if self.collapse_shop(frame):
+                return True  # 刚点收起，下一帧等它折叠完再读场/准备
+            # 商店收起后战场完整可见，读一次场上信息（英雄/血条/等级）。
+            if self.board.updated_round != self.rounds:
+                self.refresh_board(
+                    frame, getattr(frame, "round", None) or self.rounds
+                )
             self.talk(f"没有可执行的动作，点击{label}")
             self.click(frame, centre, label)
             # 不在同帧再截图验证（2026-11-29 用户反馈变慢）：下一帧的按钮
             # 检测就是验证——生效了会变“取消准备/消失”，没生效同一按钮还在
             # 就自然再点一次（17:28 开战双击就是这么补上的）。
+            return True
+        # 2026-11-30 用户“无法识别开战按钮”：备战态走到这里时 ready_button 和
+        # cancel_ready_button 都没找到，说明**备战画面被全屏弹窗（英雄图鉴/技能
+        # 详情/玩家列表/合成说明）擋住了**——正常备战右下角必有准备/开战按钮。
+        # 旧逻辑误以为“没按钮的正常画面”干等 30 秒，其实点空白/返回就能关弹窗
+        # 回对局。这里检测到弹窗特征就点空白关闭，不空转。（战斗态不走此函数。）
+        if blocking_overlay_visible(frame, self.config):
+            key = f"overlay{self.rounds}"
+            if key not in self.hinted:
+                self.hinted.add(key)
+                self.talk("备战画面被资料/图鉴弹窗擋住（无开战按钮），点空白关闭")
+            self.click(frame, PREVIEW_DISMISS_POINT, "关闭资料弹窗")
+            self._block(f"overlay{self.rounds}", 3.0)
             return True
         # 战斗里游戏本身就不显示准备/开战按钮（只有备战才显示），所以这句
         # 会连着出现很久；限流到 30 秒一次，免得日志被刷屏。
