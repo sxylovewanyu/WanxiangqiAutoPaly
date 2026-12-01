@@ -1952,6 +1952,8 @@ class BoardHero:
     # 圆环 3 格的上场进度：1=上场1次(全灰) 2=2次(1/3) 3=3次(2/3) 4=已觉醒(全黄)。
     # 0=还没读到。中间数字是等级(level)。
     awaken: int = 0
+    # 2026-12-02 用户要求：记录上场次数（每次上阵 +1，下场不变）
+    deploy_count: int = 0
     # 这一回合画面上的识别结果：血条/徽章的归一化位置，以及是否在画面里
     # 找到了这名英雄（None=这一帧没看/看不清，不能当成“不在场”）。
     screen_point: list[float] | None = None
@@ -1982,6 +1984,7 @@ class BoardHero:
             "列": self.column,
             "位置": f"{self.row}排{self.column}列",
             "装备": list(self.equipment),
+            "上场次数": self.deploy_count,
             "画面位置": list(self.screen_point) if self.screen_point else None,
             "在场确认": self.seen,
         }
@@ -4995,8 +4998,13 @@ class Player:
         self.watch_deploy[(hero, cell)] = (before, time.time(), existed, bench_snapshot)
         quality, faction = self.hero_info(hero)
         self.board.deploy(hero, cell, 1, quality, faction)
+        
+        # 2026-12-02 用户要求：记录上场次数
+        if hero in self.board.heroes:
+            self.board.heroes[hero].deploy_count += 1
+        
         self.board.save(BOARD_STATE_PATH, self.rounds)
-        self.talk(f"棋盘：{self.board.heroes[hero].label()}")
+        self.talk(f"棋盘：{self.board.heroes[hero].label()}（上场次数：{self.board.heroes[hero].deploy_count}）")
         return True
 
     def deploy_remaining(
@@ -6094,6 +6102,12 @@ class Player:
             )
             if self._sold_from_field(bars, bar_near, before_near, before_count):
                 self.talk(f"已出售场上英雄 {hero}（拖到{side}侧出售区）")
+                
+                # 2026-12-02 用户要求：下场时更新棋盘状态信息
+                if hero in self.board.heroes:
+                    deploy_count = self.board.heroes[hero].deploy_count
+                    self.talk(f"棋盘：{hero} 已下场（上场次数：{deploy_count}）")
+                
                 return
         raise RuntimeError(f"{hero} 拖到出售区后仍在场上（可能禁止售卖）")
 
