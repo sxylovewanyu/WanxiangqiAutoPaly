@@ -4998,6 +4998,14 @@ class Player:
         # 2026-12-01 用户确认：上场英雄时商店会自动折叠，不需要手动收起。
         where = f"（第{cell[0]}排第{cell[1]}列）"
         self.talk(f"{detail or '策略：上阵'} {hero}{where}")
+        
+        # 2026-12-02 用户要求：记录详细拖拽信息（含格子位置）
+        if self.execute:
+            wa.record_command(
+                f"拖拽 {hero} 上场至 {cell[0]}排{cell[1]}列: "
+                f"drag ({point[0]:.0f}, {point[1]:.0f}) → drop ({point[0]:.0f}, {point[1]:.0f})"
+            )
+        
         before = len(self._field_bar_points(frame.view))
         existed = hero in self.board.heroes
         self.use_bench_card(frame, card, hero, point)
@@ -5369,8 +5377,7 @@ class Player:
         wa._report(f"拖拽 {name}", start, f"→ 落点 ({end[0]:.0f}, {end[1]:.0f})")
         if self.execute:
             wa.record_command(
-                f"拖拽 {name} ({start[0]:.0f},{start[1]:.0f}) → "
-                f"战场 ({end[0]:.0f},{end[1]:.0f})"
+                f"拖拽 {name}: drag ({start[0]:.0f}, {start[1]:.0f}) → drop ({end[0]:.0f}, {end[1]:.0f})"
             )
             wa._mouse(
                 "drag",

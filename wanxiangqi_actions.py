@@ -3891,6 +3891,20 @@ def _report(action: str, point: tuple[float, float] | None, detail: str = "") ->
         print(f"{action}{suffix}")
     else:
         print(f"{action}: 屏幕坐标 ({point[0]:.0f}, {point[1]:.0f}){suffix}")
+    
+    # 2026-12-02 用户要求：记录实时动作，包含拖拽详细信息
+    try:
+        realtime_log = Path("日志/实时动作.log")
+        realtime_log.parent.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        if point is None:
+            msg = f"{stamp} {action}{suffix}"
+        else:
+            msg = f"{stamp} {action}: drag ({point[0]:.0f}, {point[1]:.0f}){suffix}"
+        with realtime_log.open("a", encoding="utf-8") as handle:
+            handle.write(msg + "\n")
+    except Exception:
+        pass
 
 
 def _require_on_game(
