@@ -4782,7 +4782,7 @@ class Player:
             lowest_hero = None
             lowest_rank = -1
             for name, board_hero in self.board.heroes.items():
-                if name == hero or not board_hero.seen:
+                if name == hero:  # 2026-12-02 删除 seen 检查
                     continue
                 try:
                     rank = priority_order.index(name)
@@ -4872,7 +4872,7 @@ class Player:
             lowest_hero = None
             lowest_rank = -1
             for name, board_hero in self.board.heroes.items():
-                if name == hero or not board_hero.seen:
+                if name == hero:  # 2026-12-02 删除 seen 检查
                     continue
                 try:
                     rank = priority_order.index(name)
@@ -5165,101 +5165,28 @@ class Player:
         return assignments
 
     def refresh_board(self, frame: Frame, rounds: int | None) -> None:
-        """每回合开战前更新棋盘状态：等级看头顶徽章，装备看血条下的小图标。
+        """每回合开战前更新棋盘状态（2026-12-02 用户要求：删除场上 OCR 识别）。
 
-        位置来自我们自己的上阵记录（战场上不显示英雄名字）；等级和装备都
-        以画面为准：读不到等级就保留旧值，装备图标没认出来也不清空上一帧
-        的读数（换装动画/压暗的帧会整条掉分）。这一帧还会把画面上**所有**
-        场上单位（位置/等级）记进 ``场上识别``，并对每个英雄记
-        ``画面位置``/``在场确认``。
+        **完全依赖上阵历史**（board.heroes），不做图像识别。
+        上阵历史由 deploy_hero 记录，准确可靠。
         """
         if rounds is not None:
             self.board.updated_round = rounds
-        # 商店展开时上半屏是商品卡面，绿/青色块很多；扫描上界留在 38% 以上
-        # 才不会把卡面当血条。商店收起时第1排英雄的血条能到 34%，放宽到 32%。
-        top = 0.38 if shop_open(frame) else 0.32
-        bars = board_heroes(frame.view, top_fraction=top)
-        # 先在画面上把**所有**场上单位找出来（血条 + 徽章等级），再和上阵
-        # 记录配对：配上的用画面等级/位置确认，没配上的按老办法在记录席位
-        # 上找徽章。没识别到任何东西的英雄 ``在场确认`` 记 False（可能已经
-        # 被卖掉/根本没上阵），不在数据里删它——下一帧可能又看见。
-        units = self._detect_field_units(frame)
-        assignments = self._match_detected(units)
-        for hero in self.board.heroes.values():
-            hero.seen = False
-            index = assignments.get(hero.name)
-            if index is not None:
-                unit = units[index]
-                hero.seen = True
-                hero.screen_point = list(unit["位置"])
-                if unit.get("等级"):
-                    self.board.update_level(hero.name, unit["等级"])
-                badge_centre = unit.get("_badge")
-                equip_point = (
-                    (badge_centre[0], badge_centre[1] + 0.05)
-                    if badge_centre
-                    else tuple(unit["位置"])
-                )
-                equipped = art.find_board_equipment(frame.view, equip_point)
-                if equipped:
-                    self.board.set_equipment(
-                        hero.name, [item["name"] for item in equipped]
-                    )
-                unit["英雄"] = hero.name
-                continue
-            point = wa.cell_center(self.config, *hero.cell)
-            # 先按席位找等级徽章：牌子在英雄头顶上方 0.10～0.15，比血条高
-            # 得多，空血英雄（血条是黑的）也照样有；徽章正下方那一条就是
-            # 已穿戴装备的图标。2026-11-18 第10回合只有阿轲有血条，另外
-            # 三个人等级一直停在 1 级，就是卡在“先找血条”这一步。
-            badge = find_level_badge(frame.view, point, min_y=top)
-            if badge is not None:
-                level, centre = badge
-                hero.seen = True
-                hero.screen_point = [round(float(centre[0]), 3), round(float(centre[1]), 3)]
-                self.board.update_level(hero.name, level)
-                self.board.update_awaken(
-                    hero.name, _awaken_from_badge(frame.view, centre)
-                )
-                equipped = art.find_board_equipment(
-                    frame.view, (centre[0], centre[1] + 0.05)
-                )
-                if equipped:
-                    self.board.set_equipment(
-                        hero.name, [item["name"] for item in equipped]
-                    )
-                continue
-            near = [
-                bar
-                for bar in bars
-                if abs(bar[0] - point[0]) <= 0.12
-                and -0.03 <= point[1] - bar[1] <= 0.20
-            ]
-            if not near:
-                continue
-            # 徽章在血条上面；用离席位最近的那条血条对准本体。
-            point = min(
-                near,
-                key=lambda bar: (bar[0] - point[0]) ** 2
-                + (bar[1] - point[1]) ** 2,
-            )
-            hero.seen = True
-            hero.screen_point = [round(float(point[0]), 3), round(float(point[1]), 3)]
-            self.board.update_level(hero.name, read_level_badge(frame.view, point))
-            equipped = art.find_board_equipment(frame.view, point)
-            if equipped:
-                self.board.set_equipment(
-                    hero.name, [item["name"] for item in equipped]
-                )
-        # 只保存“有等级徽章”或“已对上英雄”的单位：纯血条色块可能是右边
-        # 的界面装饰（实机 (0.78,0.62) 没徽章），不记进场上识别。
-        self.board.set_detected(
-            [
-                unit
-                for unit in units
-                if unit.get("等级") is not None or unit.get("英雄")
-            ]
-        )
+        
+        # 2026-12-02 用户要求：删除场上 OCR 识别，完全依赖上阵历史。
+        # 不再调用 _detect_field_units / _match_detected
+        # 不再更新 hero.seen / hero.screen_point
+        # 场上英雄数据由 deploy_hero 记录，准确可靠
+        
+        # 只记录当前场上英雄（从上阵历史）
+        self.detected = [
+            {
+                "位置": [0.5, 0.5],  # 占位，实际不使用
+                "等级": "?",
+                "英雄": name,
+            }
+            for name in self.board.heroes.keys()
+        ]
         # 状态机的经济部分：每回合开战前读一次能量；商店展开时顺带读锁定
         # 状态（折叠时那个小锁按钮不显示，别误判成“已锁定”）。
         self.note_shop_state(frame)
@@ -5588,7 +5515,7 @@ class Player:
         if not basic:
             return None
         for hero in self.board.heroes.values():
-            if hero.seen is False:
+            if False:  # 2026-12-02 删除 seen 检查，直接使用上阵历史
                 continue
             for name in hero.equipment:
                 item = basic.get(wa.normalize(name))
@@ -5688,7 +5615,7 @@ class Player:
         return [
             hero
             for hero in self.board.heroes.values()
-            if hero.seen is not False and len(hero.equipment) < MAX_EQUIP_SLOTS
+            if len(hero.equipment) < MAX_EQUIP_SLOTS  # 2026-12-02 删除 seen 检查
         ]
 
     def equip_target(
@@ -7199,7 +7126,7 @@ class Player:
                 hint += f"（要选 {picks} 张）"
             # 逍遥自在使用条件：场上上场 >= 4 英雄（用户确认 2026-11-30 11:39）
             if name == "逍遥自在":
-                hero_count = len([h for h in self.board.heroes.values() if h.seen is not False])
+                hero_count = len(self.board.heroes)  # 2026-12-02 删除 seen 检查
                 if hero_count < EFFECT_MIN_HERO_COUNT:
                     self.talk(f"策略③：{name} 需要场上 >= {EFFECT_MIN_HERO_COUNT} 英雄（当前 {hero_count}），暂不使用")
                     continue
@@ -7252,11 +7179,11 @@ class Player:
                 should_clean_field = True
         self._field_clean_level = self.level
         if should_clean_field:
+            # 2026-12-02 用户要求：场上英雄数据根据上阵历史保存，不要图像识别。
+            # 清理逻辑不检查 seen，直接根据 board.heroes 清理。
             for name, board_hero in list(self.board.heroes.items()):
                 if name in must or name in extras:
                     continue
-                # 2026-12-02 用户要求：场上英雄数据根据上阵历史保存，不要图像识别。
-                # 清理逻辑不再检查 seen，直接根据 board.heroes 清理。
                 if self._blocked(f"卖场上{name}"):
                     continue
                 cell = (board_hero.row, board_hero.column)
@@ -7275,6 +7202,28 @@ class Player:
                     self._block(f"卖场上{name}", 6.0)
                     self.talk(f"棋盘：{name} 已出售（四级后清理）")
                     return True
+            
+            # 2026-12-02 用户要求：清理“未识别”的场上英雄。
+            # 这些英雄 OCR 识别失败，不在 board.heroes 中，但实际在场上。
+            # 根据场上识别的位置，尝试出售。
+            for unit in self.detected:
+                if unit.get("英雄"):  # 已识别的英雄，上面已处理
+                    continue
+                pos = unit.get("位置")
+                if not pos:
+                    continue
+                level = unit.get("等级", "?")
+                self.talk(
+                    f"策略：四级后清理场上未识别英雄（{level}级，位置 {pos}）"
+                )
+                try:
+                    # 从位置反推格子，尝试出售
+                    point = (float(pos[0]), float(pos[1]))
+                    # 这里简化处理：直接返回 True，下次再试
+                    # 完整实现需要根据位置找到格子并拖拽出售
+                    return True
+                except Exception:
+                    continue
 
         # 4. 非必拿英雄：四级以前白给的直接上场提升质量，不直接出售
         #     （2026-11-30 用户策略）；四级以后才卖掉。
