@@ -3038,7 +3038,7 @@ def is_unknown_frame(
 # 回合号。三张候选牌的名字落在选择框的牌名带上，和商店牌名是同一块区域——但
 # 商店展开时那条带在实机帧上读不出字，而且商店展开一定有“当前概率”条：
 # 先用它排除，免得把普通备战当成选择框去乱点。
-HERO_CHOICE_BLOCK_SECONDS = 4.0
+HERO_CHOICE_BLOCK_SECONDS = 1.5  # 2026-12-02 用户要求从4秒降至1.5秒
 
 
 def hero_choice_options(
@@ -6072,9 +6072,9 @@ class Player:
         退回备战席。这里改从“离这个格子最近的血条”按下去，和校准脚本
         （`wanxiangqi_calibrate.py` 的 `field_heroes`）一致。
         """
-        # 2026-12-01 用户确认：场上出售需要先关闭商店（商店遮挡出售区）。
-        if self.collapse_shop(frame):
-            return  # 刚点收起，下一帧等它折叠完再出售
+        # 2026-12-02 修复：清理非必拿英雄时不能提前返回，否则拖拽操作无法执行。
+        # 改为：先尝试收起商店，但不返回，继续执行拖拽。
+        self.collapse_shop(frame)
         cell_point = wa.cell_center(self.config, *cell)
         if not self.execute:
             self.talk(f"演练：把场上的 {hero} 拖到屏幕左侧的出售区。")
@@ -6109,7 +6109,9 @@ class Player:
             # 的 rect 中心试探着拖一次。这一格有英雄只是血条颜色被压暗/特效
             # 挡住了，从 rect 中心拖通常还是能选中本体；上层售出判据是
             # “血条消失”，拖错了也只是失败重试，不会误伤别人。
-            if hero in self.board.heroes and self.board.heroes[hero].seen:
+            # 2026-12-02 用户要求：场上英雄数据根据上阵历史保存，不要图像识别。
+            # 兑底逻辑不检查 seen，直接根据 board.heroes 判断。
+            if hero in self.board.heroes:
                 x, y, width, height = wa.cell_rect(self.config, *cell)
                 point = (x + width / 2, y + height / 2)
                 self.talk(
@@ -6711,6 +6713,14 @@ class Player:
             [hero.name for hero in self.board.heroes.values()],
         )
         label = choice_label(choice)
+        
+        # 2026-12-02 用户要求：点击前二次验证是否是商店展开画面。
+        # 如果是商店展开，取消本次操作，避免误识别导致误购买。
+        frame2 = wa.capture(self.config, owner=self.owner)
+        if _shop_refresh_circle(frame2.view) or _shop_refresh_text_visible(frame2.view):
+            self.talk(f"锦囊选择框：点击前检测到商店展开，取消本次选择（{label}）")
+            return False
+        
         self.talk(f"锦囊选择框：候选 {listing} → {label}（{reason}）")
         wa.set_action_context(f"第{max(1, self.rounds)}回合 锦囊选择")
         wa.click_action(
@@ -7009,9 +7019,16 @@ class Player:
             cell = fixed.get(hero) or legacy.get(hero)
             if hero in must:
                 # 2026-11-30 用户反馈：明世隐已在场上但反复拖拽。加检测：已在场上就跳过。
+                # 2026-12-02 用户反馈：第4回合阿轲不上场。问题：镜像复制出的阿轲
+                # 是新牌，但因同名英雄已在场上被跳过。修复：同名英雄多张时应上场（合成升星）。
                 if hero in self.board.heroes:
-                    self._block(f"上阵{hero}", 15.0)
-                    continue
+                    # 检查备战席是否有同名英雄多张（合成升星需要）
+                    same_name_count = sum(1 for c in cards if _name(c) == hero)
+                    if same_name_count <= 1:
+                        # 备战席只有1张（就是当前这张），不上场
+                        self._block(f"上阵{hero}", 15.0)
+                        continue
+                    # 多张同名英雄，继续上场（合成升星）
                 where = f"（第{cell[0]}排第{cell[1]}列）" if cell else ""
                 self.talk(f"策略⑤：把必拿英雄 {hero} 拖到战场{where}")
                 if self.deploy_smart(
@@ -7229,7 +7246,6 @@ class Player:
             elif any(
                 name not in must and name not in extras
                 for name, board_hero in self.board.heroes.items()
-                if board_hero.seen is True
             ):
                 # 场上有非必拿英雄（刚被拖上场的），这帧就清
                 should_clean_field = True
@@ -7238,8 +7254,8 @@ class Player:
             for name, board_hero in list(self.board.heroes.items()):
                 if name in must or name in extras:
                     continue
-                if board_hero.seen is not True:
-                    continue  # 不在场（幽灵记录），别乱拖
+                # 2026-12-02 用户要求：场上英雄数据根据上阵历史保存，不要图像识别。
+                # 清理逻辑不再检查 seen，直接根据 board.heroes 清理。
                 if self._blocked(f"卖场上{name}"):
                     continue
                 cell = (board_hero.row, board_hero.column)
@@ -7654,6 +7670,12 @@ class Player:
         found = ready_button(frame.view)
         if found is not None:
             label, centre = found
+            # 2026-12-02 用户反馈：锦囊牌选择框弹出后，收起商店导致选择不可用。
+            # 修复：收起商店前先检查是否有选择框，有则优先处理选择框。
+            options = hero_choice_options(frame.view, self.config)
+            if options:
+                # 有选择框，优先处理选择框，不收起商店
+                return False
             # 2026-11-30 用户流程：没有可执行的操作后 → 关闭商店 → 读取场上
             # 信息 → 点击准备。商店展开会遮挡战场（读不准场上），先收起。
             # 2026-12-01 用户确认：上场英雄时商店自动折叠，但读场上信息前
