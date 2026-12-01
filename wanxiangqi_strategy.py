@@ -5879,8 +5879,7 @@ class Player:
             )
             wa._require_on_game(start, self.owner, f"出售 {name}")
             wa.record_command(
-                f"出售 {name} ({start[0]:.0f},{start[1]:.0f}) → "
-                f"{side}侧出售区 ({end[0]:.0f},{end[1]:.0f})"
+                f"出售 {name}: drag ({start[0]:.0f}, {start[1]:.0f}) → drop ({end[0]:.0f}, {end[1]:.0f}) ({side}侧出售区)"
             )
             wa._mouse(
                 "drag",
@@ -6112,8 +6111,7 @@ class Player:
             )
             wa._require_on_game(start, self.owner, f"出售场上英雄 {hero}")
             wa.record_command(
-                f"出售场上英雄 {hero} ({start[0]:.0f},{start[1]:.0f}) → "
-                f"{side}侧出售区 ({end[0]:.0f},{end[1]:.0f})"
+                f"出售场上英雄 {hero}: drag ({start[0]:.0f}, {start[1]:.0f}) → drop ({end[0]:.0f}, {end[1]:.0f}) ({side}侧出售区)"
             )
             wa._mouse(
                 "drag",
