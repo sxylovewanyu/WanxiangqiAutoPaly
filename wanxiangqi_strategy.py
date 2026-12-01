@@ -6663,6 +6663,13 @@ class Player:
             self.talk(f"锦囊选择框：点击前检测到商店展开，取消本次选择（{label}）")
             return False
         
+        # 2026-12-02 用户要求：验证是否是真正的英雄选择框（不是商店卡牌）。
+        # 再次调用 hero_choice_options 验证，如果为空则取消。
+        verify_options = hero_choice_options(frame2.view, self.config)
+        if not verify_options or len(verify_options) < 2:
+            self.talk(f"锦囊选择框：点击前验证失败，不是英雄选择框，取消本次选择（{label}）")
+            return False
+        
         self.talk(f"锦囊选择框：候选 {listing} → {label}（{reason}）")
         wa.set_action_context(f"第{max(1, self.rounds)}回合 锦囊选择")
         wa.click_action(
