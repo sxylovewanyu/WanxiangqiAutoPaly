@@ -5892,7 +5892,12 @@ class Player:
             )
             if self._sold_from_bench(name, card):
                 self.talk(f"已出售 {name}（拖到{side}侧出售区）")
-                wa.record_action_result(f"出售 {name}", True, f"拖到{side}侧出售区")
+                # 2026-12-02 用户要求：记录动作产生的能量变化
+                try:
+                    energy_after = wa.read_energy(frame.view, self.config)
+                    wa.record_action_result(f"出售 {name}", True, f"拖到{side}侧出售区，能量→{energy_after}")
+                except Exception:
+                    wa.record_action_result(f"出售 {name}", True, f"拖到{side}侧出售区")
                 return
         wa.record_action_result(f"出售 {name}", False, "拖到出售区后仍在备战席")
         raise RuntimeError(f"{name} 拖到出售区后仍在备战席（可能禁止售卖）")
@@ -6345,7 +6350,12 @@ class Player:
                     self.talk(
                         f"购买 {name} 已生效（牌{'进了备战席' if on_bench else '已离店'}）"
                     )
-                    wa.record_action_result(f"购买 {name}", True, "已生效")
+                    # 2026-12-02 用户要求：记录动作产生的能量变化
+                    if energy_before is not None and energy_after is not None:
+                        energy_change = int(energy_after) - int(energy_before)
+                        wa.record_action_result(f"购买 {name}", True, f"能量 {energy_before}→{energy_after}（{energy_change:+d}）")
+                    else:
+                        wa.record_action_result(f"购买 {name}", True, "已生效")
                 continue
             timed_out = now - float(pending["started_at"]) > 8.0
             if shop_names is None and not timed_out:
