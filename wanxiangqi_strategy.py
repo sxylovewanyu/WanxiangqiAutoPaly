@@ -6247,14 +6247,15 @@ class Player:
         if self.execute:
             try:
                 verify_frame = Frame(self.execute, read_state=False)
-                verify_heroes = shop_heroes(verify_frame.view, self.shop_slots())
+                verify_heroes = art.shop_heroes(verify_frame.view, self.shop_slots())
                 verify_names = {str(h.get("text") or h.get("match_name") or "") for h in verify_heroes}
                 # 检查要买的牌是否还在商店
                 if label not in verify_names and entry.get("text") not in verify_names:
                     self.talk(f"购买 {label} 取消：商店已刷新，该牌已不在商店")
                     return False
             except Exception as exc:
-                self.talk(f"购买 {label} 二次验证失败：{exc}，继续执行")
+                self.talk(f"购买 {label} 二次验证失败：{exc}，取消购买")
+                return False
         
         self.click(frame, (entry["x"], SHOP_CLICK_Y), f"购买 {entry['text']}")
         if not self.execute:
