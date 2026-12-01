@@ -6716,7 +6716,7 @@ class Player:
         
         # 2026-12-02 用户要求：点击前二次验证是否是商店展开画面。
         # 如果是商店展开，取消本次操作，避免误识别导致误购买。
-        frame2 = wa.capture(self.config, owner=self.owner)
+        frame2 = Frame(execute=False, read_state=False)
         if _shop_refresh_circle(frame2.view) or _shop_refresh_text_visible(frame2.view):
             self.talk(f"锦囊选择框：点击前检测到商店展开，取消本次选择（{label}）")
             return False
