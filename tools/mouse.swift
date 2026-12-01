@@ -16,6 +16,8 @@
 //     mouse click <x> <y>
 //     mouse drag <x1> <y1> <x2> <y2> <seconds>
 //     mouse dragpath <x1> <y1> <x2> <y2> <x3> <y3> <seconds> <hold>
+//     mouse key <keycode>            # press and release a key by virtual keycode
+//     mouse keychar <char>           # press and release a key by character (a-z, 0-9, space, etc.)
 //
 // dragpath holds the button down across every point: press at the first,
 // drag through the middle ones, hover ``hold`` seconds at each middle point
@@ -123,6 +125,40 @@ func dragPath(_ waypoints: [CGPoint], seconds: Double, hold: Double) {
     }
     usleep(90_000)
     post(.leftMouseUp, waypoints[waypoints.count - 1])
+}
+
+// MARK: - Keyboard support
+
+/// Map a character to a CGKeyCode (macOS virtual keycodes).
+/// Covers the shortcuts needed by the game: space, d, q, w, g and common keys.
+func keyCode(for character: Character) -> CGKeyCode? {
+    let map: [Character: CGKeyCode] = [
+        "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7,
+        "c": 8, "v": 9, "b": 11, "q": 12, "w": 13, "e": 14, "r": 15,
+        "y": 16, "t": 17, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37,
+        "j": 38, "k": 40, "n": 45, "m": 46,
+        " ": 49,  // space
+        "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22, "7": 26,
+        "8": 28, "9": 25, "0": 29,
+    ]
+    // Special characters not in the simple map
+    let special: [Character: CGKeyCode] = [
+        Character("\u{001B}"): 53,  // Escape
+        Character("\u{000D}"): 36,  // Return/Enter
+        Character("\u{0009}"): 48,  // Tab
+        Character("\u{000A}"): 36,  // Enter (same as Return)
+    ]
+    if let code = special[character] { return code }
+    return map[character.lowercased().first ?? character]
+}
+
+func pressKey(_ keycode: CGKeyCode) {
+    guard let down = CGEvent(keyboardEventSource: nil, virtualKey: keycode, keyDown: true),
+          let up = CGEvent(keyboardEventSource: nil, virtualKey: keycode, keyDown: false)
+    else { fail("无法创建键盘事件") }
+    down.post(tap: .cghidEventTap)
+    usleep(50_000)
+    up.post(tap: .cghidEventTap)
 }
 
 func windowInfo(owner: String) -> (CGWindowID, CGRect)? {
@@ -274,6 +310,18 @@ case "dragpath":
         seconds: values[6],
         hold: values[7]
     )
+case "key":
+    guard let keyStr = arguments.dropFirst().first else { fail("缺少按键码") }
+    guard let keycode = UInt16(keyStr) else { fail("按键码应为数字: \(keyStr)") }
+    pressKey(CGKeyCode(keycode))
+    usleep(50_000)
+case "keychar":
+    guard let charStr = arguments.dropFirst().first else { fail("缺少按键字符") }
+    guard let char = charStr.first, let keycode = keyCode(for: char) else {
+        fail("未知按键: \(charStr)")
+    }
+    pressKey(keycode)
+    usleep(50_000)
 default:
     fail("未知命令: \(command)")
 }

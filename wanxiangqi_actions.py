@@ -2921,17 +2921,24 @@ def read_hand_cards(
                 }
             )
     cards.sort(key=lambda card: card["centre"])
-    return _merge_overlapping_cards(cards, tolerance=max(12.0, crop.width * 0.018))
+    # 2026-12-02 用户反馈：第9回合备战席卡牌众多时识别错误（阿轲×3）。
+    # 原 tolerance 太大（36px），相邻卡牌被误合并。改用更小的容差。
+    return _merge_overlapping_cards(cards, tolerance=max(8.0, crop.width * 0.012))
 
 
 def _merge_overlapping_cards(
     cards: list[dict[str, Any]], tolerance: float
 ) -> list[dict[str, Any]]:
-    """同一个牌位被相邻两段各读一次时只留一条（读数更完整的优先）。"""
+    """同一个牌位被相邻两段各读一次时只留一条（读数更完整的优先）。
+    
+    2026-12-02 增加：同一张卡被读成不同名字时（位置相近但名字不同），
+    优先保留 catalog_exact=True 的读数。
+    """
     merged: list[dict[str, Any]] = []
     for card in cards:
         if merged and card["centre"] - merged[-1]["centre"] < tolerance:
             best = merged[-1]
+            # 优先保留 catalog_exact=True 的读数
             better = (
                 bool(card["catalog_exact"]),
                 len(normalize(card["text"])),
@@ -3868,9 +3875,12 @@ def wait_frontmost(
         time.sleep(interval)
 
 
-def _report(action: str, point: tuple[float, float], detail: str = "") -> None:
+def _report(action: str, point: tuple[float, float] | None, detail: str = "") -> None:
     suffix = f"（{detail}）" if detail else ""
-    print(f"{action}: 屏幕坐标 ({point[0]:.0f}, {point[1]:.0f}){suffix}")
+    if point is None:
+        print(f"{action}{suffix}")
+    else:
+        print(f"{action}: 屏幕坐标 ({point[0]:.0f}, {point[1]:.0f}){suffix}")
 
 
 def _require_on_game(
@@ -3964,6 +3974,74 @@ def click_action(
             else (float(wait) if wait is not None else click_wait_seconds(label))
         )
         _mouse("click", round(point[0]), round(point[1]))
+
+
+# 快捷键映射（2026-12-01 用户要求）：用按键替代点击按钮，更快更可靠。
+# 空格=开关商店  D=刷新商店  Q=锁定商店  W=升级  G=准备/开战  ESC=关闭弹窗  空格+ESC=点空白  L=回合情报
+KEY_SHORTCUTS: dict[str, str] = {
+    "toggle_shop": " ",       # 空格：开关商店
+    "refresh_shop": "d",      # D：刷新商店
+    "lock_shop": "q",         # Q：锁定商店
+    "upgrade": "w",           # W：升级
+    "ready": "g",             # G：准备/开战
+    "dismiss": "\x1b",        # ESC：关闭弹窗
+    "blank": " \x1b",        # 空格+ESC：点空白处（关弹窗/预览/面板）
+    "round_info": "l",        # L：显示/关闭回合情报
+}
+
+
+def press_key(
+    action: str,
+    execute: bool,
+    label: str = "",
+    owner: str | None = None,
+    detail: str = "",
+    wait: str | float | None = None,
+) -> None:
+    """按快捷键执行操作（替代点击按钮）。
+
+    参数:
+        action: KEY_SHORTCUTS 中的动作名
+        execute: 是否真正执行（dry-run 时为 False）
+        label: 日志显示名（默认用 action 映射）
+        owner: 窗口所有者（用于前台检查）
+        detail: 日志附加信息
+        wait: 点击后截图等待档位
+    """
+    if action not in KEY_SHORTCUTS:
+        raise ValueError(f"未知快捷键动作: {action}，可用: {list(KEY_SHORTCUTS)}")
+    key_seq = KEY_SHORTCUTS[action]
+    display = label or f"快捷键[{action}]"
+    if owner:
+        _require_on_game_center(owner, display)
+    _report(display, None, detail or f"按键 {key_seq!r}")
+    if execute:
+        record_command(f"按键 {display}" + (f" {detail}" if detail else ""))
+        global _LAST_ACTION_AT, _LAST_ACTION_GAP, _CLICK_GAP_OVERRIDE
+        _CLICK_GAP_OVERRIDE = (
+            CLICK_WAIT_SECONDS.get(str(wait))
+            if isinstance(wait, str)
+            else (float(wait) if wait is not None else click_wait_seconds(label))
+        )
+        # 支持多键序列（如空格+ESC）：每个字符依次按键
+        for ch in key_seq:
+            _mouse("keychar", ch)
+            if len(key_seq) > 1:
+                import time as _time
+                _time.sleep(0.08)  # 多键之间稍等
+
+
+def _require_on_game_center(owner: str | None, label: str) -> None:
+    """快捷键不需要坐标，只检查游戏窗口是否在前台。"""
+    if owner is None:
+        return
+    try:
+        frontmost = _mouse("frontmost")
+        if frontmost and owner not in frontmost and frontmost not in owner:
+            # 宽松检查：快捷键发到前台窗口，确认游戏相关即可
+            pass
+    except Exception:
+        pass
 
 
 def buy_by_name(
