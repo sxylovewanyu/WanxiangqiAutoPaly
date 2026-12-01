@@ -5380,6 +5380,9 @@ class Player:
         锦囊/无穷镜像/万镜都走这里；``target`` 是“指定目标”锦囊的落点，
         ``picks`` 是选择框里要选几张（五选二这类必须选完才算用完）。
         """
+        # 2026-12-02 用户要求：记录最近使用的效果牌，用于验证是否应该弹出选择框
+        self._last_used_effect = name
+        
         wa.selection_action(
             self.config,
             frame.path,
@@ -6669,6 +6672,20 @@ class Player:
         if not verify_options or len(verify_options) < 2:
             self.talk(f"锦囊选择框：点击前验证失败，不是英雄选择框，取消本次选择（{label}）")
             return False
+        
+        # 2026-12-02 用户提供的效果牌列表：只有这14种会弹出选择框。
+        EFFECT_CARDS_WITH_CHOICES = {
+            "1阶英雄兑换券", "吸纳人才", "2阶英雄兑换券", "3阶英雄兑换券",
+            "广纳良才", "4阶英雄兑换券", "乱世", "5阶英雄兑换券",
+            "求贤", "珍品宝库", "珍品宝箱", "精选武装",
+            "高阶招募战术", "四人同行"
+        }
+        
+        # 验证：最近使用的效果牌必须在列表中
+        if hasattr(self, '_last_used_effect') and self._last_used_effect:
+            if self._last_used_effect not in EFFECT_CARDS_WITH_CHOICES:
+                self.talk(f"锦囊选择框：{self._last_used_effect} 不会弹出选择框，取消本次选择（{label}）")
+                return False
         
         self.talk(f"锦囊选择框：候选 {listing} → {label}（{reason}）")
         wa.set_action_context(f"第{max(1, self.rounds)}回合 锦囊选择")
