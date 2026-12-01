@@ -7484,15 +7484,25 @@ class Player:
             # 2026-11-30 用户规则：三级允许使用免费刷新（不花能量）；
             # 四级以前只用免费次数刷新，不花能量（能量留给升级/买必拿英雄）。
             # 四级以后照旧（免费优先，用完按能量 < 4 停手）。
+            # 2026-12-02 用户要求：三级时，若能量 >= 3，可以消耗免费刷新以获得必选英雄。
             # 备战席上还有必拿英雄没上阵时先别刷，先把人放上去（下一帧再刷）。
             bench_must = any(_hero_name(card) in must for card in cards)
             # 攒钱锁店时不刷新：刷新会把锁着要留的那张牌换掉，钱也白攒了。
             holding_shop = held_for_money or self.hold_target is not None
             free = read_free_refresh(frame.view, self.config)
+            
+            # 2026-12-02 用户要求：三级时，若能量 >= 3，可以消耗免费刷新
+            energy = self.energy_now(frame)
+            level_3_refresh = (
+                self.level == 3
+                and energy is not None
+                and energy >= 3
+            )
+            
             can_refresh = (
                 not bench_must
                 and not holding_shop
-                and (self.level >= 4 or free > 0)
+                and (self.level >= 4 or free > 0 or level_3_refresh)
             )
             if can_refresh:
                 # 2026-11-30 用户要求：准备刷新商店前确保商店展开（点右下角能量按钮）。
