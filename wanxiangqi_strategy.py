@@ -5615,10 +5615,10 @@ class Player:
         return True
 
     def _equipable_heroes(self) -> list[BoardHero]:
-        """场上还能穿装备的英雄：画面确认在场、身上装备 < 3 件。
+        """场上还能穿装备的英雄：在场上、身上装备 < 3 件。
 
-        ``seen is False`` 是上一回合刷新时画面上没找到它（可能已卖掉/根本没
-        上阵），不要再往空位拖装备；``None`` 表示还没刷新过，按在场上处理。
+        2026-12-02 用户要求：装备时只针对场上存在的英雄使用。
+        使用上阵历史（board.heroes）判断英雄是否在场上。
         """
         return [
             hero
