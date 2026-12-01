@@ -4381,6 +4381,19 @@ class Player:
 
     def talk(self, text: str) -> None:
         print(text, flush=True)
+        
+        # 2026-12-02 用户要求：记录实时动作
+        # 检测是否是动作（点击/拖拽/按键）
+        action_keywords = ['点击', '拖拽', '按键', '购买', '出售', '刷新', '准备', '升级', '使用']
+        if any(keyword in text for keyword in action_keywords):
+            try:
+                realtime_log = Path('日志/实时动作.log')
+                realtime_log.parent.mkdir(parents=True, exist_ok=True)
+                stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+                with realtime_log.open("a", encoding="utf-8") as handle:
+                    handle.write(f"{stamp} {text}\n")
+            except Exception:
+                pass
 
     def click(self, frame: Frame, point: tuple[float, float], label: str) -> None:
         # 同一动作 3 秒内、画面粗指纹没变就不再重发（展开商店/点空白这类

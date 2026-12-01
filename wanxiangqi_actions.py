@@ -660,6 +660,16 @@ def record_command(text: str) -> None:
     prefix = f"[{_ACTION_CONTEXT}] " if _ACTION_CONTEXT else ""
     # “—— … ——”是分隔/说明行，不是动作，别让它给后面的截图起名。
     _ACTION_SHOT_LABEL = "" if text.startswith("——") else text
+    
+    # 2026-12-02 用户要求：记录实时动作，包含点击/拖拽/按键详细信息
+    realtime_log = ACTION_LOG.parent / "实时动作.log"
+    try:
+        realtime_log.parent.mkdir(parents=True, exist_ok=True)
+        with realtime_log.open("a", encoding="utf-8") as handle:
+            handle.write(f"{stamp} {prefix}{text}\n")
+    except Exception:
+        pass
+    
     try:
         ACTION_LOG.parent.mkdir(parents=True, exist_ok=True)
         with ACTION_LOG.open("a", encoding="utf-8") as handle:
