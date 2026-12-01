@@ -5026,6 +5026,7 @@ class Player:
         
         self.board.save(BOARD_STATE_PATH, self.rounds)
         self.talk(f"棋盘：{self.board.heroes[hero].label()}（上场次数：{self.board.heroes[hero].deploy_count}）")
+        wa.record_action_result(f"上阵 {hero}", True, f"第{cell[0]}排第{cell[1]}列")
         return True
 
     def deploy_remaining(
@@ -5891,7 +5892,9 @@ class Player:
             )
             if self._sold_from_bench(name, card):
                 self.talk(f"已出售 {name}（拖到{side}侧出售区）")
+                wa.record_action_result(f"出售 {name}", True, f"拖到{side}侧出售区")
                 return
+        wa.record_action_result(f"出售 {name}", False, "拖到出售区后仍在备战席")
         raise RuntimeError(f"{name} 拖到出售区后仍在备战席（可能禁止售卖）")
 
     @staticmethod
@@ -6123,6 +6126,7 @@ class Player:
             )
             if self._sold_from_field(bars, bar_near, before_near, before_count):
                 self.talk(f"已出售场上英雄 {hero}（拖到{side}侧出售区）")
+                wa.record_action_result(f"出售场上英雄 {hero}", True, f"拖到{side}侧出售区")
                 
                 # 2026-12-02 用户要求：下场时更新棋盘状态信息
                 if hero in self.board.heroes:
@@ -6341,6 +6345,7 @@ class Player:
                     self.talk(
                         f"购买 {name} 已生效（牌{'进了备战席' if on_bench else '已离店'}）"
                     )
+                    wa.record_action_result(f"购买 {name}", True, "已生效")
                 continue
             timed_out = now - float(pending["started_at"]) > 8.0
             if shop_names is None and not timed_out:

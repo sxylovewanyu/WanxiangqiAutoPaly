@@ -678,6 +678,29 @@ def record_command(text: str) -> None:
         print(f"写执行记录失败：{exc}", file=sys.stderr)
 
 
+def record_action_result(action: str, success: bool, detail: str = "") -> None:
+    """2026-12-02 用户要求：记录动作结果（成功/失败）"""
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    prefix = f"[{_ACTION_CONTEXT}] " if _ACTION_CONTEXT else ""
+    status = "✓ 成功" if success else "✗ 失败"
+    suffix = f"（{detail}）" if detail else ""
+    
+    realtime_log = ACTION_LOG.parent / "实时动作.log"
+    try:
+        realtime_log.parent.mkdir(parents=True, exist_ok=True)
+        with realtime_log.open("a", encoding="utf-8") as handle:
+            handle.write(f"{stamp} {prefix}{action} → {status}{suffix}\n")
+    except Exception:
+        pass
+    
+    try:
+        ACTION_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with ACTION_LOG.open("a", encoding="utf-8") as handle:
+            handle.write(f"{stamp} {prefix}{action} → {status}{suffix}\n")
+    except Exception:
+        pass
+
+
 def note_frame_view(view: Image.Image) -> None:
     """"前"截图可复用策略刚裁好的画面，省掉再解一张 2940×1912 的 png。
 
