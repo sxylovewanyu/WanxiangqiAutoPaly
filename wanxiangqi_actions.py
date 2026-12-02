@@ -4427,6 +4427,10 @@ def talent_action(
         owner,
         detail=detail,
     )
+    # 2026-12-02 用户要求：记录天赋选择
+    if execute:
+        record_command(f"点击天赋 {_talent_label(choice)}（第{position}张）")
+        record_action_result(f"选择天赋 {_talent_label(choice)}", True, reason)
     return choice
 
 
@@ -4908,6 +4912,10 @@ def auction_action(
             detail=f"价格 {price}，上限 {cap}"
             + (f"；{reason}" if last_bid is not None else ""),
         )
+        # 2026-12-02 用户要求：记录拍卖出价
+        if execute:
+            record_command(f"点击 出价 {label} ({bid_norm[0]:.0f},{bid_norm[1]:.0f}) 价格 {price}，上限 {cap}")
+            record_action_result(f"出价 {label}", True, f"价格 {price}，上限 {cap}")
         last_bid = price
         if execute:
             save_auction_bid(label, price)
@@ -5391,7 +5399,7 @@ def equip_action(
         # 并弹出成装四选一；以前一次拖到成装图标再松开，游戏停在“请指定英雄
         # 使用”没选中任何英雄，装备每次都失败。
         record_command(
-            f"装备 {component_name} ({start[0]:.0f},{start[1]:.0f}) → "
+            f"拖拽装备 {component_name} ({start[0]:.0f},{start[1]:.0f}) → "
             f"{target}，计划选成装 {recipe['name']}"
         )
         _mouse(
@@ -5448,7 +5456,7 @@ def equip_action(
             f"{detected['score']:.2f}；{why}）",
         )
         record_command(
-            f"点成装 {detected['name']} "
+            f"点击装备 {detected['name']} "
             f"({click_point[0]:.0f},{click_point[1]:.0f})"
         )
         global _LAST_VIEW_RECT, _CLICK_GAP_OVERRIDE
@@ -5467,6 +5475,12 @@ def equip_action(
             )
         except Exception:
             time.sleep(0.35)
+        # 2026-12-02 用户要求：记录装备动作结果（成功/失败）
+        record_action_result(
+            f"装备 {component_name} → {detected['name'] if detected else recipe['name']}",
+            True,
+            f"{target}（第{(detected or recipe)['position']}件，{(detected or recipe)['type']}型）",
+        )
     else:
         print(
             "演练：按住装备卡拖到英雄位置松开，再按缩略图认出四件成装并"

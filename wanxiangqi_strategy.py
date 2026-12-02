@@ -5246,6 +5246,12 @@ class Player:
         if self.board.add_equipment(hero, item):
             self.board.save(BOARD_STATE_PATH, self.rounds)
             self.talk(f"棋盘：{self.board.heroes[hero].label()}")
+            # 2026-12-02 用户要求：记录装备穿戴到棋盘状态
+            wa.record_action_result(
+                f"装备穿戴 {hero}",
+                True,
+                f"{item}（棋盘装备：{'、'.join(self.board.heroes[hero].equipment)}）",
+            )
 
     def effect_target(
         self, rule: dict[str, Any], frame: Frame
@@ -5590,6 +5596,11 @@ class Player:
             self.owner,
             detail=f"{hero.name}（{item['name']}）",
         )
+        # 2026-12-02 用户要求：记录点击装备动作
+        if self.execute:
+            wa.record_command(
+                f"点击装备 {hero.name} ({point[0]:.0f},{point[1]:.0f}) 打开成装选择（{item['name']}）"
+            )
         if not self.execute:
             return True
         time.sleep(0.5)
@@ -5629,6 +5640,18 @@ class Player:
             self.owner,
             detail=f"{hero.name}：{item['name']} → {chosen['name']}（{why}）",
         )
+        # 2026-12-02 用户要求：记录点击装备动作
+        if self.execute:
+            wa.record_command(
+                f"点击装备 合成 {chosen['name']} "
+                f"({chosen['point'][0]:.0f},{chosen['point'][1]:.0f}) "
+                f"（{hero.name}：{item['name']} → {chosen['name']}）"
+            )
+            wa.record_action_result(
+                f"装备合成 {hero.name}",
+                True,
+                f"{item['name']} → {chosen['name']}",
+            )
         # 立刻把棋盘状态里的基础装备换成合成结果；下一回合刷新会再核对。
         hero.equipment = [
             chosen["name"] if wa.normalize(name) == wa.normalize(item["name"]) else name
@@ -5783,10 +5806,24 @@ class Player:
                 self.talk(f"策略③：{name} 已装上（成装按英雄类型选）")
                 if self.execute:
                     self.note_equipment(hero, result)
+                    # 2026-12-02 用户要求：记录装备穿戴成功
+                    recipe_name = str((result or {}).get("recipe") or "")
+                    wa.record_action_result(
+                        f"穿戴 {name}",
+                        True,
+                        f"英雄 {hero or '未知'}，成装 {recipe_name}" if recipe_name else f"英雄 {hero or '未知'}",
+                    )
                 return True
             self.talk(f"策略③：{name} 还在备战席，这个位置没装上，换下一个。")
         self._block(name)
         self.talk(f"提示：装备 {name} 试过几个位置都没装上，20 秒内先跳过。")
+        # 2026-12-02 用户要求：记录装备失败
+        if self.execute:
+            wa.record_action_result(
+                f"穿戴 {name}",
+                False,
+                f"试过几个位置都没装上（英雄 {hero or '未知'}）",
+            )
         return False
 
     def select_bench_card(self, frame: Frame, card: dict[str, Any]) -> None:
