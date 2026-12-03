@@ -137,6 +137,36 @@ def _atlas(
     return tuple(entries), matrix
 
 
+# 英雄的黄金/觉醒版卡面（AWAKENING）与主卡图不是一张图。单独做一个小图鉴，
+# 只有它明显比主卡图更像当前卡面时才采用；直接混进主图鉴会把普通店牌抢掉
+# （实测金色裴擒虎被认成姬小满，普通狂铁被认成刘禅）。
+AWAKENED_MIN_SCORE = 0.62
+AWAKENED_MARGIN = 0.06
+
+
+@functools.lru_cache(maxsize=2)
+def _awakened_atlas(
+    root: str = str(ATLAS_DIR),
+) -> tuple[tuple[tuple[str, str], ...], np.ndarray]:
+    """英雄觉醒卡（金色）的主卡图向量；没有文件时返回空矩阵。"""
+    entries: list[tuple[str, str]] = []
+    rows: list[np.ndarray] = []
+    for path in sorted((Path(root) / "英雄牌").glob("*_觉醒卡.*")):
+        name = path.stem.split("_")[1]
+        art = Image.open(path).convert("RGB")
+        art = art.crop((0, 0, art.width, min(ART_ROWS, art.height)))
+        art = art.resize(MATCH_SIZE)
+        vector = np.asarray(art, dtype=np.float32).ravel()
+        vector -= vector.mean()
+        rows.append(vector)
+        entries.append(("英雄", name))
+    if not rows:
+        return tuple(entries), np.zeros((0, 1), dtype=np.float32)
+    matrix = np.stack(rows)
+    matrix /= np.maximum(np.linalg.norm(matrix, axis=1, keepdims=True), 1e-6)
+    return tuple(entries), matrix
+
+
 def _variants(small: np.ndarray) -> Iterable[np.ndarray]:
     """把缩小的牌图窗口平移 ±1 像素各取一遍（边缘复制，不环绕）。"""
     height, width = small.shape[:2]
@@ -146,21 +176,11 @@ def _variants(small: np.ndarray) -> Iterable[np.ndarray]:
             yield padded[1 + dy : 1 + dy + height, 1 + dx : 1 + dx + width, :]
 
 
-def match_art(
-    image: Image.Image,
-    *,
-    min_score: float = MIN_SCORE,
-    include_talent: bool = False,
-) -> dict[str, Any]:
-    """最像的那张牌。
-
-    返回 ``kind``/``name``/``score``（低于 ``min_score`` 时 name 为 None）和
-    第二像的 ``runner_kind``/``runner_name``/``runner_score``。
-    ``include_talent=True`` 时备战席的“镜像迷离”等天赋牌也参与拟合。
-    """
-    entries, matrix = _atlas(include_talent=include_talent)
-    small = np.asarray(image.convert("RGB").resize(MATCH_SIZE), dtype=np.float32)
-    best = np.full(len(entries), -1.0, dtype=np.float32)
+def _best_scores(small: np.ndarray, matrix: np.ndarray) -> np.ndarray:
+    """牌面窗口（含 ±1 像素平移）对每个模板的最高分。"""
+    best = np.full(len(matrix), -1.0, dtype=np.float32)
+    if len(matrix) == 0:
+        return best
     for variant in _variants(small):
         vector = variant.ravel() - variant.mean()
         norm = float(np.linalg.norm(vector))
@@ -171,6 +191,38 @@ def match_art(
         with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
             scores = matrix @ (vector / norm)
         best = np.maximum(best, scores)
+    return best
+
+
+def match_art(
+    image: Image.Image,
+    *,
+    min_score: float = MIN_SCORE,
+    include_talent: bool = False,
+    include_awakened: bool = True,
+) -> dict[str, Any]:
+    """最像的那张牌。
+
+    返回 ``kind``/``name``/``score``（低于 ``min_score`` 时 name 为 None）和
+    第二像的 ``runner_kind``/``runner_name``/``runner_score``。
+    ``include_talent=True`` 时备战席的“镜像迷离”等天赋牌也参与拟合。
+    ``include_awakened`` 打开时，金色觉醒卡只有在明显更准时才替换主卡图结果。
+    """
+    entries, matrix = _atlas(include_talent=include_talent)
+    small = np.asarray(image.convert("RGB").resize(MATCH_SIZE), dtype=np.float32)
+    best = _best_scores(small, matrix)
+    if include_awakened:
+        awakened_entries, awakened_matrix = _awakened_atlas()
+        if len(awakened_entries):
+            awakened_best = _best_scores(small, awakened_matrix)
+            awakened_top = int(awakened_best.argmax())
+            if (
+                float(awakened_best[awakened_top]) >= AWAKENED_MIN_SCORE
+                and float(awakened_best[awakened_top])
+                > float(best.max()) + AWAKENED_MARGIN
+            ):
+                entries = entries + awakened_entries
+                best = np.concatenate([best, awakened_best])
     order = np.argsort(best)[::-1]
     top = int(order[0])
     second = int(order[1]) if len(order) > 1 else top

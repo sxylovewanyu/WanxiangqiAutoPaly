@@ -3659,35 +3659,37 @@ def _bench_art_card(
     strategy: dict[str, Any],
 ) -> dict[str, Any] | None:
     """一张备战席卡牌的图鉴拟合结果（装备先按缩略图，再按主卡图）。"""
-    icon = wa.match_bench_equipment(
-        view,
-        centre,
-        threshold=float(strategy["threshold"]),
-        margin=float(strategy["margin"]),
-    )
-    if icon is not None:
-        item = wa._option_match(icon["name"], catalogs)
-        if item is not None:
-            return {
-                "text": icon["name"],
-                "centre": centre,
-                "match": item,
-                "catalog_exact": True,
-                "art_score": round(float(icon["score"]), 3),
-                "art_confirmed": True,
-                "art_kind": "装备",
-            }
     try:
         result = art.match_art(
             art.card_art(view, slot, window=art.BENCH_ART_WINDOW),
             include_talent=True,
         )
     except Exception:
-        return None
+        result = {}
+    kind = str(result.get("kind") or "")
     name = str(result.get("name") or result.get("match_name") or "")
-    if not name:
-        return None
-    item = wa._option_match(name, catalogs)
+    item = wa._option_match(name, catalogs) if name else None
+    # 装备先按缩略图认：主卡图只能看出“装备牌”，具体名字/锻造配方要靠图标。
+    # 英雄/效果/天赋不再跑图标匹配（每个卡位省一次模板扫描）。
+    if kind == "装备牌" or item is None:
+        icon = wa.match_bench_equipment(
+            view,
+            centre,
+            threshold=float(strategy["threshold"]),
+            margin=float(strategy["margin"]),
+        )
+        if icon is not None:
+            icon_item = wa._option_match(icon["name"], catalogs)
+            if icon_item is not None:
+                return {
+                    "text": icon["name"],
+                    "centre": centre,
+                    "match": icon_item,
+                    "catalog_exact": True,
+                    "art_score": round(float(icon["score"]), 3),
+                    "art_confirmed": True,
+                    "art_kind": "装备",
+                }
     if item is None:
         return None
     return {
@@ -3697,7 +3699,7 @@ def _bench_art_card(
         "catalog_exact": True,
         "art_score": round(float(result.get("score") or 0.0), 3),
         "art_confirmed": True,
-        "art_kind": result.get("kind"),
+        "art_kind": kind,
     }
 
 
@@ -3794,9 +3796,43 @@ def _new_bench_cards(
 
 
 def bench_cards(frame: Frame, config: dict[str, Any]) -> list[dict[str, Any]]:
-    """备战席卡牌：文字读数为准，固定卡位 + 卡图拟合补漏。"""
+    """备战席卡牌：图鉴拟合为主，OCR 只在图鉴认不全时补读。
+
+    全是英雄/装备且图鉴分都够高时直接返回，省掉一次整行名称 OCR
+    （实机每帧省约 0.5~1 秒）。
+    """
     view = frame.view
     catalogs = wa.load_catalogs()
+    layout = wa.bench_row_layout(view)
+    if layout and int(layout["count"]) > 0:
+        width, _height = view.size
+        pitch = float(layout["width"]) * width
+        left = float(layout["left"]) * width
+        top = float(layout["top"])
+        if pitch >= 8:
+            strategy = wa.equipment_strategy()
+            art_cards: list[dict[str, Any]] = []
+            for index in range(int(layout["count"])):
+                centre = left + (index + 0.5) * pitch
+                slot = {
+                    "xywh": [
+                        (centre - pitch / 2) / width,
+                        top,
+                        pitch / width,
+                        1 - top,
+                    ]
+                }
+                card = _bench_art_card(view, slot, centre, catalogs, strategy)
+                if (
+                    card is None
+                    or float(card.get("art_score") or 0.0)
+                    < BENCH_ART_TRUST_SCORE
+                ):
+                    art_cards = []
+                    break
+                art_cards.append(card)
+            if art_cards:
+                return art_cards
     band = _battle_adjusted_hand_band(view, config)
     cards = [
         dict(card)
@@ -6388,7 +6424,7 @@ class Player:
 
         self.click(
             frame,
-            (entry["x"], self.shop_click_y(frame.view)),
+            (entry["x"], shop_click_y(frame.view)),
             f"购买 {entry['text']}",
             verify=False,
         )
@@ -6559,7 +6595,7 @@ class Player:
                     self.talk(f"购买 {name} 没生效,补点一次(第二击)")
                     self.click(
                         frame,
-                        (float(hit["x"]), self.shop_click_y(frame.view)),
+                        (float(hit["x"]), shop_click_y(frame.view)),
                         f"购买 {hit.get('name') or name}",
                         verify=False,
                     )
@@ -8391,11 +8427,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--interval",
         type=float,
-        default=0.5,
+        default=0.1,
         help=(
-            "两帧起点之间的最小间隔(秒);每帧本身要截图+OCR 约 0.7~1 秒,"
-            "已经超过默认值。真正点完鼠标后下一张截图至少等 0.5 秒(画面渲染),"
-            "不够的话由截图那一步补足。"
+            "两帧起点之间的最小间隔(秒);每帧截图+识别本身约 0.3~0.8 秒，"
+            "默认 0.1 秒只做很小的节流，尽量提高帧率。"
         ),
     )
     parser.add_argument(
@@ -8476,7 +8511,7 @@ def main(argv: list[str] | None = None) -> int:
         每帧截图+OCR 本身就要 0.7~1 秒,动作做完再固定补睡 0.5 秒纯属空等,
         节奏只会被拖慢;只要两帧起点之间不短于 ``--interval`` 就够了。
         """
-        time.sleep(max(0.05, args.interval - (time.monotonic() - frame_started)))
+        time.sleep(max(0.02, args.interval - (time.monotonic() - frame_started)))
 
     try:
         while True:
