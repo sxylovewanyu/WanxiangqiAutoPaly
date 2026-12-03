@@ -4442,7 +4442,14 @@ class Player:
             except Exception:
                 pass
 
-    def click(self, frame: Frame, point: tuple[float, float], label: str) -> None:
+    def click(
+        self,
+        frame: Frame,
+        point: tuple[float, float],
+        label: str,
+        *,
+        verify: bool = True,
+    ) -> None:
         # 同一动作 3 秒内、画面粗指纹没变就不再重发(展开商店/点空白这类
         # 连续几帧重复点的动作),避免空点和日志刷屏。
         now = time.time()
@@ -4456,9 +4463,17 @@ class Player:
         self._last_click_key = key
         self._last_click_at = now
 
+        point_str = f"点击({point[0]:.0f},{point[1]:.0f})"
+        if not verify:
+            # 刷新/购买/展开商店这类动作的下一帧本来就会核对，不再固定
+            # sleep 0.5 秒 + 多截一帧做二次验证（每次省约 1 秒）。
+            wa.click_action(frame.rect, point, label, self.execute, self.owner)
+            if self.execute:
+                wa.log_action_verified(label, point_str, '', True, '执行(下一帧核对)')
+            return
+
         # 2026-12-03 增强日志:记录点击操作+状态变化+成功/失败
         before = wa.capture_state_snapshot(frame.view, self.config)
-        point_str = f"点击({point[0]:.0f},{point[1]:.0f})"
         wa.click_action(frame.rect, point, label, self.execute, self.owner)
 
         if self.execute:
@@ -4474,7 +4489,15 @@ class Player:
             except Exception:
                 wa.log_action_verified(label, point_str, '', True, '执行(验证跳过)')
 
-    def key(self, frame: Frame, action: str, label: str, detail: str = "") -> None:
+    def key(
+        self,
+        frame: Frame,
+        action: str,
+        label: str,
+        detail: str = "",
+        *,
+        verify: bool = True,
+    ) -> None:
         """按快捷键执行操作(2026-12-01 用户要求:用按键替代点击按钮)。
 
         快捷键映射(KEY_SHORTCUTS):
@@ -4498,6 +4521,13 @@ class Player:
                      'upgrade': 'W', 'ready': 'G', 'dismiss': 'ESC',
                      'blank': '空格+ESC', 'round_info': 'L'}
         key_display = key_names.get(action, action)
+        if not verify:
+            wa.press_key(action, self.execute, label, self.owner, detail)
+            if self.execute:
+                wa.log_action_verified(
+                    label, f"按下{key_display}", '', True, '执行(下一帧核对)'
+                )
+            return
         before = wa.capture_state_snapshot(frame.view, self.config)
 
         wa.press_key(action, self.execute, label, self.owner, detail)
@@ -6336,13 +6366,18 @@ class Player:
         if self._blocked(f"购买{label}"):
             return False
 
-        # 2026-12-02 二次验证:重新截图,检查商店是否与决策时一致。
-        # 画面可能已刷新(商店换牌/动画),不一致则取消此次购买。
+        # 2026-12-04 提速：用这一帧现成的店牌读数核对，不再额外截一帧
+        # （每次买牌省约 0.5~1 秒）。拍下这一帧后商店若真的换了，下一帧
+        # 的 pending_buys 核对会发现，不会重复买。
         if self.execute:
             try:
-                verify_frame = Frame(self.execute, read_state=False)
-                verify_heroes = art.shop_heroes(verify_frame.view, self.shop_slots())
-                verify_names = {str(h.get("text") or h.get("match_name") or "") for h in verify_heroes}
+                verify_heroes = getattr(frame, "shop_cards", None)
+                if verify_heroes is None:
+                    verify_heroes = art.shop_heroes(frame.view, self.shop_slots())
+                verify_names = {
+                    str(h.get("name") or h.get("match_name") or "")
+                    for h in verify_heroes
+                }
                 # 检查要买的牌是否还在商店
                 if label not in verify_names and entry.get("text") not in verify_names:
                     self.talk(f"购买 {label} 取消:商店已刷新,该牌已不在商店")
@@ -6355,6 +6390,7 @@ class Player:
             frame,
             (entry["x"], self.shop_click_y(frame.view)),
             f"购买 {entry['text']}",
+            verify=False,
         )
         if not self.execute:
             return True
@@ -6525,6 +6561,7 @@ class Player:
                         frame,
                         (float(hit["x"]), self.shop_click_y(frame.view)),
                         f"购买 {hit.get('name') or name}",
+                        verify=False,
                     )
                     acted = True
                     continue
@@ -6737,6 +6774,13 @@ class Player:
         # 先看商店**开没开**:店牌/概率条一出现就立刻放行
         if shop_open(frame):
             return False
+        # 刚刷新/刚操作完的几秒里，单帧 OCR 误读“折叠”很常见；空格是开关，
+        # 照着误读按一下会把本来展开的商店关掉，下一帧再展开就成了来回开关。
+        # 用紧邻的第二帧复核，两帧都说折叠才按。
+        if time.time() - self.refresh_at < 5.0:
+            confirm = Frame(False, read_state=False)
+            if shop_open(confirm):
+                return False
         if frame.captured_at < self.expand_wait_until:
             key = f"等商店展开{self.rounds}"
             if key not in self.hinted:
@@ -6749,8 +6793,9 @@ class Player:
                 self.hinted.add(key)
                 self.talk("策略4:刚刷新过商店,先等新牌稳定再决定是否继续刷")
             return True
-        if self.expand_round != self.rounds:
-            self.expand_round = self.rounds
+        rounds = getattr(frame, "round", None) or self.rounds
+        if self.expand_round != rounds:
+            self.expand_round = rounds
             self.expand_tries = 0
         if self.expand_tries >= SHOP_EXPAND_TRIES or self._blocked("展开商店"):
             return False
@@ -6758,7 +6803,7 @@ class Player:
         self._block("展开商店", SHOP_EXPAND_BLOCK_SECONDS)
         self.expand_wait_until = time.time() + SHOP_EXPAND_WAIT_SECONDS
         self.talk("策略:商店折叠了,按空格键展开商店")
-        self.key(frame, "toggle_shop", "展开商店")
+        self.key(frame, "toggle_shop", "展开商店", verify=False)
         return True
 
     def collapse_shop(self, frame: Frame) -> bool:
@@ -6773,7 +6818,7 @@ class Player:
             return True
         self.collapse_wait_until = frame.captured_at + 1.0
         self.talk("策略:按空格键收起商店(读场上信息前)")
-        self.key(frame, "toggle_shop", "收起商店")
+        self.key(frame, "toggle_shop", "收起商店", verify=False)
         return True
 
     def shop_state(self, frame: Frame) -> str:
@@ -7712,7 +7757,14 @@ class Player:
                             f"刷新前的商店读数:{listing};免费刷新 {free} 次"
                         )
                     self.begin_refresh(frame)
-                    self.key(frame, "refresh_shop", "刷新商店")
+                    # 2026-12-04 新界面实测：D 键不再触发刷新（免费次数和
+                    # 四张店牌都不变），改点右上角“免费刷新”圆形按钮。
+                    self.click(
+                        frame,
+                        wa.refresh_center(self.config),
+                        "刷新商店",
+                        verify=False,
+                    )
                     return True
                 # 2026-11-30 用户规则:三级(level<4)用完免费刷新就不花能量
                 # 刷新--能量留给升级/买必拿英雄。四级以后才花能量刷新。
