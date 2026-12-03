@@ -33,8 +33,8 @@ STATE_OUT = "局外"
 
 # 各状态的取词位置（整帧归一化 x, y, w, h）
 ROUND_BAND = st.ROUND_BAND
-HAND_BAND = (0.08, 0.895, 0.84, 0.095)
-SHOP_BAND = st.SHOP_NAME_BAND
+HAND_BAND = (0.14, 0.94, 0.74, 0.06)
+SHOP_BAND = (0.2536, 0.190, 0.4932, 0.040)
 AUCTION_BAND = (0.05, 0.30, 0.90, 0.09)
 TALENT_BAND = (0.15, 0.42, 0.72, 0.14)
 

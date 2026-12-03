@@ -481,7 +481,9 @@ class Calibration:
             "商店英雄："
             + "、".join(f"{entry['name']}（x={entry['x']:.3f}）" for entry in entries)
         )
-        self.click((choice["x"], ws.SHOP_CLICK_Y), f"购买 {choice['name']}")
+        self.click(
+            (choice["x"], ws.shop_click_y(frame.view)), f"购买 {choice['name']}"
+        )
         if not self.execute:
             self.say(f"演练：会购买 {choice['name']}；--execute 时再核对备战席。")
             return frame, choice["name"]

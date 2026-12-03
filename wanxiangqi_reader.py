@@ -21,6 +21,10 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any, Sequence
 
+from wanxiangqi_env import ensure_dependencies
+
+ensure_dependencies()
+
 try:
     from PIL import Image, ImageOps
 except ImportError:
@@ -116,84 +120,153 @@ def crop_box(
     return left, top, right, bottom
 
 
-def detect_bench_slots(
-    image: Image.Image, search_region: dict[str, Any]
-) -> list[dict[str, Any]]:
-    """Locate bench cards by their top border, without assuming fixed slots."""
-    left, top, right, bottom = crop_box(image, search_region)
-    gray = np.asarray(image.convert("L"), dtype=np.int16)
+# 2026-12-04 新版备战席（小图标）：卡牌贴在画面底边，牌名只露出下半行。
+# 卡牌宽度不是固定的：数量 ≤9 时保持最大宽度并整体居中；≥10 时把整条
+# 卡牌区（x 0.1795~0.8855）均分，卡片随数量变窄。下面的模型用于 live
+# 识别和 ``detect_bench_slots``。
+BENCH_ROW_SEARCH = (0.13, 0.845, 0.77, 0.155)
+BENCH_CARD_MAX_WIDTH = 0.0727
+BENCH_ROW_FULL_LEFT = 0.1795
+BENCH_ROW_FULL_RIGHT = 0.8855
+BENCH_ROW_MIN_TOP = 0.86
+BENCH_NAME_Y = 0.940
+BENCH_NAME_HEIGHT = 0.060
+BENCH_CARD_TOP = 0.889
+BENCH_CARD_HEIGHT = 0.111
 
-    y0 = max(top, 1)
-    y1 = min(bottom - 2, image.height - 2)
-    if y1 <= y0:
-        return []
-    strip = gray[y0:y1, left:right]
-    diffs = np.abs(strip - gray[y0 + 2 : y1 + 2, left:right])
-    # Same criterion as the previous histogram-based version: count pixels
-    # whose vertical difference is at least 20 grey levels.
-    row_scores = (diffs >= 20).sum(axis=1)
-    edge_index = int(row_scores.argmax())
-    edge_y = y0 + edge_index
 
-    band_top = max(top, edge_y - 2)
-    band_bottom = min(bottom - 2, edge_y + 3)
-    if band_bottom <= band_top:
-        return []
-    vertical = np.abs(
-        gray[band_top:band_bottom, left:right]
-        - gray[band_top + 2 : band_bottom + 2, left:right]
-    ).max(axis=0)
-    active = vertical >= 18
-
+def _horizontal_runs(active: np.ndarray, minimum: int) -> list[tuple[int, int]]:
     runs: list[tuple[int, int]] = []
-    minimum_run = max(5, round(image.width * 0.006))
     start: int | None = None
-    for index, is_active in enumerate(list(active) + [False]):
-        if is_active and start is None:
+    for index, value in enumerate(list(active) + [False]):
+        if value and start is None:
             start = index
-        elif not is_active and start is not None:
-            if index - start >= minimum_run:
-                runs.append((left + start, left + index))
+        elif not value and start is not None:
+            if index - start >= minimum:
+                runs.append((start, index))
             start = None
+    return runs
 
-    candidates: list[tuple[int, int]] = []
-    index = 0
-    while index < len(runs):
-        run_left, run_right = runs[index]
-        index += 1
-        while (
-            run_right - run_left < image.width * 0.08
-            and index < len(runs)
-            and runs[index][0] - run_right <= image.width * 0.02
-        ):
-            run_right = runs[index][1]
-            index += 1
-        width = run_right - run_left
-        if width > image.width * 0.15:
-            count = max(2, round(width / (image.width * 0.11)))
-            step = width / count
-            candidates.extend(
-                (
-                    round(run_left + index * step),
-                    round(run_left + (index + 1) * step),
-                )
-                for index in range(count)
-            )
-        elif image.width * 0.08 <= width <= image.width * 0.15:
-            candidates.append((run_left, run_right))
 
+def bench_row_layout(image: Image.Image) -> dict[str, Any] | None:
+    """新版备战席的整行几何（归一化）。
+
+    返回 ``{top, left, right, width, count}``；不是新版布局（底部没有贴边
+    的卡牌行）时返回 ``None``。卡牌数量用整行宽度 + 卡边周期推断：
+    数量 ≤9 时卡片保持最大宽度、整行居中；≥10 时卡片缩窄铺满整条卡牌区。
+    """
+    width, height = image.size
+    gray = np.asarray(image.convert("L"), dtype=np.int16)
+    x0, x1 = int(BENCH_ROW_SEARCH[0] * width), int((BENCH_ROW_SEARCH[0] + BENCH_ROW_SEARCH[2]) * width)
+    y0 = int(BENCH_ROW_SEARCH[1] * height)
+    y1 = min(height - 3, int((BENCH_ROW_SEARCH[1] + BENCH_ROW_SEARCH[3]) * height))
+    if y1 <= y0 or x1 <= x0:
+        return None
+    # 卡牌顶边是一条横贯卡牌的亮/暗分界线。逐行看“上方 vs 下方”的列梯度，
+    # 把连续的强梯度列并成卡牌段；选卡牌段总宽最大的那一行作为顶边。
+    min_gap = max(3, round(width * 0.006))
+    min_span = max(6, round(width * 0.01))
+    top_low = max(y0, int(height * 0.876))
+    top_high = min(y1, int(height * 0.902))
+    best: tuple[int, int, list[tuple[int, int]]] | None = None
+    for top in range(top_low, top_high):
+        above = gray[max(0, top - 3) : top, x0:x1].mean(axis=0)
+        below = gray[top + 1 : min(height, top + 6), x0:x1].mean(axis=0)
+        active = np.abs(below - above) >= 26
+        runs = _horizontal_runs(active, 4)
+        merged: list[list[int]] = []
+        for run_left, run_right in runs:
+            if merged and run_left - merged[-1][1] <= min_gap:
+                merged[-1][1] = run_right
+            else:
+                merged.append([run_left, run_right])
+        spans = [
+            (x0 + run_left, x0 + run_right)
+            for run_left, run_right in merged
+            if run_right - run_left >= min_span and x0 + run_left >= width * 0.15
+        ]
+        support = sum(span[1] - span[0] for span in spans)
+        if spans and (best is None or support > best[1]):
+            best = (top, support, spans)
+    if best is None or best[1] < width * 0.03:
+        return None
+    top, support, spans = best
+    top_fraction = top / height
+    if top_fraction < BENCH_ROW_MIN_TOP:
+        return None
+
+    left = min(span[0] for span in spans)
+    right = max(span[1] for span in spans)
+    # 空备战席：顶边下方没有明亮/彩色的卡面，别把棋盘边缘当成卡牌。
+    card_area = gray[top + 3 : min(height, top + 30), left:right]
+    if card_area.size == 0 or float(card_area.mean()) < 45:
+        return None
+    row_width = right - left
+    if row_width < width * 0.03:
+        return None
+
+    max_card_px = BENCH_CARD_MAX_WIDTH * width
+    if row_width <= 9.3 * max_card_px:
+        count = max(1, min(9, round(row_width / max_card_px)))
+        card_width = row_width / count
+        centre = (left + right) / 2
+        left = centre - count * card_width / 2
+        right = centre + count * card_width / 2
+    else:
+        # 满排：右侧最后一张可能被悬浮/说明遮住，顶边量短了；按整条卡牌区
+        # 的固定右边界补齐（左边界保留实测值，左侧秘技卡会把整行推到左边）。
+        right = max(right, BENCH_ROW_FULL_RIGHT * width)
+        row_width = right - left
+        band_top = min(height - 4, top + 4)
+        card_band = gray[band_top:height, max(0, int(left)) : min(width, int(right))]
+        if card_band.shape[0] < 8 or card_band.shape[1] < 20:
+            return None
+        edges = np.abs(np.diff(card_band, axis=1)).mean(axis=0).astype(np.float64)
+        edges -= edges.mean()
+        correlation = np.correlate(edges, edges, "full")[len(edges) - 1 :]
+        if correlation[0] <= 0:
+            return None
+        correlation = correlation / correlation[0]
+        low = max(12, int(row_width / 15.5))
+        high = min(len(correlation) - 1, int(row_width / 8.8))
+        if high <= low:
+            return None
+        pitch = low + int(correlation[low:high].argmax())
+        count = max(10, min(14, round(row_width / pitch)))
+        card_width = (right - left) / count
+
+    return {
+        "top": top / height,
+        "left": left / width,
+        "right": right / width,
+        "width": card_width / width,
+        "count": count,
+    }
+
+
+def detect_bench_slots(
+    image: Image.Image, search_region: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
+    """备小图标版式的备战席卡位；找不到卡牌行时返回空列表。
+
+    ``search_region`` 只为旧调用方签名保留，不再使用——卡位由
+    ``bench_row_layout`` 按卡牌顶边/贴底边框动态推断。
+    """
+    layout = bench_row_layout(image)
+    if not layout or layout["count"] <= 0:
+        return []
     slots: list[dict[str, Any]] = []
-    for index, (slot_left, slot_right) in enumerate(sorted(candidates), start=1):
-        x = slot_left / image.width
-        width = (slot_right - slot_left) / image.width
-        name_top = min(0.94, max(0.89, edge_y / image.height + 0.13))
+    card_width = float(layout["width"])
+    left = float(layout["left"])
+    for index in range(int(layout["count"])):
+        x = left + index * card_width
         slots.append(
             {
-                "name": f"备战区牌位 {index}",
-                "xywh": [x, edge_y / image.height, width, 1 - edge_y / image.height],
+                "name": f"备战区牌位 {index + 1}",
+                "xywh": [x, layout["top"], card_width, 1 - layout["top"]],
                 "name_region": {
-                    "name": f"备战区牌位 {index} 名称",
-                    "xywh": [x, name_top, width, min(0.07, 1 - name_top)],
+                    "name": f"备战区牌位 {index + 1} 名称",
+                    "xywh": [x, BENCH_NAME_Y, card_width, BENCH_NAME_HEIGHT],
                 },
             }
         )
@@ -351,6 +424,52 @@ def _shop_name_tasks(
             )
         )
     return tasks
+
+
+def _vision_name_match(
+    image: Image.Image,
+    name_region: dict[str, Any],
+    catalogs: dict[str, list[dict[str, Any]]],
+    categories: tuple[str, ...],
+) -> tuple[tuple[str, dict[str, Any], float] | None, str]:
+    """Fallback name reading through the macOS Vision helper.
+
+    小图标版式的牌名很小，Tesseract 常只读到一两个字；``annotate_bench``
+    的 Vision 读数明显更稳。只在 Tesseract 失败时调用，旧画幅不受影响。
+    """
+    try:
+        from annotate_bench import read_visible_texts
+    except Exception:
+        return None, ""
+    crop = _crop(image, name_region)
+    try:
+        readings = read_visible_texts(
+            {"r": crop}, cjk_only=False, dedupe=False
+        )["r"]
+    except Exception:
+        return None, ""
+    best: tuple[float, tuple[str, dict[str, Any], float], str] | None = None
+    longest = ""
+    for text, _left, width_fraction in readings:
+        cleaned = str(text).strip()
+        if width_fraction <= 0 or not cleaned:
+            continue
+        if len(clean_ocr_name(cleaned)) > len(clean_ocr_name(longest)):
+            longest = cleaned
+        match = resolve_card(
+            cleaned,
+            catalogs,
+            categories,
+            match_effects=False,
+            match_partial_names=True,
+        )
+        if match is None:
+            continue
+        if best is None or match[2] > best[0]:
+            best = (match[2], match, cleaned)
+    if best is not None:
+        return best[1], best[2]
+    return None, longest
 
 
 def _bench_name_tasks(
@@ -1251,6 +1370,16 @@ def describe_screen(
                 phase2_texts, keys, catalogs, shop_categories
             )
             if match is None:
+                vision_match, vision_text = _vision_name_match(
+                    image,
+                    shop_slots[index]["name_region"],
+                    catalogs,
+                    shop_categories,
+                )
+                if vision_match is not None:
+                    shop_results[index] = (vision_match, vision_text)
+                    cache.put("shop", fingerprint, (vision_match, vision_text))
+                    continue
                 fallback = max(
                     (
                         texts.get(f"shop:{fingerprint}:tight", ""),
@@ -1258,6 +1387,7 @@ def describe_screen(
                         phase2_texts.get(f"{prefix}:loose", ""),
                         phase2_texts.get(f"{prefix}:cyan", ""),
                         phase2_texts.get(f"{prefix}:sparse", ""),
+                        vision_text,
                     ),
                     key=lambda value: len(clean_ocr_name(value)),
                 )
@@ -1301,11 +1431,22 @@ def describe_screen(
                 bench_categories,
             )
             if match is None:
+                vision_match, vision_text = _vision_name_match(
+                    image,
+                    bench_slots[index]["name_region"],
+                    catalogs,
+                    bench_categories,
+                )
+                if vision_match is not None:
+                    bench_results[index] = (vision_match, vision_text)
+                    cache.put("bench", fingerprint, (vision_match, vision_text))
+                    continue
                 fallback = max(
                     (
                         texts.get(f"bench:{fingerprint}:loose", ""),
                         fallback_texts.get(f"{prefix}:gray", ""),
                         fallback_texts.get(f"{prefix}:otsu", ""),
+                        vision_text,
                     ),
                     key=lambda value: len(clean_ocr_name(value)),
                 )
@@ -1471,7 +1612,8 @@ def capture_screen(output: Path) -> Path:
 
 CAPTURE_SOURCE = ROOT / "tools" / "capture.swift"
 CAPTURE_BINARY = ROOT / ".cache" / "capture"
-CAPTURE_OWNER = "腾讯应用宝-移动应用引擎"  # 2026-11-30：应用宝 Mac 版运行王者万象棋（ScreenCaptureKit 报告的完整名，CGWindowList 里被截断为“引”）
+CAPTURE_OWNER = "王者万象棋"  # 2026-12-02：检测到实际窗口所有者为“王者万象棋”（ScreenCaptureKit 报告名）
+# 旧值“腾讯应用宝-移动应用引擎”用于老版本应用宝宿主
 
 
 def monotonic_shared() -> float:

@@ -4,6 +4,11 @@
 """
 
 from typing import Optional, Dict, Any, List
+
+from wanxiangqi_env import ensure_dependencies
+
+ensure_dependencies()
+
 from PIL import Image
 import numpy as np
 from dataclasses import dataclass
@@ -212,31 +217,40 @@ class GameDataRecognizer:
             return []
     
     def _recognize_shop_cards(self, view: Image.Image) -> List[CardInfo]:
-        """识别商店卡牌"""
+        """识别商店卡牌（小图标版式：四张牌居中，按牌位各裁窄窗）。"""
         try:
-            # 参照 shop_entries() 实现
-            from wanxiangqi_strategy import SHOP_NAME_BAND, _band_entries
-            
+            from annotate_bench import read_visible_texts
+            from wanxiangqi_strategy import (
+                SHOP_CARD_CENTRES_NARROW,
+                SHOP_NAME_HEIGHT_NARROW,
+                SHOP_NAME_WINDOW_NARROW,
+                SHOP_NAME_Y_NARROW,
+            )
+
             width, height = view.size
-            x, y, w, h = SHOP_NAME_BAND
-            
-            # 裁剪商店卡名区域
-            left, top = int(width * x), int(height * y)
-            band = view.crop((left, top, int(width * (x + w)), int(height * (y + h))))
-            
-            # OCR 识别卡牌名
-            entries = _band_entries(band, left, width)
-            
-            cards = []
-            for entry in entries:
-                card = CardInfo(
-                    name=entry.get("text", "未知"),
-                    x=float(entry.get("x", 0.0)),
-                    kind="卡牌",
-                    confidence=0.9,
+            top = int(SHOP_NAME_Y_NARROW * height)
+            bottom = int((SHOP_NAME_Y_NARROW + SHOP_NAME_HEIGHT_NARROW) * height)
+            crops = {}
+            for index, centre in enumerate(SHOP_CARD_CENTRES_NARROW):
+                left = max(0, int((centre - SHOP_NAME_WINDOW_NARROW) * width))
+                right = min(width, int((centre + SHOP_NAME_WINDOW_NARROW) * width))
+                crops[f"c{index}"] = view.crop((left, top, right, bottom))
+            readings = read_visible_texts(crops, cjk_only=False, dedupe=False)
+
+            cards: List[CardInfo] = []
+            for index, centre in enumerate(SHOP_CARD_CENTRES_NARROW):
+                texts = [text.strip() for text, _left, _width in readings[f"c{index}"]]
+                texts = [text for text in texts if text]
+                if not texts:
+                    continue
+                cards.append(
+                    CardInfo(
+                        name=max(texts, key=len),
+                        x=float(centre),
+                        kind="卡牌",
+                        confidence=0.9,
+                    )
                 )
-                cards.append(card)
-            
             return cards
         except Exception as e:
             print(f"[识别] 商店卡牌失败: {e}")

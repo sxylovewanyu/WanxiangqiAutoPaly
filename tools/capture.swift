@@ -260,8 +260,20 @@ Task { @MainActor in
         let content = try await SCShareableContent.excludingDesktopWindows(
             false, onScreenWindowsOnly: true
         )
+        // 2026-12-04：同一款游戏有三套名字——窗口标题/所有者“王者万象棋”、
+        // 应用宝宿主“腾讯应用宝-移动应用引擎”、CGWindow 截断名“...应用引”。
+        // ScreenCaptureKit 报哪一个都可能，按别名都接受。
+        let ownerAliases = Set([
+            owner,
+            "王者万象棋",
+            "腾讯应用宝-移动应用引擎",
+            "腾讯应用宝-移动应用引",
+        ])
         let candidates = content.windows.filter { window in
-            window.owningApplication?.applicationName == owner
+            guard let appName = window.owningApplication?.applicationName else {
+                return false
+            }
+            return ownerAliases.contains(appName)
                 && window.windowLayer == 0
                 && window.frame.width > 200
         }
@@ -353,8 +365,17 @@ DispatchQueue(label: "stdin").async {
         // a click would land in the covering app.  Frame activates the game
         // before asking for a shot; if it did not come to the front (a system
         // alert is on top), say so and let Python grab the real screen instead.
+        // 2026-12-04：游戏窗口所有者是“王者万象棋”，但 AppleScript/激活
+        // 之后前台可能是应用宝宿主“腾讯应用宝-移动应用引擎”。它们都是
+        // 同一款游戏，截图抓的是窗口自己的画面，不应因为宿主名而拒绝。
         let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
-        guard front == owner else {
+        let frontAllowed: Set<String> = [
+            owner,
+            "王者万象棋",
+            "腾讯应用宝-移动应用引擎",
+            "腾讯应用宝-移动应用引",
+        ]
+        guard frontAllowed.contains(front) else {
             reply("err\tfrontmost is \(front)")
             continue
         }

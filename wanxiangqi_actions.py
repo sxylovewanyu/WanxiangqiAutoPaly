@@ -21,9 +21,8 @@ checking the Accessibility permission and that the game window is frontmost —
 a stray click would otherwise land in whatever window happens to be in front.
 
 Coordinates come from the game window.  The default platform is the native
-王者万象棋 application: the actual game runs in a window owned by the
-腾讯应用宝-移动应用引擎 host (CGWindow truncates that owner name to
-``腾讯应用宝-移动应用引``), below a normal macOS title bar.  The legacy
+王者万象棋 application: the game window's owner name is ``王者万象棋``.
+The legacy
 BlueStacks emulator is still supported with
 ``--owner BlueStacks --title-bar 33 --sidebar 32``.  Live runs also need the
 Screen Recording permission for the screenshot that locates the bench cards:
@@ -106,20 +105,23 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from wanxiangqi_env import ensure_dependencies
+
+ensure_dependencies()
+
 from PIL import Image, ImageChops, ImageDraw, ImageStat
 
 import wanxiangqi_art as art
 from annotate_bench import (
-    analyse_image,
     clear_caches as clear_ocr_caches,
-    load_catalog_items,
     load_font,
     read_visible_texts,
-    resolve_names,
 )
 from wanxiangqi_reader import (
     _first_digit,
     _price_task,
+    _refresh_count_tasks,
+    bench_row_layout,
     capture_after,
     capture_screen,
     capture_view,
@@ -338,20 +340,24 @@ def clean_old_captures(
                 continue
     return removed
 
-# 2026-11-28 起改用王者万象棋原生应用（腾讯应用宝-移动应用引擎里的独立
-# 16:9 窗口），不再走 BlueStacks。窗口本身就是游戏画面：没有标题栏/工具栏，
-# 宽高比正好 1.776，和参考画面 2820×1588 一致。
+# 2026-12-04 实机有两层窗口：
+#   - 游戏窗口（真正画面）：所有者“腾讯应用宝-移动应用引”，窗口标题
+#     “王者万象棋”，1103×726 点（含标题栏，内容 1103×689 = 1.60）；
+#   - 另一个小的“王者万象棋”窗口 1092×615 是启动器/预览，不是游戏画面。
+# 点击、截图、量分辨率都必须用游戏窗口所有者；激活应用用 GAME_APP_NAME。
 GAME_APP_NAME = "王者万象棋"
-# 游戏画面在“腾讯应用宝-移动应用引擎”的窗口里；窗口标题是 GAME_APP_NAME。
-# CGWindow 会把中文所有者名截断（实测只保留“腾讯应用宝-移动应用引”），
-# 所以窗口所有者用截断名，AXRaise 用完整进程名 + 窗口标题。
 GAME_WINDOW_TITLE = GAME_APP_NAME
 GAME_ENGINE_OWNER = "腾讯应用宝-移动应用引"
-GAME_PROCESS = "腾讯应用宝-移动应用引擎"
+GAME_PROCESS = GAME_APP_NAME
 WINDOW_OWNER = GAME_ENGINE_OWNER
-# 应用宝的宿主窗口/引擎进程都算“在游戏上”；windowat 读到的所有者可能
-# 是完整名或截断名。
-WINDOW_HOSTS = ("腾讯应用宝",)
+# 同一款游戏可能报的所有者名；windowat / 前台应用都可能报其中任意一个。
+WINDOW_HOSTS = (
+    "腾讯应用宝-移动应用引",
+    "腾讯应用宝-移动应用引擎",
+    "腾讯应用宝",
+    "王者万象棋",
+    "YYBMacApp",
+)
 TITLE_BAR_PT = 0.0
 SIDEBAR_PT = 0.0
 # 拖拽手感：0.6 秒的缓动拖动在实际游戏里显得迟钝（卡牌要慢悠悠爬完整屏）。
@@ -368,13 +374,19 @@ SELECTION_BAND = (0.0, 0.25, 1.0, 0.15)
 SELECTION_CLICK_Y = 0.2865
 SELECTION_EFFECT_CSV = ROOT / "策略" / "锦囊牌排序_按优先度csv.csv"
 
-# Fallbacks when config/coordinates.json has no ``hand`` block: the name strip
-# under the bench cards (备战席/手牌) and a point inside the card art above it.
-HAND_BAND = (0.08, 0.895, 0.84, 0.095)
-HAND_CLICK_Y = 0.86
+# 2026-12-04 小图标版式：备战席卡牌贴底，牌名只露出 y≈0.94~1.0 一行。
+HAND_BAND = (0.14, 0.940, 0.74, 0.060)
+HAND_CLICK_Y = 0.94
 HAND_USE_DELAY = 1.5
-# 备战席牌名分三段读（相邻两段重叠 10%），见 read_hand_cards。
-HAND_READ_WINDOWS = ((0.0, 0.4), (0.3, 0.7), (0.6, 1.0))
+# 卡牌窄、名字小：六段窄窗读牌名（Vision 在宽窗口里常漏掉单个小名字）。
+HAND_READ_WINDOWS = (
+    (0.0, 0.25),
+    (0.15, 0.40),
+    (0.30, 0.55),
+    (0.45, 0.70),
+    (0.60, 0.85),
+    (0.75, 1.0),
+)
 # 牌名最长 7 个字（“5阶英雄兑换券”）；名称行上更长的句子是卡牌详情/悬浮
 # 提示的描述，不是备战的牌（见 read_hand_cards）。
 HAND_MAX_NAME_CHARS = 9
@@ -699,6 +711,78 @@ def record_action_result(action: str, success: bool, detail: str = "") -> None:
             handle.write(f"{stamp} {prefix}{action} → {status}{suffix}\n")
     except Exception:
         pass
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-03 增强日志：动作 + 状态变化 + 成功/失败验证
+# ---------------------------------------------------------------------------
+
+def capture_state_snapshot(view, config):
+    """捕获当前游戏关键状态快照，用于动作前后的对比验证。"""
+    snapshot = {}
+    try:
+        snapshot['energy'] = read_energy(view, config)
+    except Exception:
+        snapshot['energy'] = None
+    try:
+        import re as _re
+        x, y, w, h = 0.78, 0.35, 0.18, 0.12
+        crop = view.crop((int(x * view.width), int(y * view.height),
+                          int((x + w) * view.width), int((y + h) * view.height)))
+        readings = read_visible_texts({'r': crop}, cjk_only=False, dedupe=True)['r']
+        refresh_text = ''
+        for text, _, _ in readings:
+            if '免费刷新' in text or '临时刷新' in text:
+                refresh_text = text
+                break
+        m = _re.search(r'[×xX](\d+)', refresh_text)
+        snapshot['free_refresh'] = int(m.group(1)) if m else None
+    except Exception:
+        snapshot['free_refresh'] = None
+    return snapshot
+
+
+def diff_state(before, after):
+    """比较两份状态快照，返回变化描述字符串。"""
+    changes = []
+    for key, label in [('energy', '能量'), ('free_refresh', '免费刷新')]:
+        b, a = before.get(key), after.get(key)
+        if b is not None and a is not None and b != a:
+            changes.append(f'{label} {b}→{a}')
+    return '，'.join(changes) if changes else '无变化'
+
+
+def log_action_verified(action_desc, operation, state_change='', success=True, verify_detail=''):
+    """记录带验证的动作日志。
+
+    格式：时间 [回合 阶段] 动作描述（操作细节）→ ✓/✗ 成功/失败（状态变化/原因）
+    """
+    stamp = time.strftime('%Y-%m-%d %H:%M:%S')
+    prefix = f'[{_ACTION_CONTEXT}] ' if _ACTION_CONTEXT else ''
+    status = '✓ 成功' if success else '✗ 失败'
+    parts = []
+    if operation:
+        parts.append(operation)
+    if state_change:
+        parts.append(state_change)
+    if verify_detail:
+        parts.append(verify_detail)
+    suffix = f"（{'，'.join(parts)}）" if parts else ''
+    line = f'{stamp} {prefix}{action_desc}（{operation}）→ {status}{suffix}'
+    realtime_log = ACTION_LOG.parent / '实时动作.log'
+    try:
+        realtime_log.parent.mkdir(parents=True, exist_ok=True)
+        with realtime_log.open('a', encoding='utf-8') as handle:
+            handle.write(line + chr(10))
+    except Exception:
+        pass
+    try:
+        ACTION_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with ACTION_LOG.open('a', encoding='utf-8') as handle:
+            handle.write(line + chr(10))
+    except Exception:
+        pass
+    print(line, flush=True)
 
 
 def note_frame_view(view: Image.Image) -> None:
@@ -1136,6 +1220,26 @@ def window_at(point: tuple[float, float]) -> str:
 
 
 def activate(owner: str = WINDOW_OWNER) -> None:
+    """把游戏切到最前面。
+
+    2026-12-04 实机：窗口所有者叫“王者万象棋”，但真正盖在游戏画面上的是
+    应用宝的透明宿主（windowat 读作“腾讯应用宝-移动应用引”）。先让应用
+    自己做 AppleScript activate（它会连宿主一起抬到前面），失败再退回按
+    窗口所有者激活。
+    """
+    if owner in (WINDOW_OWNER, GAME_APP_NAME, GAME_ENGINE_OWNER):
+        try:
+            result = subprocess.run(
+                ["osascript", "-e", f'tell application "{GAME_APP_NAME}" to activate'],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except OSError:
+            result = None
+        if result is not None and result.returncode == 0:
+            time.sleep(0.3)
+            return
     _mouse("activate", owner)
 
 
@@ -1224,7 +1328,8 @@ VIEWPORT_MAX_TITLE = 0.12        # 标题栏最多占窗口高度 12%
 VIEWPORT_MAX_SIDEBAR = 0.15      # 左右工具栏最多各占窗口宽度 15%
 VIEWPORT_MAX_BOTTOM = 0.12       # 底部状态条最多占窗口高度 12%
 VIEWPORT_BLACK = 3               # 纯黑边（居中留白）的每通道上限
-GAME_VIEW_ASPECT = 2820 / 1588   # 参考画面宽高比（程序里所有坐标的基准）
+GAME_VIEW_REFERENCE = (2206, 1379)  # 参考画面像素尺寸（所有归一化坐标的基准）
+GAME_VIEW_ASPECT = GAME_VIEW_REFERENCE[0] / GAME_VIEW_REFERENCE[1]
 VIEWPORT_ASPECT_TOLERANCE = 0.01
 
 
@@ -1321,10 +1426,9 @@ def detect_game_box(
         return None
 
     def whole_window() -> tuple[int, int, int, int] | None:
-        """没有标题栏/工具栏的原生 16:9 窗口：窗口本身就是游戏画面。
+        """没有标题栏/工具栏的原生窗口：窗口本身就是游戏画面。
 
-        应用宝里的王者万象棋窗口刚好是 2820:1588，和参考画面一致；量不到
-        模拟器边框时（旧逻辑要求窗口顶部有一条亮色标题栏）直接整窗使用。
+        王者万象棋的游戏画面基准是 2206:1379；量不到模拟器边框时直接整窗使用。
         """
         aspect = (right - left) / (bottom - top)
         if abs(aspect / GAME_VIEW_ASPECT - 1.0) <= VIEWPORT_ASPECT_TOLERANCE:
@@ -1997,7 +2101,7 @@ def hero_priority(config: dict[str, Any]) -> list[str]:
 
 
 def hand_band(config: dict[str, Any]) -> tuple[float, float, float, float]:
-    """Normalized strip that holds the bench card names."""
+    """备战席牌名条（小图标版式：卡牌贴底，只读最下面一行）。"""
     hand = config.get("hand") or {}
     band = (hand.get("name_band") or {}).get("xywh") or HAND_BAND
     return tuple(float(value) for value in band)  # type: ignore[return-value]
@@ -2717,18 +2821,13 @@ def shop_prices_readable(
     return readable >= minimum
 
 
-# 商店展开时中间那条“当前概率：”文字（与 wanxiangqi_strategy 的模板区域一致）。
-SHOP_ODDS_TEXT_REGION = (0.45, 0.48, 0.30, 0.17)
+# 商店展开时左侧竖排的“当前概率”面板。
+SHOP_ODDS_PANEL_NARROW = (0.160, 0.070, 0.150, 0.285)
 
 
 def shop_odds_bar_visible(image: Image.Image) -> bool:
-    """画面里有商店的“当前概率”条——商店展开才有，选择框弹出时被盖住。
-
-    不靠价格牌位：玩家可以把这条“当前概率”折进右侧的“概率”标签，价格区域
-    又只在牌面右上角一小块，单靠 `shop_prices_readable` 分不开（2026-11-16
-    02:04 的 4 张牌商店就被当成选择框，连点了三张店里的英雄）。
-    """
-    x, y, width, height = SHOP_ODDS_TEXT_REGION
+    """画面左侧有商店的“当前概率”面板——商店展开才有，选择框弹出时被盖住。"""
+    x, y, width, height = SHOP_ODDS_PANEL_NARROW
     crop = image.crop(
         (
             round(x * image.width),
@@ -2739,86 +2838,8 @@ def shop_odds_bar_visible(image: Image.Image) -> bool:
     )
     readings = read_visible_texts({"odds": crop}, cjk_only=False, dedupe=True)
     return any(
-        "当前概率" in normalize(text) for text, _left, _width in readings.get("odds", [])
+        "概率" in normalize(text) for text, _left, _width in readings.get("odds", [])
     )
-
-
-# 商店 4 张店牌这一排的四条竖边框（归一化 x 区间）：三条内部分界 + 右边界。
-# 边框是卡片外沿那条细线，边框所在列的中位梯度明显高于左右邻域。
-# 4 张店牌铺满 0.03~0.87，不同主题下分界在 0.22 / 0.42~0.43 / 0.63~0.66、
-# 右边界在 0.82~0.86（`测试用数据` 商店展开 + TestPic 三帧实测）。对话框是
-# 另一套位置：锦囊三选一占 0.20~0.80；吸纳人才（4选1）从 0.09 铺到 0.91，
-# 分界在 0.28/0.49/0.70；装备基础件（4选1）和它同宽；广纳良才（5选2）更宽
-# ——都不会落进这四个窗口。
-FOUR_CARD_ROW_EDGES = (
-    (0.215, 0.245),
-    (0.418, 0.445),
-    (0.620, 0.660),
-    (0.818, 0.870),
-)
-
-# 逐列取“整条高度上的中位梯度”，再除以左右 ±0.06 邻域的中位数。竖边框在
-# 卡片整条高度上都是同一条线，中位梯度高；卡面里的图案（圆形徽记、人物轮廓）
-# 只在局部几行有边，中位数就低——用均值会被这些图案骗过（装备 4选1 对话框
-# 的卡面图案曾让均值法在四个窗口全部达标）。
-# 实测：4 张店牌最弱的一帧 2.09（108 帧商店展开 p05=2.58），装备 4选1 最高
-# 1.20、吸纳人才 4选1 最高 1.21，取 1.8 两边都有余量。
-FOUR_CARD_ROW_EDGE_RATIO = 1.8
-
-# 算梯度前先缩到这个尺寸：宽 1000 列够分辨 0.03 宽的窗口，高 40 行让“按列
-# 取中位数”只要排 40 个数（整帧 2792 列直接排会很慢）。
-FOUR_CARD_ROW_PROFILE_SIZE = (1000, 40)
-
-
-def four_card_shop_row(image: Image.Image) -> bool:
-    """按牌位边框几何判断这一排是不是商店的 4 张店牌（不读字）。
-
-    卡片左右两边各有一条细线：把整排卡片的高度带（0.10~0.45）缩小后逐列求
-    相邻像素的亮度差，再对每列取整条高度上的中位数；边框列的中位梯度明显
-    高于它左右邻域。4 张店牌的四条边框在 0.22 / 0.43 / 0.64 / 0.84 附近
-    同时成立，3 张店（0.20~0.80）、锦囊三选一、吸纳人才（0.09~0.91）、
-    广纳良才 5选2、强化选择都凑不齐这四个位置。
-
-    这样即使 OCR 只读出 4 张店牌里的 3 个名字，也数得出“这一排是 4 张”
-    （2026-11-16 22:05 的误判就是 OCR 少读一张的风险）。
-    """
-    width, height = image.size
-    if width < 100 or height < 100:
-        return False
-    band = image.crop(
-        (0, round(0.10 * height), width, round(0.45 * height))
-    ).convert("L").resize(FOUR_CARD_ROW_PROFILE_SIZE, Image.BOX)
-    band_width, band_height = band.size
-    # 相邻两列逐像素求差（保留水平梯度），再按列取中位数：竖边框列高、
-    # 卡面图案的边缘只在少数行出现，中位数上不去。
-    shifted = ImageChops.difference(
-        band.crop((1, 0, band_width, band_height)),
-        band.crop((0, 0, band_width - 1, band_height)),
-    )
-    rows = shifted.tobytes()
-    columns = [
-        sorted(rows[index::band_width - 1])[band_height // 2]
-        for index in range(band_width - 1)
-    ]
-    half = 2
-    smooth = [
-        sum(columns[max(0, index - half):index + half + 1])
-        / len(columns[max(0, index - half):index + half + 1])
-        for index in range(len(columns))
-    ]
-    count = len(smooth)
-    for start_ratio, end_ratio in FOUR_CARD_ROW_EDGES:
-        start = round(start_ratio * count)
-        end = round(end_ratio * count)
-        peak = max(smooth[start:end + 1] or [0])
-        local = smooth[
-            max(0, round((start_ratio - 0.06) * count)):
-            round((end_ratio + 0.06) * count) + 1
-        ]
-        median = sorted(local)[len(local) // 2] or 1
-        if peak < FOUR_CARD_ROW_EDGE_RATIO * median:
-            return False
-    return True
 
 
 def selection_dialog_options(
@@ -2828,23 +2849,13 @@ def selection_dialog_options(
 ) -> list[dict[str, Any]]:
     """选择框里的候选牌；普通商店的牌不算候选。
 
-    三种排除法，按从稳到不稳排：
-
-    1. 牌位边框数出这一排是商店的 4 张（``four_card_shop_row`` 只看几何，
-       不读字）；
-    2. 牌位右上角读得到能量价（商店牌位都标价，候选牌不标）；
-    3. 画面里还有“当前概率”条（商店展开才有）。
-
-    后两条都可能被遮挡骗过——2026-11-16 22:05 的“终极”把“当前概率”折进右侧
-    “概率”标签，价格又读偏，4 张店牌两个条件都躲开了，被当成候选点了第一张。
-    所以先从边框数卡，OCR 少读一张也照样拦得住。
+    两种排除法：牌位右上角读得到能量价（商店牌位都标价，候选牌不标），
+    或者画面左侧有“当前概率”面板（商店展开才有）。
 
     候选数目本身不能当判据：选择框有 3 张（锦囊三选一）、4 张（吸纳人才
     4选1）、5 张（广纳良才 5选2）三种，用“候选超过 3 张就是商店”会把 4选1
     的吸纳人才也排掉（2026-11-14 06:51 的甄姬/曹操/老夫子/墨子）。
     """
-    if four_card_shop_row(image):
-        return []
     options = read_selection_options(
         image, band or selection_band(config), load_catalogs()
     )
@@ -2956,7 +2967,11 @@ def read_hand_cards(
     cards.sort(key=lambda card: card["centre"])
     # 2026-12-02 用户反馈：第9回合备战席卡牌众多时识别错误（阿轲×3）。
     # 原 tolerance 太大（36px），相邻卡牌被误合并。改用更小的容差。
-    return _merge_overlapping_cards(cards, tolerance=max(8.0, crop.width * 0.012))
+    # 六段窄窗会把同一个牌名拆成两条（相差约 30px），容差取约 2.5% 带宽
+    # （≈41px）；相邻卡牌至少相隔 5% 画面宽（≈110px），不会把两张牌并掉。
+    return _merge_overlapping_cards(
+        cards, tolerance=max(8.0, crop.width * 0.025)
+    )
 
 
 def _merge_overlapping_cards(
@@ -3832,13 +3847,10 @@ def box_rect(
     return left / scale, top / scale, (right - left) / scale, (bottom - top) / scale
 
 
-def _bench_geometry(image: Image.Image) -> dict[str, Any]:
-    return analyse_image(image)
-
-
 def _bench_card(
     geometry: dict[str, Any], card: int
 ) -> dict[str, Any]:
+    """按序号取轮廓切出来的卡牌（离线工具/测试用，主流程不再走轮廓）。"""
     cards = [tile for tile in geometry["tiles"] if tile["role"] == "card"]
     if not cards:
         raise RuntimeError("当前备战席上没有卡牌。")
@@ -5137,14 +5149,19 @@ def match_bench_equipment(
     中心。不是装备（英雄/效果牌/背景）时返回 ``None``。
     """
     width, height = view.size
+    # 小图标卡牌贴底、只有半张卡宽；图标基本铺满卡面。
     box = (
-        (centre - BENCH_ICON_HALF_WIDTH * width),
-        BENCH_ICON_TOP * height,
-        (centre + BENCH_ICON_HALF_WIDTH * width),
-        BENCH_ICON_BOTTOM * height,
+        (centre - width * 0.036),
+        0.889 * height,
+        (centre + width * 0.036),
+        height,
     )
     return art.match_equipment_icon(
-        view, box, sizes=BENCH_ICON_SIZES, threshold=threshold, margin=margin
+        view,
+        box,
+        sizes=(0.018, 0.022, 0.026, 0.030, 0.035),
+        threshold=threshold,
+        margin=margin,
     )
 
 
@@ -5304,12 +5321,24 @@ def equip_action(
         equipment_class_priority(hero) if hero else ([], [])
     )
 
+    view: Image.Image | None = None
+    cards: list[dict[str, Any]] = []
+    if start is None:
+        view_box = (
+            round(rect[0] * scale),
+            round(rect[1] * scale),
+            round((rect[0] + rect[2]) * scale),
+            round((rect[1] + rect[3]) * scale),
+        )
+        view = open_view(screenshot, view_box)
+        cards = read_hand_cards(view, hand_band({}), catalogs)
+        if not cards:
+            raise RuntimeError("当前备战席上没有卡牌。")
+
     if name is not None:
         tile: dict[str, Any] | None = None
         if start is None:
-            geometry = _bench_geometry(Image.open(screenshot).convert("RGB"))
-            resolve_names({"live": geometry}, {"live": screenshot}, load_catalog_items())
-            tile = match_bench_card(geometry["tiles"], name)
+            tile = match_hand_card(cards, name)
         item = _equipment_catalog_item(tile or {}, name, catalogs)
         if item is None:
             raise ValueError(f"“{name}”不在装备目录里；无法确认它的成装选项。")
@@ -5333,9 +5362,18 @@ def equip_action(
             raise ValueError(
                 "请用 --hero 指定英雄（自动选择装备与成装），或用 --name 指定基础装备。"
             )
-        geometry = _bench_geometry(Image.open(screenshot).convert("RGB"))
-        resolve_names({"live": geometry}, {"live": screenshot}, load_catalog_items())
-        components = equipment_bench_components(geometry["tiles"], catalogs)
+        components: list[dict[str, Any]] = []
+        for card in cards:
+            match = card.get("match") or {}
+            if match.get("category") != "装备":
+                continue
+            item = match.get("item") or {}
+            choices = equipment_recipe_choices(item, catalogs)
+            if not choices:
+                continue
+            components.append(
+                {"tile": card, "item": item, "choices": choices}
+            )
         component, recipe, reason = choose_equipment_component(
             components,
             hero_types,
@@ -5371,7 +5409,11 @@ def equip_action(
         )
     dx, dy = offsets[recipe["position"] - 1]
     if start is None:
-        start = tile_point(tile, scale)
+        assert view is not None and tile is not None
+        start = (
+            rect[0] + float(tile["centre"]) / scale,
+            rect[1] + view.height * hand_click_y({}) / scale,
+        )
     hero_point = normalized_point(rect, *destination)
     option_point = (
         hero_point[0] + dx * rect[2],
@@ -5509,38 +5551,40 @@ def drag_action(
     destination_label: str = "",
     name: str | None = None,
 ) -> None:
-    # The bench detector is calibrated on whole screenshots, so it runs on the
-    # full frame; its tile centres are already screen pixels.
-    geometry = _bench_geometry(Image.open(screenshot).convert("RGB"))
-    tile_name = ""
+    """把备战席卡牌拖到战场：牌名 OCR 定位，固定点击高度。"""
+    view_box = (
+        round(rect[0] * scale),
+        round(rect[1] * scale),
+        round((rect[0] + rect[2]) * scale),
+        round((rect[1] + rect[3]) * scale),
+    )
+    view = open_view(screenshot, view_box)
+    catalogs = load_catalogs()
+    cards = read_hand_cards(view, hand_band({}), catalogs)
     if name is not None:
-        cards = [tile for tile in geometry["tiles"] if tile["role"] == "card"]
+        chosen = match_hand_card(cards, name)
+        card = cards.index(chosen) + 1
+        tile_name = str(chosen.get("text") or "")
+    else:
         if not cards:
             raise RuntimeError("当前备战席上没有卡牌。")
-        resolve_names({"live": geometry}, {"live": screenshot}, load_catalog_items())
-        tile = match_bench_card(geometry["tiles"], name)
-        card = cards.index(tile) + 1
-        info = tile.get("name") or {}
-        tile_name = str(info.get("text") or "")
-        if info.get("confidence") != "confirmed":
-            print(
-                f"提示：{tile['label']} 识别为“{tile_name}”（待确认），请核对是否为目标卡牌。",
-                file=sys.stderr,
-            )
-    else:
-        tile = _bench_card(geometry, card)
-    start = tile_point(tile, scale)
+        if not 1 <= card <= len(cards):
+            raise ValueError(f"备战席只认出 {len(cards)} 张卡牌。")
+        chosen = cards[card - 1]
+        tile_name = str(chosen.get("text") or "")
+    start = (
+        rect[0] + float(chosen["centre"]) / scale,
+        rect[1] + view.height * hand_click_y({}) / scale,
+    )
     end = normalized_point(rect, *destination)
     label = f"拖拽卡{card}"
-    # The detection is only as good as the screenshot: when another window
-    # covers the found card the screenshot does not show the game.
-    _require_on_game(start, owner, f"{label}（{tile['label']}）")
+    _require_on_game(start, owner, f"{label}（{tile_name or '未识别'}）")
     if execute:
         _require_on_game(end, owner, f"{label}的落点")
     target = f"落点 ({end[0]:.0f}, {end[1]:.0f})"
     if destination_label:
         target = f"{destination_label} → {target}"
-    shown = f"{tile['label']} {tile_name}".strip()
+    shown = f"卡{card} {tile_name}".strip()
     _report(label, start, f"{shown} → {target}")
     if execute:
         record_command(
@@ -5557,6 +5601,10 @@ def drag_action(
         )
         if settle:
             time.sleep(settle)
+        op_detail = f"drag({start[0]:.0f},{start[1]:.0f})→drop({end[0]:.0f},{end[1]:.0f})"
+        if destination_label:
+            op_detail += f" {destination_label}"
+        log_action_verified(f"拖拽{shown}", op_detail, '', True, '执行(效果由上层校验)')
 
 
 # ---------------------------------------------------------------------------
@@ -5752,19 +5800,36 @@ def calibrate(
                 font=seat_font,
             )
 
-    try:
-        geometry = _bench_geometry(image)
-        for tile in geometry["tiles"]:
-            if tile["role"] != "card":
-                continue
-            px, py = tile_point(tile, 1.0)
+    view_box = (
+        round(rect[0] * scale),
+        round(rect[1] * scale),
+        round((rect[0] + rect[2]) * scale),
+        round((rect[1] + rect[3]) * scale),
+    )
+    layout = bench_row_layout(open_view(screenshot, view_box))
+    if layout is None:
+        print("备战席未标注：没有找到贴底的卡牌行", file=sys.stderr)
+    else:
+        count = int(layout["count"])
+        width = float(layout["width"])
+        left = float(layout["left"])
+        top = float(layout["top"])
+        for index in range(count):
+            centre = left + (index + 0.5) * width
+            px = (rect[0] + centre * rect[2]) * scale
+            py = (rect[1] + (top + (1 - top) / 2) * rect[3]) * scale
             draw.ellipse(
-                [px - 16, py - 16, px + 16, py + 16], outline=(120, 220, 255), width=3
+                [px - 16, py - 16, px + 16, py + 16],
+                outline=(120, 220, 255),
+                width=3,
             )
-            draw.text((px + 28, py - 16), tile["label"], fill=(120, 220, 255), font=font)
-        print(f"备战席：{geometry['card_count']} 张卡")
-    except RuntimeError as exc:
-        print(f"备战席未标注：{exc}", file=sys.stderr)
+            draw.text(
+                (px + 18, py - 16),
+                f"卡{index + 1}",
+                fill=(120, 220, 255),
+                font=font,
+            )
+        print(f"备战席：{count} 张卡")
 
     output.parent.mkdir(parents=True, exist_ok=True)
     image.save(output)
@@ -5795,7 +5860,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--owner",
         default=WINDOW_OWNER,
         help=(
-            "游戏窗口所有者名称（默认 腾讯应用宝-移动应用引，即王者万象棋的"
+            "游戏窗口所有者名称（默认 腾讯应用宝-移动应用引，即王者万象棋游戏窗口）"
             "引擎窗口；BlueStacks 模拟器传 BlueStacks）。"
         ),
     )

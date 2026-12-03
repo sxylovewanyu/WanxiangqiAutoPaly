@@ -109,14 +109,20 @@ def card_art(
     return image.crop((left, top, max(left + 1, right), max(top + 1, bottom)))
 
 
-@functools.lru_cache(maxsize=4)
+@functools.lru_cache(maxsize=8)
 def _atlas(
     root: str = str(ATLAS_DIR),
+    include_talent: bool = False,
 ) -> tuple[tuple[tuple[str, str], ...], np.ndarray]:
-    """((种类, 牌名), 归一化后的主卡图向量矩阵)，只读一次。"""
+    """((种类, 牌名), 归一化后的主卡图向量矩阵)，只读一次。
+
+    ``include_talent=True`` 时把 ``图鉴/天赋牌`` 也纳入拟合——备战席上的
+    “镜像迷离”是天赋牌，商店/拍卖不需要它。
+    """
     entries: list[tuple[str, str]] = []
     rows: list[np.ndarray] = []
-    for kind, folder in ATLAS_SETS:
+    atlas_sets = ATLAS_SETS + ((("天赋牌", "天赋牌"),) if include_talent else ())
+    for kind, folder in atlas_sets:
         for path in sorted((Path(root) / folder).glob("*_主卡图.*")):
             name = path.stem.split("_")[1]
             art = Image.open(path).convert("RGB")
@@ -141,14 +147,18 @@ def _variants(small: np.ndarray) -> Iterable[np.ndarray]:
 
 
 def match_art(
-    image: Image.Image, *, min_score: float = MIN_SCORE
+    image: Image.Image,
+    *,
+    min_score: float = MIN_SCORE,
+    include_talent: bool = False,
 ) -> dict[str, Any]:
     """最像的那张牌。
 
     返回 ``kind``/``name``/``score``（低于 ``min_score`` 时 name 为 None）和
     第二像的 ``runner_kind``/``runner_name``/``runner_score``。
+    ``include_talent=True`` 时备战席的“镜像迷离”等天赋牌也参与拟合。
     """
-    entries, matrix = _atlas()
+    entries, matrix = _atlas(include_talent=include_talent)
     small = np.asarray(image.convert("RGB").resize(MATCH_SIZE), dtype=np.float32)
     best = np.full(len(entries), -1.0, dtype=np.float32)
     for variant in _variants(small):

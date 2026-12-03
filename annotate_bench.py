@@ -38,6 +38,10 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 
+from wanxiangqi_env import ensure_dependencies
+
+ensure_dependencies()
+
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
