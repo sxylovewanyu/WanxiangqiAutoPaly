@@ -2116,7 +2116,7 @@ def hand_click_y(config: dict[str, Any]) -> float:
 NO_DIALOG_USE_DELAY = 0.5
 # 拖到战场就生效、不会弹选择界面的牌：无穷镜像、万镜（棋手镜的秘技牌，
 # 随机复制场上 4 张英雄）。别的锦囊要等足 hand.use_delay 看对话框。
-NO_DIALOG_CARDS = ("无穷镜像", "万镜")
+NO_DIALOG_CARDS = ("无穷镜像", "万镜", "听天由命")
 
 
 def hand_use_delay(config: dict[str, Any]) -> float:

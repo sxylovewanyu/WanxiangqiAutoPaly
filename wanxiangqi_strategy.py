@@ -3403,6 +3403,8 @@ def _display_name(card: dict[str, Any]) -> str:
 # \u201c4\u9636\u6548\u679c\u9526\u56ca\u201d\u5728\u5907\u6218\u5e2d\u4e0a\u8eba\u4e86\u6574\u4e2a\u56de\u5408\uff09\u3002OCR \u5076\u5c14\u628a\u5f00\u5934\u7684\u4ef7\u9636\u6570\u5b57\u8bfb\u4e22
 # \uff08\u201c\u9636\u6548\u679c\u9526\u56ca\u201d\uff09\uff0c\u6240\u4ee5\u6570\u5b57\u53ef\u6709\u53ef\u65e0\u3002
 EFFECT_POUCH = re.compile(r"^(?:[1-5]?\u9636)?\u6548\u679c\u9526(?:\u56ca)?$")
+# \u76ee\u5f55\u91cc\u6ca1\u6709\u3001\u4f46\u786e\u8ba4\u662f\u201c\u76f4\u63a5\u4f7f\u7528\u578b\u9526\u56ca\u201d\u7684\u724c\uff1a\u62d6\u5230\u6218\u573a\u7acb\u5373\u751f\u6548\uff0c\u4e0d\u5f39\u9009\u62e9\u6846\u3002
+DIRECT_USE_EFFECT_NAMES = frozenset({"\u542c\u5929\u7531\u547d"})
 
 
 def _is_effect_pouch(text: str) -> bool:
@@ -3411,6 +3413,8 @@ def _is_effect_pouch(text: str) -> bool:
 
 def _is_effect_card(card: dict[str, Any]) -> bool:
     """\u5907\u6218\u5e2d\u4e0a\u8be5\u4e3b\u52a8\u4f7f\u7528\u7684\u9526\u56ca\u724c\uff08\u6548\u679c\u724c\u3001\u6d88\u8017\u7c7b\u5929\u8d4b\u724c\u3001\u9526\u56ca\u888b\uff09\u3002"""
+    if _name(card) in DIRECT_USE_EFFECT_NAMES:
+        return True
     if _is_effect_pouch(str(card.get("text") or "")):
         return True
     if _category(card) not in ("\u6548\u679c\u724c", "\u5929\u8d4b\u724c"):
@@ -3768,12 +3772,22 @@ def _new_bench_cards(
                 if art_score >= BENCH_ART_TRUST_SCORE:
                     result.append(art_card)
                 continue
+            if chosen.get("match") is None:
+                # 文字读得完整、只是目录里没这张牌（例如天赋“听天由命”）
+                # 时，图鉴分不高就不要拿它去换（会把听天由命换成移花接木、
+                # 5阶效果锦囊换成安琪拉）。
+                ocr_name = _name(chosen)
+                if len(ocr_name) >= 2 and art_score < BENCH_ART_TRUST_SCORE:
+                    result.append(chosen)
+                    continue
+                result.append(art_card)
+                continue
             override = same_kind and art_score >= BENCH_ART_TRUST_SCORE
             # OCR 已经精确对上目录时，图鉴分不够高就不推翻它
             # （“简易协作”被拟合成分数 0.56 的“古币”）。
             if chosen.get("catalog_exact") and art_score < 0.75:
                 override = False
-            if not chosen.get("match") or override:
+            if override:
                 result.append(art_card)
                 continue
         if chosen is not None:
@@ -3965,7 +3979,7 @@ PREVIEW_BLIND_SECONDS = 4.0
 TALENT_BLANK_POINT = (0.35, 0.12)
 TALENT_STUCK_SECONDS = 8.0
 # 选完天赋后的界面切换保护:这段时间内不再点第二张天赋。
-TALENT_CLICK_GUARD_SECONDS = 5.0
+TALENT_CLICK_GUARD_SECONDS = 2.0
 # 点完刷新后,商店要换牌:新牌摆好之前,这一帧的读数不能拿来决定"再刷一次"
 # 或者"买哪一格"。判断按**画面内容**做,不再干等固定秒数:记下点刷新时的
 # 卡图指纹,牌面确实变了、而且这一帧的四张牌都认得出(至多一张认不出、
@@ -5861,6 +5875,10 @@ class Player:
                 continue
             if hero_equipment_type(hero, strategy) in wanted:
                 ordered.append(hero)
+        if not ordered and card.get("direct_equip"):
+            # 成装/特殊装备没有职业配方限制：优先英雄不在场时，给任意一个
+            # 装备未满的场上英雄，别让“套娃枪”这类牌一直留在备战席。
+            ordered = sorted(on_field, key=lambda name: order.get(name, len(order)))
         if not ordered:
             return None, None
         pick = ordered[0]
@@ -5906,16 +5924,18 @@ class Player:
                 if _category(card) != "装备":
                     continue
                 item = index.get(wa.normalize(name))
-                if item is None or not wa.equipment_recipes(item):
+                if item is None:
                     continue
                 merged = dict(card)
                 merged["match"] = {"category": "装备", "item": item}
+                # 没有锻造配方的是成装/特殊装备（套娃枪等），直接拖到英雄身上。
+                merged["direct_equip"] = not wa.equipment_recipes(item)
                 found.append(merged)
                 continue
             if self._blocked(icon["name"]):
                 continue
             item = index.get(wa.normalize(icon["name"]))
-            if item is None or not wa.equipment_recipes(item):
+            if item is None:
                 continue
             merged = dict(card)
             merged["text"] = icon["name"]
@@ -5923,6 +5943,7 @@ class Player:
             merged["centre_y"] = icon["point"][1] * frame.view.height
             merged["match"] = {"category": "装备", "item": item}
             merged["art_score"] = icon["score"]
+            merged["direct_equip"] = not wa.equipment_recipes(item)
             found.append(merged)
         return found
 
@@ -5947,15 +5968,24 @@ class Player:
                 f"({target[0]:.2f}, {target[1]:.2f})"
                 + (f",目标 {hero}" if hero else "")
             )
-            try:
-                result = self.equip(frame, name, target, hero, card)
-            except (RuntimeError, ValueError) as exc:
-                self.talk(f"跳过这个位置:{exc}")
-                continue
+            direct = bool((card or {}).get("direct_equip")) and card is not None
+            if direct:
+                # 成装/特殊装备（套娃枪等）没有锻造四选一，直接拖到英雄身上。
+                self.use_bench_card(frame, card, name, target)
+                result = {"recipe": name, "hero": hero, "card": name}
+            else:
+                try:
+                    result = self.equip(frame, name, target, hero, card)
+                except (RuntimeError, ValueError) as exc:
+                    self.talk(f"跳过这个位置:{exc}")
+                    continue
             time.sleep(0.6)
             after = bench_cards(Frame(True, read_state=False), self.config)
-            if not any(_name(card) == name for card in after):
-                self.talk(f"策略3:{name} 已装上(成装按英雄类型选)")
+            if not any(_name(item_card) == name for item_card in after):
+                self.talk(
+                    f"策略3:{name} 已装上"
+                    + ("(直接穿戴)" if direct else "(成装按英雄类型选)")
+                )
                 if self.execute:
                     self.note_equipment(hero, result)
                     # 2026-12-02 用户要求:记录装备穿戴成功
@@ -6914,20 +6944,10 @@ class Player:
             self.talk(f"锦囊选择框:点击前验证失败,不是英雄选择框,取消本次选择({label})")
             return False
 
-        # 2026-12-02 用户提供的效果牌列表:只有这14种会弹出选择框。
-        EFFECT_CARDS_WITH_CHOICES = {
-            "1阶英雄兑换券", "吸纳人才", "2阶英雄兑换券", "3阶英雄兑换券",
-            "广纳良才", "4阶英雄兑换券", "乱世", "5阶英雄兑换券",
-            "求贤", "珍品宝库", "珍品宝箱", "精选武装",
-            "高阶招募战术", "四人同行"
-        }
-
-        # 验证:最近使用的效果牌必须在列表中
-        if hasattr(self, '_last_used_effect') and self._last_used_effect:
-            if self._last_used_effect not in EFFECT_CARDS_WITH_CHOICES:
-                self.talk(f"锦囊选择框:{self._last_used_effect} 不会弹出选择框,取消本次选择({label})")
-                return False
-
+        # 2026-12-04 删除“最近使用的效果牌必须在固定 14 张白名单里”的检查：
+        # 新效果牌（研读会/惊喜补贴/高级人才/加速成长/4阶英雄…）都会弹三选一，
+        # 白名单没收录时程序会把真实选择框当成误判，反复“取消选择”，画面
+        # 一直卡在三选一。现在只要候选可读、且不是商店页面就正常选择。
         self.talk(f"锦囊选择框:候选 {listing} → {label}({reason})")
         wa.set_action_context(f"第{max(1, self.rounds)}回合 锦囊选择")
         wa.click_action(
@@ -7225,17 +7245,12 @@ class Player:
                 continue
             cell = fixed.get(hero) or legacy.get(hero)
             if hero in must:
-                # 2026-11-30 用户反馈:明世隐已在场上但反复拖拽。加检测:已在场上就跳过。
-                # 2026-12-02 用户反馈:第4回合阿轲不上场。问题:镜像复制出的阿轲
-                # 是新牌,但因同名英雄已在场上被跳过。修复:同名英雄多张时应上场(合成升星)。
-                if hero in self.board.heroes:
-                    # 检查备战席是否有同名英雄多张(合成升星需要)
-                    same_name_count = sum(1 for c in cards if _name(c) == hero)
-                    if same_name_count <= 1:
-                        # 备战席只有1张(就是当前这张),不上场
-                        self._block(f"上阵{hero}", 15.0)
-                        continue
-                    # 多张同名英雄,继续上场(合成升星)
+                # 2026-12-05 修复“两张猪八戒后第三张不上场 / 阿轲一直在备战席”：
+                # 旧逻辑在“同名英雄已在场上”时，只要备战席同名牌只剩 1 张就
+                # 跳过 15 秒。但备战席这一张正是要拖上去**合成升星**的重复牌，
+                # 结果第三张猪八戒、第二张阿轲永远上不去。
+                # 现在只要备战席还有这张必拿英雄，就拖到它的固定席位（同格合成）；
+                # 重复拖拽由拖后核对 + 失败 3 秒封禁兜住。
                 where = f"(第{cell[0]}排第{cell[1]}列)" if cell else ""
                 self.talk(f"策略5:把必拿英雄 {hero} 拖到战场{where}")
                 if self.deploy_smart(
@@ -7247,7 +7262,8 @@ class Player:
                     self.deploy_remaining(frame, skip_count=len(cards))
                     return True
                 # 没拖成(第二帧没复现/没有空闲格/本回合拖够次数):
-                # 换下一张;都没有就落到后面的用牌/商店/装备步骤。
+                # 短暂封禁，避免同一帧序列反复拖同一张；再换下一张。
+                self._block(f"上阵{hero}", 3.0)
                 continue
             if cell is None:
                 cell = (extras.get(hero) or {}).get("cell")
@@ -8033,11 +8049,10 @@ class Player:
                 self.owner,
             )
             self._record_talent(choice, "按优先度")
-            # 选完会弹一张预览卡:与其下一帧等它出现再关(2026-11-29 用户
-            # 要求"选完当帧预点空白"),不如现在就点一下卡上方空地--预览
-            # 淡入后随即被关掉;点空了也没关系,prep 里还有预览关闭兜底。
+            # 2026-12-04 不再当帧预点空白：刚点完天赋时 ESC/空格会被游戏
+            # 当成“取消选择”，选中的天赋又被撤掉，画面停在三选一。预览页
+            # 由下一帧的 talent_preview_name 兜底关闭。
             self.talent_selected_at = time.time()
-            self.key(frame, "blank", "关闭天赋预览(预点)")
             return
         except RuntimeError as exc:
             options = wa.read_selection_options(
@@ -8062,7 +8077,6 @@ class Player:
             )
             self._record_talent(choice, "表外兜底")
             self.talent_selected_at = time.time()
-            self.key(frame, "blank", "关闭天赋预览(预点)")
 
     def _record_talent(
         self, choice: dict[str, Any] | None, note: str = ""
