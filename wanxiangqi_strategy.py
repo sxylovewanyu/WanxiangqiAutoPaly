@@ -5058,6 +5058,9 @@ class Player:
         # 每回合每名英雄已经拖过几次上阵:hero -> (回合, 次数),见
         # DEPLOY_TRIES_PER_ROUND。
         self.deploy_tries: dict[str, tuple[int, int]] = {}
+        # 上阵候选格的当前尝试序号；失败时只推进到下一个配置位置，不重扫棋盘。
+        self.deploy_position_attempts: dict[str, tuple[int, int]] = {}
+        self.deploy_position_skipped_rounds: set[tuple[int, str]] = set()
         # 本回合备战段开始时间(回合号变化时刷新;超时收手机制已删除)。
         self.prep_since: float = 0.0
         # 进入战斗那一刻的回合号(2026-11-30):战斗中特效常把顶栏"第N回合"
@@ -5659,6 +5662,54 @@ class Player:
         round_number, tries = self.deploy_tries.get(hero, (None, 0))
         return round_number == self.rounds and tries >= DEPLOY_TRIES_PER_ROUND
 
+    def _deploy_position_skipped(self, hero: str) -> bool:
+        return (self.rounds, hero) in self.deploy_position_skipped_rounds
+
+    def _next_deploy_cell(
+        self, hero: str, preferred: tuple[int, int] | None = None
+    ) -> tuple[int, int] | None:
+        """选择当前候选格；只读内存棋盘记录，不额外识别画面。"""
+        if self._deploy_position_skipped(hero):
+            return None
+        candidates = deploy_position_candidates(hero, preferred)
+        round_number, index = self.deploy_position_attempts.get(
+            hero, (self.rounds, 0)
+        )
+        if round_number != self.rounds:
+            index = 0
+        occupied = self.board.occupied()
+        for candidate_index in range(index, len(candidates)):
+            cell = candidates[candidate_index]
+            owner = occupied.get(cell)
+            if owner is not None and owner != hero:
+                continue
+            self.deploy_position_attempts[hero] = (
+                self.rounds,
+                candidate_index,
+            )
+            return cell
+        return None
+
+    def _advance_deploy_position(self, hero: str, failed_cell: tuple[int, int]) -> None:
+        candidates = deploy_position_candidates(hero)
+        round_number, index = self.deploy_position_attempts.get(
+            hero, (self.rounds, 0)
+        )
+        if round_number != self.rounds:
+            index = 0
+        next_index = index + 1
+        if next_index < len(candidates):
+            self.deploy_position_attempts[hero] = (self.rounds, next_index)
+            row, column = candidates[next_index]
+            self.talk(
+                f"上阵位置失败:{hero} 第{failed_cell[0]}排第{failed_cell[1]}列未生效，"
+                f"直接尝试候选位{next_index + 1}（第{row}排第{column}列）"
+            )
+            return
+        self.deploy_position_attempts.pop(hero, None)
+        self.deploy_position_skipped_rounds.add((self.rounds, hero))
+        self.talk(f"上阵失败:{hero} 三个候选位置均未生效，本回合跳过该英雄")
+
     def _effect_use_capped(self, name: str) -> bool:
         """这一回合是否该停止再用这张锦囊。
 
@@ -5789,17 +5840,8 @@ class Player:
         *,
         bench_snapshot: tuple[str, ...] | None = None,
     ) -> bool:
-        """智能上阵(2026-11-30 用户策略):上阵失败时自动处理。
-
-        1. **场上满员**:卖优先度更低的英雄腾位;没更低的就直接卖这只;
-        2. **目标位被占**:占位的是低优先度就挪到别处,否则上阵英雄另找位置。
-
-        ``bench_snapshot`` 是这一帧已经读过的备战席牌名。调用方手头有
-        ``bench_cards`` 结果时传进来，拖拽后就不用再 OCR 一遍（每次约
-        0.17 秒，冷启动更久），拖拽动作的迟滞会明显减小。
-        """
-        # 先试直接上阵(fixed 用位置参数传,detail 用关键字,兼容测试 mock)
-        ok = self.deploy_hero(
+        """执行当前候选位；失败后由 watcher 直接切换下一个候选位。"""
+        return self.deploy_hero(
             frame,
             card,
             hero,
@@ -5807,107 +5849,6 @@ class Player:
             detail=detail,
             bench_snapshot=bench_snapshot,
         )
-        if ok:
-            return True
-
-        # 上阵失败:分析原因
-        priority_order = hero_priority_order()
-        try:
-            hero_rank = priority_order.index(hero)
-        except ValueError:
-            hero_rank = len(priority_order)
-
-        # 1. 检查是否满员(没有空闲格)
-        rows, columns = self.battlefield_shape()
-        free = self.board.free_cell(rows, columns, self.reserved_cells())
-        if free is None:
-            # 场上满员:找优先度最低的英雄卖掉
-            lowest_hero = None
-            lowest_rank = -1
-            for name, board_hero in self.board.heroes.items():
-                if name == hero:  # 2026-12-02 删除 seen 检查
-                    continue
-                try:
-                    rank = priority_order.index(name)
-                except ValueError:
-                    rank = len(priority_order)
-                if rank > hero_rank and rank > lowest_rank:
-                    lowest_hero, lowest_rank = name, rank
-            if lowest_hero is not None:
-                # 卖掉优先度更低的,腾位
-                board_hero = self.board.heroes[lowest_hero]
-                cell = (board_hero.row, board_hero.column)
-                self.talk(
-                    f"策略:场上满员,卖掉优先度更低的 {lowest_hero}"
-                    f"(第{cell[0]}排第{cell[1]}列)给 {hero} 腾位"
-                )
-                try:
-                    self.sell_field_hero(frame, lowest_hero, cell)
-                except StaleFieldRecord as exc:
-                    self.board.remove(lowest_hero)
-                    self.board.save(BOARD_STATE_PATH, self.rounds)
-                    self.talk(f"棋盘记录过期:{exc}，已从棋盘状态移除")
-                except RuntimeError as exc:
-                    self._block(f"卖场上{lowest_hero}", 15.0)
-                    self.talk(f"跳过出售:{exc}")
-                else:
-                    self.board.remove(lowest_hero)
-                    self.board.save(BOARD_STATE_PATH, self.rounds)
-                    self.talk(f"棋盘:{lowest_hero} 已出售(腾位)")
-                    # 下一帧再上阵 hero
-                    return False
-            else:
-                # 没有更低优先度的,直接卖掉这只
-                self.talk(f"策略:场上满员且无更低优先度英雄,直接出售 {hero}")
-                try:
-                    self.sell_bench_card(frame, card, hero)
-                except RuntimeError as exc:
-                    self.unsellable.add(hero)
-                    self.talk(f"跳过出售:{exc}")
-                else:
-                    return True
-            return False
-
-        # 2. 目标位被占:检查占位者优先度
-        cell = fixed or fixed_cells().get(hero) or deploy_cells().get(hero)
-        if cell is not None:
-            occupied_by = None
-            for name, board_hero in self.board.heroes.items():
-                # 2026-12-02 用户反馈:阿轲×5 只上场了2张。
-                # 问题:同名英雄也占用位置,但 name != hero 判断为 False,没有触发挪位。
-                # 修复:同名英雄也要检查位置占用,分配相邻位置。
-                if board_hero.cell == cell and (name != hero or name == hero):
-                    occupied_by = name
-                    break
-            if occupied_by is not None:
-                try:
-                    occupier_rank = priority_order.index(occupied_by)
-                except ValueError:
-                    occupier_rank = len(priority_order)
-                if occupier_rank > hero_rank or occupied_by == hero:
-                    # 占位者优先度低:挪到别处
-                    # 2026-12-02 同名英雄也是:同名多张应该放到相邻位置(合成升星)
-                    target_free = self.board.free_cell(rows, columns, self.reserved_cells())
-                    if target_free is not None:
-                        self.talk(
-                            f"策略:{hero} 的目标位被低优先度的 {occupied_by} 占住,"
-                            f"把 {occupied_by} 挪到第{target_free[0]}排第{target_free[1]}列"
-                        )
-                        # 移动占位者到新位置(只更新棋盘记录,不拖拽--
-                        # 实机拖拽挪位复杂,先记录意图,下帧自然重新选位)
-                        board_hero = self.board.heroes[occupied_by]
-                        board_hero.row, board_hero.column = target_free
-                        self.board.save(BOARD_STATE_PATH, self.rounds)
-                        return False
-                else:
-                    # 占位者优先度高:另找位置
-                    self.talk(
-                        f"策略:{hero} 的目标位被更高优先度的 {occupied_by} 占住,"
-                        "另找位置"
-                    )
-                    # deploy_point 已经处理了(返回空闲格),调用一次
-                    return self.deploy_hero(frame, card, hero, None, detail=detail)
-        return False
 
     def deploy_hero(
         self,
