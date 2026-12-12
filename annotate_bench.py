@@ -805,15 +805,17 @@ class _VisionServer:
             readings[stem] = text
 
     def close(self) -> None:
+        # 不要先关 stdin：助手卡在长 OCR 请求时管道可能写满，
+        # stdin.close() 会一直阻塞（实机新局清理曾因此卡 4 分钟）。
+        # 清理阶段直接 kill，再短暂等它退出。
         try:
-            if self.process.stdin is not None:
-                self.process.stdin.close()
+            self.process.kill()
         except OSError:
             pass
         try:
             self.process.wait(timeout=1)
         except subprocess.TimeoutExpired:
-            self.process.kill()
+            pass
 
 
 # 常驻助手池（2026-11-29 时延分析）：一次多裁剪的 OCR（备战席三段窗、

@@ -45,6 +45,7 @@ from typing import Any, Iterable
 
 from PIL import Image, ImageDraw
 
+import wanxiangqi_action_api as act
 import wanxiangqi_actions as wa
 import wanxiangqi_strategy as ws
 
@@ -283,12 +284,12 @@ class Calibration:
         if not self.execute:
             self.say(f"演练：点击{label}（x={point[0]:.3f}, y={point[1]:.3f}）")
             return
-        wa.click_action(
+        act.click(
             self._rect(),
             point,
             f"校准：{label}",
-            True,
-            self.owner,
+            execute=True,
+            owner=self.owner,
             detail=detail,
         )
 
@@ -310,28 +311,27 @@ class Calibration:
     ) -> None:
         """把 ``start``（归一化）处的英雄拖到 ``end``（归一化）。"""
         rect = self._rect()
-        start_point = wa.normalized_point(rect, *start)
-        end_point = wa.normalized_point(rect, *end)
         if not self.execute:
             self.say(
                 f"演练：拖拽{label} ({start[0]:.3f},{start[1]:.3f}) → "
                 f"({end[0]:.3f},{end[1]:.3f})"
             )
             return
-        wa._require_on_game(start_point, self.owner, f"校准：拖拽{label}")
-        wa._require_on_game(end_point, self.owner, f"校准：{label}的落点")
+        start_point = wa.normalized_point(rect, *start)
+        end_point = wa.normalized_point(rect, *end)
         suffix = f"（{detail}）" if detail else ""
-        wa.record_command(
-            f"校准：拖拽 {label} ({start_point[0]:.0f},{start_point[1]:.0f}) → "
-            f"({end_point[0]:.0f},{end_point[1]:.0f}){suffix}"
-        )
-        wa._mouse(
-            "drag",
-            round(start_point[0]),
-            round(start_point[1]),
-            round(end_point[0]),
-            round(end_point[1]),
-            f"{wa.DRAG_SECONDS:.2f}",
+        act.drag(
+            rect,
+            start,
+            end,
+            f"校准：拖拽{label}",
+            execute=True,
+            owner=self.owner,
+            record=(
+                f"校准：拖拽 {label} ({start_point[0]:.0f},{start_point[1]:.0f}) → "
+                f"({end_point[0]:.0f},{end_point[1]:.0f}){suffix}"
+            ),
+            detail=detail,
         )
 
     def drag_bench_card(
@@ -377,7 +377,6 @@ class Calibration:
             battle, bench_top = self.battle_started(frame.view)
             if state == ws.STATE_PREP and not battle and rounds is not None:
                 # 战斗回放/特效会盖在备战画面上：连拍两帧，血条数量一致才动手。
-                time.sleep(0.8)
                 again = self.capture()
                 again_rounds, again_state, _ = self.state_of(again.view)
                 again_battle, _ = self.battle_started(again.view)
@@ -402,7 +401,6 @@ class Calibration:
                     f"等了 {self.wait_seconds:.0f} 秒仍不是可以校准的备战画面"
                     f"（当前 {label}）；请在备战阶段、商店已收起时重跑。"
                 )
-            time.sleep(0.3)
 
     # -- 第 1 步：买一个英雄 ----------------------------------------------
     def shop_open(self, frame: ws.Frame) -> bool:
@@ -416,7 +414,6 @@ class Calibration:
         self.click(point, "展开商店")
         deadline = time.time() + 6.0
         while time.time() < deadline:
-            time.sleep(0.6)
             frame = self.capture()
             if self.shop_open(frame):
                 self.say("商店已展开")
@@ -489,7 +486,6 @@ class Calibration:
             return frame, choice["name"]
         deadline = time.time() + 5.0
         while time.time() < deadline:
-            time.sleep(0.6)
             frame = self.capture()
             if self.find_bench_hero(frame, choice["name"]) is not None:
                 self.say(f"已买入 {choice['name']}（在备战席上）")
@@ -511,7 +507,6 @@ class Calibration:
             self.click(point, "关闭商店" if attempt == 1 else "点空白关闭商店")
             deadline = time.time() + 3.0
             while time.time() < deadline:
-                time.sleep(0.5)
                 frame = self.capture()
                 if not self.shop_open(frame):
                     self.say("商店已关闭")
@@ -530,7 +525,6 @@ class Calibration:
             heroes = self.field_heroes(frame.view)
             if not heroes:
                 # 再拍一帧确认：血条消失需要一点点动画时间。
-                time.sleep(0.5)
                 again = self.capture()
                 if not self.field_heroes(again.view):
                     self.say("场上已经没有英雄")
@@ -554,7 +548,6 @@ class Calibration:
                     self.say(f"已出售一名场上英雄（拖到{side}侧出售区）")
                     # 刚卖掉的那只血条还会淡出几帧：别拿旧坐标去拖下一只，
                     # 等动画结束重新截一张再找剩下的英雄。
-                    time.sleep(0.6)
                     frame = self.capture()
                     sold = True
                     break

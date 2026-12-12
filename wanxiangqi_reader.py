@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import functools
 import hashlib
 import json
 import os
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+from wanxiangqi_timing import timed
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from io import BytesIO
@@ -94,7 +96,14 @@ def normalize(text: str) -> str:
     return re.sub(r"[^\w㐀-鿿]", "", text).lower()
 
 
+@functools.lru_cache(maxsize=1)
 def load_catalogs() -> dict[str, list[dict[str, Any]]]:
+    """卡牌目录只解析一次，全程复用（文件是静态的）。
+
+    以前每次调用都重新 json.loads 一遍；``_INDEX_CACHE`` 又按
+    ``id(catalogs)`` 缓存索引，会一直攥住每一份新目录，长时间运行会
+    积累内存。现在全局只有一份目录，缓存键也稳定。
+    """
     catalogs: dict[str, list[dict[str, Any]]] = {}
     for category, path in DATA_FILES.items():
         try:
@@ -244,6 +253,68 @@ def bench_row_layout(image: Image.Image) -> dict[str, Any] | None:
     }
 
 
+# 2026-12-08 用户提供 0~14 张卡的真值标注（config/bench_hand_cards.json，
+# 2048×1281 归一化）。实测对照（233432 帧，7 张含秘技卡）：普通卡的槽位
+# 与真值分毫不差；秘技卡（无穷镜像等）比普通卡宽、向左溢出约 50px，
+# 但相邻卡槽位置不变，真值槽中心仍落在卡面上，可直接用作点击/拖拽中心。
+BENCH_GT_PATH = ROOT / "config" / "bench_hand_cards.json"
+_BENCH_GT_CACHE: dict[int, list[tuple[float, float, float, float]]] | None = None
+
+
+def bench_gt_table() -> dict[int, list[tuple[float, float, float, float]]]:
+    """0~14 张卡的真值卡位（归一化 xyxy），按卡数索引；文件缺失时返回空。"""
+    global _BENCH_GT_CACHE
+    if _BENCH_GT_CACHE is None:
+        table: dict[int, list[tuple[float, float, float, float]]] = {}
+        try:
+            data = json.loads(BENCH_GT_PATH.read_text(encoding="utf-8"))
+            if isinstance(data.get("rows"), list):
+                # 2026-12-08 新标注格式：rows[].cards[].bbox_xyxy_normalized
+                for row in data["rows"]:
+                    count = int(row.get("card_count", -1))
+                    boxes = []
+                    for card in row.get("cards", []):
+                        bbox = card.get("bbox_xyxy_normalized")
+                        if bbox is None:
+                            bbox = card.get("normalized_bbox")
+                        if bbox is None:
+                            continue
+                        boxes.append(tuple(float(v) for v in bbox[:4]))
+                    boxes.sort(key=lambda box: box[0])
+                    table[count] = boxes
+                # 没标注 0 张的图片，但“0 张 = 没有卡位”是确定的。
+                table.setdefault(0, [])
+            else:
+                # 旧标注格式：images[].cards[].normalized_bbox / bbox
+                for entry in data.get("images", []):
+                    count = int(entry.get("card_count", -1))
+                    size = entry.get("image_size") or [
+                        float(data["image_size"]["width"]),
+                        float(data["image_size"]["height"]),
+                    ]
+                    boxes = []
+                    for card in entry.get("cards", []):
+                        bbox = card.get("normalized_bbox") or [
+                            card["bbox"][0] / size[0],
+                            card["bbox"][1] / size[1],
+                            card["bbox"][2] / size[0],
+                            card["bbox"][3] / size[1],
+                        ]
+                        boxes.append(tuple(float(value) for value in bbox[:4]))
+                    boxes.sort(key=lambda box: box[0])
+                    table[count] = boxes
+        except (OSError, ValueError, KeyError, TypeError):
+            table = {}
+        _BENCH_GT_CACHE = table
+    return _BENCH_GT_CACHE
+
+
+def bench_gt_slots(count: int) -> list[tuple[float, float, float, float]] | None:
+    """``count`` 张卡时的真值卡位（归一化 xyxy）；没有真值时返回 None。"""
+    boxes = bench_gt_table().get(int(count))
+    return list(boxes) if boxes else None
+
+
 def detect_bench_slots(
     image: Image.Image, search_region: dict[str, Any] | None = None
 ) -> list[dict[str, Any]]:
@@ -255,10 +326,28 @@ def detect_bench_slots(
     layout = bench_row_layout(image)
     if not layout or layout["count"] <= 0:
         return []
+    count = int(layout["count"])
     slots: list[dict[str, Any]] = []
+    gt = bench_gt_slots(count)
+    if gt:
+        # 真值卡位优先：普通卡槽位与真值一致，秘技卡只是向左溢出渲染，
+        # 槽中心仍可用。真值缺失（0 张/文件损坏）时退回均分模型。
+        for index, (x0, y0, x1, y1) in enumerate(gt):
+            x, y, card_width, height = x0, y0, x1 - x0, y1 - y0
+            slots.append(
+                {
+                    "name": f"备战区牌位 {index + 1}",
+                    "xywh": [x, y, card_width, height],
+                    "name_region": {
+                        "name": f"备战区牌位 {index + 1} 名称",
+                        "xywh": [x, BENCH_NAME_Y, card_width, BENCH_NAME_HEIGHT],
+                    },
+                }
+            )
+        return slots
     card_width = float(layout["width"])
     left = float(layout["left"])
-    for index in range(int(layout["count"])):
+    for index in range(count):
         x = left + index * card_width
         slots.append(
             {
@@ -1136,7 +1225,10 @@ def _refresh_count_tasks(
             continue
         if not 0.07 * crop.height <= height <= 0.16 * crop.height:
             continue
-        if not 0.015 * crop.width <= width <= 0.09 * crop.width:
+        # 宽度上限按按钮区域相对值算时，区域一收紧（刷新按钮改成圆形按钮
+        # 的精确框），“4”这种宽数字会被 0.09 卡掉，免费刷新次数读成 0。
+        # 放宽到 0.16，仍能排除圆形描边/文字行这些更宽的形状。
+        if not 0.015 * crop.width <= width <= 0.16 * crop.width:
             continue
         if height < width * 0.8 or area < 25:
             continue
@@ -1845,9 +1937,6 @@ def capture_view(
 def _screencapture(output: Path, after: float) -> float:
     if shutil.which("screencapture") is None:
         raise RuntimeError("未找到 macOS screencapture 命令；请在 macOS 上运行实时截图。")
-    delay = after - monotonic_shared()
-    if delay > 0:
-        time.sleep(delay)
     result = subprocess.run(
         ["screencapture", "-x", "-m", str(output)],
         capture_output=True,
@@ -1857,7 +1946,6 @@ def _screencapture(output: Path, after: float) -> float:
     if "could not create image from display" in detail:
         # 另一路截图（常驻助手/系统截图）正占着屏幕时会这样报，隔一下再来一次
         # 就好；权限被收回时两次都会失败，照常抛错。
-        time.sleep(0.2)
         result = subprocess.run(
             ["screencapture", "-x", "-m", str(output)],
             capture_output=True,
@@ -2014,13 +2102,29 @@ def main() -> int:
             )
             if args.once:
                 return 0
-            time.sleep(max(0, args.interval - (time.monotonic() - scan_started)))
     except KeyboardInterrupt:
         print("\n已停止识别。")
         return 0
     except (OSError, RuntimeError, KeyError, ValueError) as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return 1
+
+
+# OCR 和屏幕解析的分段计时；批次、Tesseract 单任务和整屏解析分别可见。
+for _timed_name, _timed_label in {
+    "_run_tesseract": "Tesseract单任务",
+    "ocr_tasks": "OCR任务批次",
+    "recognize_shop_names": "商店卡名识别",
+    "read_shop_price": "商店价格识别",
+    "read_player_number": "玩家数字识别",
+    "read_upgrade_pill": "升级按钮识别",
+    "describe_screen": "整屏文字识别与卡牌匹配",
+}.items():
+    if callable(globals().get(_timed_name)):
+        _threshold = 0.0 if _timed_name in {"_run_tesseract", "ocr_tasks"} else 0.02
+        globals()[_timed_name] = timed(_timed_label, threshold=_threshold)(
+            globals()[_timed_name]
+        )
 
 
 if __name__ == "__main__":

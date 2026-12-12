@@ -10,6 +10,7 @@ from PIL import Image
 import numpy as np
 import cv2
 import time
+from wanxiangqi_timing import timed
 
 
 class PageState(Enum):
@@ -85,7 +86,7 @@ class StateResult:
                           PageState.TALENT, PageState.SHOP_OPEN, PageState.SHOP_CLOSED]:
             return "ingame"
         elif self.state in [PageState.MATCHING, PageState.LOADING,
-                           PageState.SETTLEMENT, PageState.CHARACTER_SELECT]:
+                           PageState.CHARACTER_SELECT] or self.state.value.startswith("局外·"):
             return "outside"
         else:
             return "unknown"
@@ -578,8 +579,31 @@ class StateDetector:
         try:
             from wanxiangqi_strategy import read_round
             data.round_number = read_round(view)
-        except:
+        except Exception:
             pass
+
+        if state in {
+            PageState.PREP, PageState.BATTLE, PageState.AUCTION,
+            PageState.SHOP_OPEN, PageState.SHOP_CLOSED,
+        }:
+            strategy_level = getattr(self.strategy, "level", None)
+            if isinstance(strategy_level, int) and strategy_level > 0:
+                data.level = strategy_level
+            elif data.shop_expanded:
+                try:
+                    from wanxiangqi_strategy import read_shop_odds
+                    data.level = read_shop_odds(view)
+                except Exception:
+                    pass
+
+            try:
+                import wanxiangqi_actions as wa
+                config = getattr(self.strategy, "config", None)
+                if not isinstance(config, dict):
+                    config = wa.load_config()
+                data.energy = wa.read_energy(view, config)
+            except Exception:
+                pass
 
         # ============ 读取场上英雄 ============
         if data.shop_expanded:
@@ -606,10 +630,6 @@ class StateDetector:
                 from wanxiangqi_strategy import free_refresh_count
                 data.free_refresh_count = free_refresh_count(view)
 
-                # 读取能量
-                from wanxiangqi_strategy import read_energy
-                data.energy = read_energy(view)
-
             except:
                 pass
         else:
@@ -624,6 +644,10 @@ class StateDetector:
             data.bench_cards = bench_hero_order(view)
         except:
             pass
+
+        data.data_available["energy"] = data.energy is not None
+        data.data_available["level"] = data.level is not None
+        data.data_available["round_number"] = data.round_number is not None
 
         return data
 
@@ -703,5 +727,8 @@ def wait_for_state(target_state: PageState,
         result = detect_page_state(view, strategy)
         if result.state == target_state:
             return True
-        time.sleep(0.5)
     return False
+
+
+detect_page_state = timed("页面状态识别")(detect_page_state)
+wait_for_state = timed("等待页面状态")(wait_for_state)

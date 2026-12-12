@@ -301,7 +301,7 @@ Task { @MainActor in
         let config = SCStreamConfiguration()
         config.width = Int((window.frame.width * scale).rounded())
         config.height = Int((window.frame.height * scale).rounded())
-        config.minimumFrameInterval = CMTime(value: 1, timescale: 10)
+        config.minimumFrameInterval = CMTime(value: 1, timescale: 20)
         config.showsCursor = false
         config.queueDepth = 3
         // 固定 BGRA：变化检测按 4 字节/像素采样，不猜像素格式。

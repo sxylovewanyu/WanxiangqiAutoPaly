@@ -1,0 +1,2609 @@
+{
+ "dataset": "bench_hand_cards_no_skill",
+ "coordinate_system": "normalized_xyxy_0_to_1 (x/y relative to 2048x1281)",
+ "image_size": [
+  2048,
+  1281
+ ],
+ "card_y_band": {
+  "absolute": [
+   1140,
+   1279
+  ],
+  "normalized": [
+   0.88993,
+   0.998439
+  ],
+  "height_px": 139
+ },
+ "model_params": {
+  "full_card_width_px": 155,
+  "other_width_unfolded_px": 148,
+  "cap_count": 10
+ },
+ "rows": [
+  {
+   "screenshot_index": 1,
+   "card_count": 1,
+   "row_bounds_normalized": [
+    0.476562,
+    0.88993,
+    0.552246,
+    0.998439
+   ],
+   "cards": [
+    {
+     "card_index": 1,
+     "crop_file": "01_card_01.png",
+     "bbox_xyxy_normalized": [
+      0.476562,
+      0.88993,
+      0.552246,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.514404,
+      0.944184,
+      0.075684,
+      0.108509
+     ],
+     "width_normalized": 0.075684,
+     "bbox_xyxy_absolute": [
+      976,
+      1140,
+      1131,
+      1279
+     ]
+    }
+   ]
+  },
+  {
+   "screenshot_index": 2,
+   "card_count": 2,
+   "row_bounds_normalized": [
+    0.44043,
+    0.88993,
+    0.588379,
+    0.998439
+   ],
+   "cards": [
+    {
+     "card_index": 1,
+     "crop_file": "02_card_01.png",
+     "bbox_xyxy_normalized": [
+      0.44043,
+      0.88993,
+      0.512695,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.476562,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      902,
+      1140,
+      1050,
+      1279
+     ]
+    },
+    {
+     "card_index": 2,
+     "crop_file": "02_card_02.png",
+     "bbox_xyxy_normalized": [
+      0.512695,
+      0.88993,
+      0.588379,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.550537,
+      0.944184,
+      0.075684,
+      0.108509
+     ],
+     "width_normalized": 0.075684,
+     "bbox_xyxy_absolute": [
+      1050,
+      1140,
+      1205,
+      1279
+     ]
+    }
+   ]
+  },
+  {
+   "screenshot_index": 3,
+   "card_count": 3,
+   "row_bounds_normalized": [
+    0.404297,
+    0.88993,
+    0.624512,
+    0.998439
+   ],
+   "cards": [
+    {
+     "card_index": 1,
+     "crop_file": "03_card_01.png",
+     "bbox_xyxy_normalized": [
+      0.404297,
+      0.88993,
+      0.476562,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.44043,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      828,
+      1140,
+      976,
+      1279
+     ]
+    },
+    {
+     "card_index": 2,
+     "crop_file": "03_card_02.png",
+     "bbox_xyxy_normalized": [
+      0.476562,
+      0.88993,
+      0.548828,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.512695,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      976,
+      1140,
+      1124,
+      1279
+     ]
+    },
+    {
+     "card_index": 3,
+     "crop_file": "03_card_03.png",
+     "bbox_xyxy_normalized": [
+      0.548828,
+      0.88993,
+      0.624512,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.58667,
+      0.944184,
+      0.075684,
+      0.108509
+     ],
+     "width_normalized": 0.075684,
+     "bbox_xyxy_absolute": [
+      1124,
+      1140,
+      1279,
+      1279
+     ]
+    }
+   ]
+  },
+  {
+   "screenshot_index": 4,
+   "card_count": 4,
+   "row_bounds_normalized": [
+    0.368164,
+    0.88993,
+    0.660645,
+    0.998439
+   ],
+   "cards": [
+    {
+     "card_index": 1,
+     "crop_file": "04_card_01.png",
+     "bbox_xyxy_normalized": [
+      0.368164,
+      0.88993,
+      0.44043,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.404297,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      754,
+      1140,
+      902,
+      1279
+     ]
+    },
+    {
+     "card_index": 2,
+     "crop_file": "04_card_02.png",
+     "bbox_xyxy_normalized": [
+      0.44043,
+      0.88993,
+      0.512695,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.476562,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      902,
+      1140,
+      1050,
+      1279
+     ]
+    },
+    {
+     "card_index": 3,
+     "crop_file": "04_card_03.png",
+     "bbox_xyxy_normalized": [
+      0.512695,
+      0.88993,
+      0.584961,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.548828,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      1050,
+      1140,
+      1198,
+      1279
+     ]
+    },
+    {
+     "card_index": 4,
+     "crop_file": "04_card_04.png",
+     "bbox_xyxy_normalized": [
+      0.584961,
+      0.88993,
+      0.660645,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.622803,
+      0.944184,
+      0.075684,
+      0.108509
+     ],
+     "width_normalized": 0.075684,
+     "bbox_xyxy_absolute": [
+      1198,
+      1140,
+      1353,
+      1279
+     ]
+    }
+   ]
+  },
+  {
+   "screenshot_index": 5,
+   "card_count": 5,
+   "row_bounds_normalized": [
+    0.332031,
+    0.88993,
+    0.696777,
+    0.998439
+   ],
+   "cards": [
+    {
+     "card_index": 1,
+     "crop_file": "05_card_01.png",
+     "bbox_xyxy_normalized": [
+      0.332031,
+      0.88993,
+      0.404297,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.368164,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      680,
+      1140,
+      828,
+      1279
+     ]
+    },
+    {
+     "card_index": 2,
+     "crop_file": "05_card_02.png",
+     "bbox_xyxy_normalized": [
+      0.404297,
+      0.88993,
+      0.476562,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.44043,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      828,
+      1140,
+      976,
+      1279
+     ]
+    },
+    {
+     "card_index": 3,
+     "crop_file": "05_card_03.png",
+     "bbox_xyxy_normalized": [
+      0.476562,
+      0.88993,
+      0.548828,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.512695,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      976,
+      1140,
+      1124,
+      1279
+     ]
+    },
+    {
+     "card_index": 4,
+     "crop_file": "05_card_04.png",
+     "bbox_xyxy_normalized": [
+      0.548828,
+      0.88993,
+      0.621094,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.584961,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      1124,
+      1140,
+      1272,
+      1279
+     ]
+    },
+    {
+     "card_index": 5,
+     "crop_file": "05_card_05.png",
+     "bbox_xyxy_normalized": [
+      0.621094,
+      0.88993,
+      0.696777,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.658936,
+      0.944184,
+      0.075684,
+      0.108509
+     ],
+     "width_normalized": 0.075684,
+     "bbox_xyxy_absolute": [
+      1272,
+      1140,
+      1427,
+      1279
+     ]
+    }
+   ]
+  },
+  {
+   "screenshot_index": 6,
+   "card_count": 6,
+   "row_bounds_normalized": [
+    0.295898,
+    0.88993,
+    0.73291,
+    0.998439
+   ],
+   "cards": [
+    {
+     "card_index": 1,
+     "crop_file": "06_card_01.png",
+     "bbox_xyxy_normalized": [
+      0.295898,
+      0.88993,
+      0.368164,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.332031,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      606,
+      1140,
+      754,
+      1279
+     ]
+    },
+    {
+     "card_index": 2,
+     "crop_file": "06_card_02.png",
+     "bbox_xyxy_normalized": [
+      0.368164,
+      0.88993,
+      0.44043,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.404297,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      754,
+      1140,
+      902,
+      1279
+     ]
+    },
+    {
+     "card_index": 3,
+     "crop_file": "06_card_03.png",
+     "bbox_xyxy_normalized": [
+      0.44043,
+      0.88993,
+      0.512695,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.476562,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      902,
+      1140,
+      1050,
+      1279
+     ]
+    },
+    {
+     "card_index": 4,
+     "crop_file": "06_card_04.png",
+     "bbox_xyxy_normalized": [
+      0.512695,
+      0.88993,
+      0.584961,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.548828,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      1050,
+      1140,
+      1198,
+      1279
+     ]
+    },
+    {
+     "card_index": 5,
+     "crop_file": "06_card_05.png",
+     "bbox_xyxy_normalized": [
+      0.584961,
+      0.88993,
+      0.657227,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.621094,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      1198,
+      1140,
+      1346,
+      1279
+     ]
+    },
+    {
+     "card_index": 6,
+     "crop_file": "06_card_06.png",
+     "bbox_xyxy_normalized": [
+      0.657227,
+      0.88993,
+      0.73291,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.695068,
+      0.944184,
+      0.075684,
+      0.108509
+     ],
+     "width_normalized": 0.075684,
+     "bbox_xyxy_absolute": [
+      1346,
+      1140,
+      1501,
+      1279
+     ]
+    }
+   ]
+  },
+  {
+   "screenshot_index": 7,
+   "card_count": 7,
+   "row_bounds_normalized": [
+    0.259766,
+    0.88993,
+    0.769043,
+    0.998439
+   ],
+   "cards": [
+    {
+     "card_index": 1,
+     "crop_file": "07_card_01.png",
+     "bbox_xyxy_normalized": [
+      0.259766,
+      0.88993,
+      0.332031,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.295898,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      532,
+      1140,
+      680,
+      1279
+     ]
+    },
+    {
+     "card_index": 2,
+     "crop_file": "07_card_02.png",
+     "bbox_xyxy_normalized": [
+      0.332031,
+      0.88993,
+      0.404297,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.368164,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      680,
+      1140,
+      828,
+      1279
+     ]
+    },
+    {
+     "card_index": 3,
+     "crop_file": "07_card_03.png",
+     "bbox_xyxy_normalized": [
+      0.404297,
+      0.88993,
+      0.476562,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.44043,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      828,
+      1140,
+      976,
+      1279
+     ]
+    },
+    {
+     "card_index": 4,
+     "crop_file": "07_card_04.png",
+     "bbox_xyxy_normalized": [
+      0.476562,
+      0.88993,
+      0.548828,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.512695,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      976,
+      1140,
+      1124,
+      1279
+     ]
+    },
+    {
+     "card_index": 5,
+     "crop_file": "07_card_05.png",
+     "bbox_xyxy_normalized": [
+      0.548828,
+      0.88993,
+      0.621094,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.584961,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      1124,
+      1140,
+      1272,
+      1279
+     ]
+    },
+    {
+     "card_index": 6,
+     "crop_file": "07_card_06.png",
+     "bbox_xyxy_normalized": [
+      0.621094,
+      0.88993,
+      0.693359,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.657227,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      1272,
+      1140,
+      1420,
+      1279
+     ]
+    },
+    {
+     "card_index": 7,
+     "crop_file": "07_card_07.png",
+     "bbox_xyxy_normalized": [
+      0.693359,
+      0.88993,
+      0.769043,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.731201,
+      0.944184,
+      0.075684,
+      0.108509
+     ],
+     "width_normalized": 0.075684,
+     "bbox_xyxy_absolute": [
+      1420,
+      1140,
+      1575,
+      1279
+     ]
+    }
+   ]
+  },
+  {
+   "screenshot_index": 8,
+   "card_count": 8,
+   "row_bounds_normalized": [
+    0.223633,
+    0.88993,
+    0.805176,
+    0.998439
+   ],
+   "cards": [
+    {
+     "card_index": 1,
+     "crop_file": "08_card_01.png",
+     "bbox_xyxy_normalized": [
+      0.223633,
+      0.88993,
+      0.295898,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.259766,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      458,
+      1140,
+      606,
+      1279
+     ]
+    },
+    {
+     "card_index": 2,
+     "crop_file": "08_card_02.png",
+     "bbox_xyxy_normalized": [
+      0.295898,
+      0.88993,
+      0.368164,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.332031,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      606,
+      1140,
+      754,
+      1279
+     ]
+    },
+    {
+     "card_index": 3,
+     "crop_file": "08_card_03.png",
+     "bbox_xyxy_normalized": [
+      0.368164,
+      0.88993,
+      0.44043,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.404297,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      754,
+      1140,
+      902,
+      1279
+     ]
+    },
+    {
+     "card_index": 4,
+     "crop_file": "08_card_04.png",
+     "bbox_xyxy_normalized": [
+      0.44043,
+      0.88993,
+      0.512695,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.476562,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      902,
+      1140,
+      1050,
+      1279
+     ]
+    },
+    {
+     "card_index": 5,
+     "crop_file": "08_card_05.png",
+     "bbox_xyxy_normalized": [
+      0.512695,
+      0.88993,
+      0.584961,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.548828,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      1050,
+      1140,
+      1198,
+      1279
+     ]
+    },
+    {
+     "card_index": 6,
+     "crop_file": "08_card_06.png",
+     "bbox_xyxy_normalized": [
+      0.584961,
+      0.88993,
+      0.657227,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.621094,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      1198,
+      1140,
+      1346,
+      1279
+     ]
+    },
+    {
+     "card_index": 7,
+     "crop_file": "08_card_07.png",
+     "bbox_xyxy_normalized": [
+      0.657227,
+      0.88993,
+      0.729492,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.693359,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      1346,
+      1140,
+      1494,
+      1279
+     ]
+    },
+    {
+     "card_index": 8,
+     "crop_file": "08_card_08.png",
+     "bbox_xyxy_normalized": [
+      0.729492,
+      0.88993,
+      0.805176,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.767334,
+      0.944184,
+      0.075684,
+      0.108509
+     ],
+     "width_normalized": 0.075684,
+     "bbox_xyxy_absolute": [
+      1494,
+      1140,
+      1649,
+      1279
+     ]
+    }
+   ]
+  },
+  {
+   "screenshot_index": 9,
+   "card_count": 9,
+   "row_bounds_normalized": [
+    0.1875,
+    0.88993,
+    0.841309,
+    0.998439
+   ],
+   "cards": [
+    {
+     "card_index": 1,
+     "crop_file": "09_card_01.png",
+     "bbox_xyxy_normalized": [
+      0.1875,
+      0.88993,
+      0.259766,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.223633,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      384,
+      1140,
+      532,
+      1279
+     ]
+    },
+    {
+     "card_index": 2,
+     "crop_file": "09_card_02.png",
+     "bbox_xyxy_normalized": [
+      0.259766,
+      0.88993,
+      0.332031,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.295898,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      532,
+      1140,
+      680,
+      1279
+     ]
+    },
+    {
+     "card_index": 3,
+     "crop_file": "09_card_03.png",
+     "bbox_xyxy_normalized": [
+      0.332031,
+      0.88993,
+      0.404297,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.368164,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      680,
+      1140,
+      828,
+      1279
+     ]
+    },
+    {
+     "card_index": 4,
+     "crop_file": "09_card_04.png",
+     "bbox_xyxy_normalized": [
+      0.404297,
+      0.88993,
+      0.476562,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.44043,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      828,
+      1140,
+      976,
+      1279
+     ]
+    },
+    {
+     "card_index": 5,
+     "crop_file": "09_card_05.png",
+     "bbox_xyxy_normalized": [
+      0.476562,
+      0.88993,
+      0.548828,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.512695,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      976,
+      1140,
+      1124,
+      1279
+     ]
+    },
+    {
+     "card_index": 6,
+     "crop_file": "09_card_06.png",
+     "bbox_xyxy_normalized": [
+      0.548828,
+      0.88993,
+      0.621094,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.584961,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      1124,
+      1140,
+      1272,
+      1279
+     ]
+    },
+    {
+     "card_index": 7,
+     "crop_file": "09_card_07.png",
+     "bbox_xyxy_normalized": [
+      0.621094,
+      0.88993,
+      0.693359,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.657227,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      1272,
+      1140,
+      1420,
+      1279
+     ]
+    },
+    {
+     "card_index": 8,
+     "crop_file": "09_card_08.png",
+     "bbox_xyxy_normalized": [
+      0.693359,
+      0.88993,
+      0.765625,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.729492,
+      0.944184,
+      0.072266,
+      0.108509
+     ],
+     "width_normalized": 0.072266,
+     "bbox_xyxy_absolute": [
+      1420,
+      1140,
+      1568,
+      1279
+     ]
+    },
+    {
+     "card_index": 9,
+     "crop_file": "09_card_09.png",
+     "bbox_xyxy_normalized": [
+      0.765625,
+      0.88993,
+      0.841309,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.803467,
+      0.944184,
+      0.075684,
+      0.108509
+     ],
+     "width_normalized": 0.075684,
+     "bbox_xyxy_absolute": [
+      1568,
+      1140,
+      1723,
+      1279
+     ]
+    }
+   ]
+  },
+  {
+   "screenshot_index": 10,
+   "card_count": 10,
+   "row_bounds_normalized": [
+    0.179199,
+    0.88993,
+    0.878906,
+    0.998439
+   ],
+   "cards": [
+    {
+     "card_index": 1,
+     "crop_file": "10_card_01.png",
+     "bbox_xyxy_normalized": [
+      0.179199,
+      0.88993,
+      0.248535,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.213867,
+      0.944184,
+      0.069336,
+      0.108509
+     ],
+     "width_normalized": 0.069336,
+     "bbox_xyxy_absolute": [
+      367,
+      1140,
+      509,
+      1279
+     ]
+    },
+    {
+     "card_index": 2,
+     "crop_file": "10_card_02.png",
+     "bbox_xyxy_normalized": [
+      0.248535,
+      0.88993,
+      0.317871,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.283203,
+      0.944184,
+      0.069336,
+      0.108509
+     ],
+     "width_normalized": 0.069336,
+     "bbox_xyxy_absolute": [
+      509,
+      1140,
+      651,
+      1279
+     ]
+    },
+    {
+     "card_index": 3,
+     "crop_file": "10_card_03.png",
+     "bbox_xyxy_normalized": [
+      0.317871,
+      0.88993,
+      0.387207,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.352539,
+      0.944184,
+      0.069336,
+      0.108509
+     ],
+     "width_normalized": 0.069336,
+     "bbox_xyxy_absolute": [
+      651,
+      1140,
+      793,
+      1279
+     ]
+    },
+    {
+     "card_index": 4,
+     "crop_file": "10_card_04.png",
+     "bbox_xyxy_normalized": [
+      0.387207,
+      0.88993,
+      0.456543,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.421875,
+      0.944184,
+      0.069336,
+      0.108509
+     ],
+     "width_normalized": 0.069336,
+     "bbox_xyxy_absolute": [
+      793,
+      1140,
+      935,
+      1279
+     ]
+    },
+    {
+     "card_index": 5,
+     "crop_file": "10_card_05.png",
+     "bbox_xyxy_normalized": [
+      0.456543,
+      0.88993,
+      0.525879,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.491211,
+      0.944184,
+      0.069336,
+      0.108509
+     ],
+     "width_normalized": 0.069336,
+     "bbox_xyxy_absolute": [
+      935,
+      1140,
+      1077,
+      1279
+     ]
+    },
+    {
+     "card_index": 6,
+     "crop_file": "10_card_06.png",
+     "bbox_xyxy_normalized": [
+      0.525879,
+      0.88993,
+      0.595215,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.560547,
+      0.944184,
+      0.069336,
+      0.108509
+     ],
+     "width_normalized": 0.069336,
+     "bbox_xyxy_absolute": [
+      1077,
+      1140,
+      1219,
+      1279
+     ]
+    },
+    {
+     "card_index": 7,
+     "crop_file": "10_card_07.png",
+     "bbox_xyxy_normalized": [
+      0.595215,
+      0.88993,
+      0.664551,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.629883,
+      0.944184,
+      0.069336,
+      0.108509
+     ],
+     "width_normalized": 0.069336,
+     "bbox_xyxy_absolute": [
+      1219,
+      1140,
+      1361,
+      1279
+     ]
+    },
+    {
+     "card_index": 8,
+     "crop_file": "10_card_08.png",
+     "bbox_xyxy_normalized": [
+      0.664551,
+      0.88993,
+      0.733887,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.699219,
+      0.944184,
+      0.069336,
+      0.108509
+     ],
+     "width_normalized": 0.069336,
+     "bbox_xyxy_absolute": [
+      1361,
+      1140,
+      1503,
+      1279
+     ]
+    },
+    {
+     "card_index": 9,
+     "crop_file": "10_card_09.png",
+     "bbox_xyxy_normalized": [
+      0.733887,
+      0.88993,
+      0.803223,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.768555,
+      0.944184,
+      0.069336,
+      0.108509
+     ],
+     "width_normalized": 0.069336,
+     "bbox_xyxy_absolute": [
+      1503,
+      1140,
+      1645,
+      1279
+     ]
+    },
+    {
+     "card_index": 10,
+     "crop_file": "10_card_10.png",
+     "bbox_xyxy_normalized": [
+      0.803223,
+      0.88993,
+      0.878906,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.841064,
+      0.944184,
+      0.075684,
+      0.108509
+     ],
+     "width_normalized": 0.075684,
+     "bbox_xyxy_absolute": [
+      1645,
+      1140,
+      1800,
+      1279
+     ]
+    }
+   ]
+  },
+  {
+   "screenshot_index": 11,
+   "card_count": 11,
+   "row_bounds_normalized": [
+    0.179199,
+    0.88993,
+    0.878906,
+    0.998439
+   ],
+   "cards": [
+    {
+     "card_index": 1,
+     "crop_file": "11_card_01.png",
+     "bbox_xyxy_normalized": [
+      0.179199,
+      0.88993,
+      0.241699,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.210449,
+      0.944184,
+      0.0625,
+      0.108509
+     ],
+     "width_normalized": 0.0625,
+     "bbox_xyxy_absolute": [
+      367,
+      1140,
+      495,
+      1279
+     ]
+    },
+    {
+     "card_index": 2,
+     "crop_file": "11_card_02.png",
+     "bbox_xyxy_normalized": [
+      0.241699,
+      0.88993,
+      0.304199,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.272949,
+      0.944184,
+      0.0625,
+      0.108509
+     ],
+     "width_normalized": 0.0625,
+     "bbox_xyxy_absolute": [
+      495,
+      1140,
+      623,
+      1279
+     ]
+    },
+    {
+     "card_index": 3,
+     "crop_file": "11_card_03.png",
+     "bbox_xyxy_normalized": [
+      0.304199,
+      0.88993,
+      0.366211,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.335205,
+      0.944184,
+      0.062012,
+      0.108509
+     ],
+     "width_normalized": 0.062012,
+     "bbox_xyxy_absolute": [
+      623,
+      1140,
+      750,
+      1279
+     ]
+    },
+    {
+     "card_index": 4,
+     "crop_file": "11_card_04.png",
+     "bbox_xyxy_normalized": [
+      0.366211,
+      0.88993,
+      0.428711,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.397461,
+      0.944184,
+      0.0625,
+      0.108509
+     ],
+     "width_normalized": 0.0625,
+     "bbox_xyxy_absolute": [
+      750,
+      1140,
+      878,
+      1279
+     ]
+    },
+    {
+     "card_index": 5,
+     "crop_file": "11_card_05.png",
+     "bbox_xyxy_normalized": [
+      0.428711,
+      0.88993,
+      0.491211,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.459961,
+      0.944184,
+      0.0625,
+      0.108509
+     ],
+     "width_normalized": 0.0625,
+     "bbox_xyxy_absolute": [
+      878,
+      1140,
+      1006,
+      1279
+     ]
+    },
+    {
+     "card_index": 6,
+     "crop_file": "11_card_06.png",
+     "bbox_xyxy_normalized": [
+      0.491211,
+      0.88993,
+      0.553711,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.522461,
+      0.944184,
+      0.0625,
+      0.108509
+     ],
+     "width_normalized": 0.0625,
+     "bbox_xyxy_absolute": [
+      1006,
+      1140,
+      1134,
+      1279
+     ]
+    },
+    {
+     "card_index": 7,
+     "crop_file": "11_card_07.png",
+     "bbox_xyxy_normalized": [
+      0.553711,
+      0.88993,
+      0.616211,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.584961,
+      0.944184,
+      0.0625,
+      0.108509
+     ],
+     "width_normalized": 0.0625,
+     "bbox_xyxy_absolute": [
+      1134,
+      1140,
+      1262,
+      1279
+     ]
+    },
+    {
+     "card_index": 8,
+     "crop_file": "11_card_08.png",
+     "bbox_xyxy_normalized": [
+      0.616211,
+      0.88993,
+      0.678223,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.647217,
+      0.944184,
+      0.062012,
+      0.108509
+     ],
+     "width_normalized": 0.062012,
+     "bbox_xyxy_absolute": [
+      1262,
+      1140,
+      1389,
+      1279
+     ]
+    },
+    {
+     "card_index": 9,
+     "crop_file": "11_card_09.png",
+     "bbox_xyxy_normalized": [
+      0.678223,
+      0.88993,
+      0.740723,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.709473,
+      0.944184,
+      0.0625,
+      0.108509
+     ],
+     "width_normalized": 0.0625,
+     "bbox_xyxy_absolute": [
+      1389,
+      1140,
+      1517,
+      1279
+     ]
+    },
+    {
+     "card_index": 10,
+     "crop_file": "11_card_10.png",
+     "bbox_xyxy_normalized": [
+      0.740723,
+      0.88993,
+      0.803223,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.771973,
+      0.944184,
+      0.0625,
+      0.108509
+     ],
+     "width_normalized": 0.0625,
+     "bbox_xyxy_absolute": [
+      1517,
+      1140,
+      1645,
+      1279
+     ]
+    },
+    {
+     "card_index": 11,
+     "crop_file": "11_card_11.png",
+     "bbox_xyxy_normalized": [
+      0.803223,
+      0.88993,
+      0.878906,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.841064,
+      0.944184,
+      0.075684,
+      0.108509
+     ],
+     "width_normalized": 0.075684,
+     "bbox_xyxy_absolute": [
+      1645,
+      1140,
+      1800,
+      1279
+     ]
+    }
+   ]
+  },
+  {
+   "screenshot_index": 12,
+   "card_count": 12,
+   "row_bounds_normalized": [
+    0.179199,
+    0.88993,
+    0.878906,
+    0.998439
+   ],
+   "cards": [
+    {
+     "card_index": 1,
+     "crop_file": "12_card_01.png",
+     "bbox_xyxy_normalized": [
+      0.179199,
+      0.88993,
+      0.23584,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.20752,
+      0.944184,
+      0.056641,
+      0.108509
+     ],
+     "width_normalized": 0.056641,
+     "bbox_xyxy_absolute": [
+      367,
+      1140,
+      483,
+      1279
+     ]
+    },
+    {
+     "card_index": 2,
+     "crop_file": "12_card_02.png",
+     "bbox_xyxy_normalized": [
+      0.23584,
+      0.88993,
+      0.29248,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.26416,
+      0.944184,
+      0.056641,
+      0.108509
+     ],
+     "width_normalized": 0.056641,
+     "bbox_xyxy_absolute": [
+      483,
+      1140,
+      599,
+      1279
+     ]
+    },
+    {
+     "card_index": 3,
+     "crop_file": "12_card_03.png",
+     "bbox_xyxy_normalized": [
+      0.29248,
+      0.88993,
+      0.349609,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.321045,
+      0.944184,
+      0.057129,
+      0.108509
+     ],
+     "width_normalized": 0.057129,
+     "bbox_xyxy_absolute": [
+      599,
+      1140,
+      716,
+      1279
+     ]
+    },
+    {
+     "card_index": 4,
+     "crop_file": "12_card_04.png",
+     "bbox_xyxy_normalized": [
+      0.349609,
+      0.88993,
+      0.40625,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.37793,
+      0.944184,
+      0.056641,
+      0.108509
+     ],
+     "width_normalized": 0.056641,
+     "bbox_xyxy_absolute": [
+      716,
+      1140,
+      832,
+      1279
+     ]
+    },
+    {
+     "card_index": 5,
+     "crop_file": "12_card_05.png",
+     "bbox_xyxy_normalized": [
+      0.40625,
+      0.88993,
+      0.462891,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.43457,
+      0.944184,
+      0.056641,
+      0.108509
+     ],
+     "width_normalized": 0.056641,
+     "bbox_xyxy_absolute": [
+      832,
+      1140,
+      948,
+      1279
+     ]
+    },
+    {
+     "card_index": 6,
+     "crop_file": "12_card_06.png",
+     "bbox_xyxy_normalized": [
+      0.462891,
+      0.88993,
+      0.519531,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.491211,
+      0.944184,
+      0.056641,
+      0.108509
+     ],
+     "width_normalized": 0.056641,
+     "bbox_xyxy_absolute": [
+      948,
+      1140,
+      1064,
+      1279
+     ]
+    },
+    {
+     "card_index": 7,
+     "crop_file": "12_card_07.png",
+     "bbox_xyxy_normalized": [
+      0.519531,
+      0.88993,
+      0.576172,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.547852,
+      0.944184,
+      0.056641,
+      0.108509
+     ],
+     "width_normalized": 0.056641,
+     "bbox_xyxy_absolute": [
+      1064,
+      1140,
+      1180,
+      1279
+     ]
+    },
+    {
+     "card_index": 8,
+     "crop_file": "12_card_08.png",
+     "bbox_xyxy_normalized": [
+      0.576172,
+      0.88993,
+      0.632812,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.604492,
+      0.944184,
+      0.056641,
+      0.108509
+     ],
+     "width_normalized": 0.056641,
+     "bbox_xyxy_absolute": [
+      1180,
+      1140,
+      1296,
+      1279
+     ]
+    },
+    {
+     "card_index": 9,
+     "crop_file": "12_card_09.png",
+     "bbox_xyxy_normalized": [
+      0.632812,
+      0.88993,
+      0.689941,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.661377,
+      0.944184,
+      0.057129,
+      0.108509
+     ],
+     "width_normalized": 0.057129,
+     "bbox_xyxy_absolute": [
+      1296,
+      1140,
+      1413,
+      1279
+     ]
+    },
+    {
+     "card_index": 10,
+     "crop_file": "12_card_10.png",
+     "bbox_xyxy_normalized": [
+      0.689941,
+      0.88993,
+      0.746582,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.718262,
+      0.944184,
+      0.056641,
+      0.108509
+     ],
+     "width_normalized": 0.056641,
+     "bbox_xyxy_absolute": [
+      1413,
+      1140,
+      1529,
+      1279
+     ]
+    },
+    {
+     "card_index": 11,
+     "crop_file": "12_card_11.png",
+     "bbox_xyxy_normalized": [
+      0.746582,
+      0.88993,
+      0.803223,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.774902,
+      0.944184,
+      0.056641,
+      0.108509
+     ],
+     "width_normalized": 0.056641,
+     "bbox_xyxy_absolute": [
+      1529,
+      1140,
+      1645,
+      1279
+     ]
+    },
+    {
+     "card_index": 12,
+     "crop_file": "12_card_12.png",
+     "bbox_xyxy_normalized": [
+      0.803223,
+      0.88993,
+      0.878906,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.841064,
+      0.944184,
+      0.075684,
+      0.108509
+     ],
+     "width_normalized": 0.075684,
+     "bbox_xyxy_absolute": [
+      1645,
+      1140,
+      1800,
+      1279
+     ]
+    }
+   ]
+  },
+  {
+   "screenshot_index": 13,
+   "card_count": 13,
+   "row_bounds_normalized": [
+    0.179199,
+    0.88993,
+    0.878906,
+    0.998439
+   ],
+   "cards": [
+    {
+     "card_index": 1,
+     "crop_file": "13_card_01.png",
+     "bbox_xyxy_normalized": [
+      0.179199,
+      0.88993,
+      0.231445,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.205322,
+      0.944184,
+      0.052246,
+      0.108509
+     ],
+     "width_normalized": 0.052246,
+     "bbox_xyxy_absolute": [
+      367,
+      1140,
+      474,
+      1279
+     ]
+    },
+    {
+     "card_index": 2,
+     "crop_file": "13_card_02.png",
+     "bbox_xyxy_normalized": [
+      0.231445,
+      0.88993,
+      0.283203,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.257324,
+      0.944184,
+      0.051758,
+      0.108509
+     ],
+     "width_normalized": 0.051758,
+     "bbox_xyxy_absolute": [
+      474,
+      1140,
+      580,
+      1279
+     ]
+    },
+    {
+     "card_index": 3,
+     "crop_file": "13_card_03.png",
+     "bbox_xyxy_normalized": [
+      0.283203,
+      0.88993,
+      0.334961,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.309082,
+      0.944184,
+      0.051758,
+      0.108509
+     ],
+     "width_normalized": 0.051758,
+     "bbox_xyxy_absolute": [
+      580,
+      1140,
+      686,
+      1279
+     ]
+    },
+    {
+     "card_index": 4,
+     "crop_file": "13_card_04.png",
+     "bbox_xyxy_normalized": [
+      0.334961,
+      0.88993,
+      0.387207,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.361084,
+      0.944184,
+      0.052246,
+      0.108509
+     ],
+     "width_normalized": 0.052246,
+     "bbox_xyxy_absolute": [
+      686,
+      1140,
+      793,
+      1279
+     ]
+    },
+    {
+     "card_index": 5,
+     "crop_file": "13_card_05.png",
+     "bbox_xyxy_normalized": [
+      0.387207,
+      0.88993,
+      0.439453,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.41333,
+      0.944184,
+      0.052246,
+      0.108509
+     ],
+     "width_normalized": 0.052246,
+     "bbox_xyxy_absolute": [
+      793,
+      1140,
+      900,
+      1279
+     ]
+    },
+    {
+     "card_index": 6,
+     "crop_file": "13_card_06.png",
+     "bbox_xyxy_normalized": [
+      0.439453,
+      0.88993,
+      0.491211,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.465332,
+      0.944184,
+      0.051758,
+      0.108509
+     ],
+     "width_normalized": 0.051758,
+     "bbox_xyxy_absolute": [
+      900,
+      1140,
+      1006,
+      1279
+     ]
+    },
+    {
+     "card_index": 7,
+     "crop_file": "13_card_07.png",
+     "bbox_xyxy_normalized": [
+      0.491211,
+      0.88993,
+      0.542969,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.51709,
+      0.944184,
+      0.051758,
+      0.108509
+     ],
+     "width_normalized": 0.051758,
+     "bbox_xyxy_absolute": [
+      1006,
+      1140,
+      1112,
+      1279
+     ]
+    },
+    {
+     "card_index": 8,
+     "crop_file": "13_card_08.png",
+     "bbox_xyxy_normalized": [
+      0.542969,
+      0.88993,
+      0.595215,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.569092,
+      0.944184,
+      0.052246,
+      0.108509
+     ],
+     "width_normalized": 0.052246,
+     "bbox_xyxy_absolute": [
+      1112,
+      1140,
+      1219,
+      1279
+     ]
+    },
+    {
+     "card_index": 9,
+     "crop_file": "13_card_09.png",
+     "bbox_xyxy_normalized": [
+      0.595215,
+      0.88993,
+      0.647461,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.621338,
+      0.944184,
+      0.052246,
+      0.108509
+     ],
+     "width_normalized": 0.052246,
+     "bbox_xyxy_absolute": [
+      1219,
+      1140,
+      1326,
+      1279
+     ]
+    },
+    {
+     "card_index": 10,
+     "crop_file": "13_card_10.png",
+     "bbox_xyxy_normalized": [
+      0.647461,
+      0.88993,
+      0.699219,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.67334,
+      0.944184,
+      0.051758,
+      0.108509
+     ],
+     "width_normalized": 0.051758,
+     "bbox_xyxy_absolute": [
+      1326,
+      1140,
+      1432,
+      1279
+     ]
+    },
+    {
+     "card_index": 11,
+     "crop_file": "13_card_11.png",
+     "bbox_xyxy_normalized": [
+      0.699219,
+      0.88993,
+      0.750977,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.725098,
+      0.944184,
+      0.051758,
+      0.108509
+     ],
+     "width_normalized": 0.051758,
+     "bbox_xyxy_absolute": [
+      1432,
+      1140,
+      1538,
+      1279
+     ]
+    },
+    {
+     "card_index": 12,
+     "crop_file": "13_card_12.png",
+     "bbox_xyxy_normalized": [
+      0.750977,
+      0.88993,
+      0.803223,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.7771,
+      0.944184,
+      0.052246,
+      0.108509
+     ],
+     "width_normalized": 0.052246,
+     "bbox_xyxy_absolute": [
+      1538,
+      1140,
+      1645,
+      1279
+     ]
+    },
+    {
+     "card_index": 13,
+     "crop_file": "13_card_13.png",
+     "bbox_xyxy_normalized": [
+      0.803223,
+      0.88993,
+      0.878906,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.841064,
+      0.944184,
+      0.075684,
+      0.108509
+     ],
+     "width_normalized": 0.075684,
+     "bbox_xyxy_absolute": [
+      1645,
+      1140,
+      1800,
+      1279
+     ]
+    }
+   ]
+  },
+  {
+   "screenshot_index": 14,
+   "card_count": 14,
+   "row_bounds_normalized": [
+    0.179199,
+    0.88993,
+    0.878906,
+    0.998439
+   ],
+   "cards": [
+    {
+     "card_index": 1,
+     "crop_file": "14_card_01.png",
+     "bbox_xyxy_normalized": [
+      0.179199,
+      0.88993,
+      0.227051,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.203125,
+      0.944184,
+      0.047852,
+      0.108509
+     ],
+     "width_normalized": 0.047852,
+     "bbox_xyxy_absolute": [
+      367,
+      1140,
+      465,
+      1279
+     ]
+    },
+    {
+     "card_index": 2,
+     "crop_file": "14_card_02.png",
+     "bbox_xyxy_normalized": [
+      0.227051,
+      0.88993,
+      0.275391,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.251221,
+      0.944184,
+      0.04834,
+      0.108509
+     ],
+     "width_normalized": 0.04834,
+     "bbox_xyxy_absolute": [
+      465,
+      1140,
+      564,
+      1279
+     ]
+    },
+    {
+     "card_index": 3,
+     "crop_file": "14_card_03.png",
+     "bbox_xyxy_normalized": [
+      0.275391,
+      0.88993,
+      0.323242,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.299316,
+      0.944184,
+      0.047852,
+      0.108509
+     ],
+     "width_normalized": 0.047852,
+     "bbox_xyxy_absolute": [
+      564,
+      1140,
+      662,
+      1279
+     ]
+    },
+    {
+     "card_index": 4,
+     "crop_file": "14_card_04.png",
+     "bbox_xyxy_normalized": [
+      0.323242,
+      0.88993,
+      0.371094,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.347168,
+      0.944184,
+      0.047852,
+      0.108509
+     ],
+     "width_normalized": 0.047852,
+     "bbox_xyxy_absolute": [
+      662,
+      1140,
+      760,
+      1279
+     ]
+    },
+    {
+     "card_index": 5,
+     "crop_file": "14_card_05.png",
+     "bbox_xyxy_normalized": [
+      0.371094,
+      0.88993,
+      0.419434,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.395264,
+      0.944184,
+      0.04834,
+      0.108509
+     ],
+     "width_normalized": 0.04834,
+     "bbox_xyxy_absolute": [
+      760,
+      1140,
+      859,
+      1279
+     ]
+    },
+    {
+     "card_index": 6,
+     "crop_file": "14_card_06.png",
+     "bbox_xyxy_normalized": [
+      0.419434,
+      0.88993,
+      0.467285,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.443359,
+      0.944184,
+      0.047852,
+      0.108509
+     ],
+     "width_normalized": 0.047852,
+     "bbox_xyxy_absolute": [
+      859,
+      1140,
+      957,
+      1279
+     ]
+    },
+    {
+     "card_index": 7,
+     "crop_file": "14_card_07.png",
+     "bbox_xyxy_normalized": [
+      0.467285,
+      0.88993,
+      0.515137,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.491211,
+      0.944184,
+      0.047852,
+      0.108509
+     ],
+     "width_normalized": 0.047852,
+     "bbox_xyxy_absolute": [
+      957,
+      1140,
+      1055,
+      1279
+     ]
+    },
+    {
+     "card_index": 8,
+     "crop_file": "14_card_08.png",
+     "bbox_xyxy_normalized": [
+      0.515137,
+      0.88993,
+      0.562988,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.539062,
+      0.944184,
+      0.047852,
+      0.108509
+     ],
+     "width_normalized": 0.047852,
+     "bbox_xyxy_absolute": [
+      1055,
+      1140,
+      1153,
+      1279
+     ]
+    },
+    {
+     "card_index": 9,
+     "crop_file": "14_card_09.png",
+     "bbox_xyxy_normalized": [
+      0.562988,
+      0.88993,
+      0.611328,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.587158,
+      0.944184,
+      0.04834,
+      0.108509
+     ],
+     "width_normalized": 0.04834,
+     "bbox_xyxy_absolute": [
+      1153,
+      1140,
+      1252,
+      1279
+     ]
+    },
+    {
+     "card_index": 10,
+     "crop_file": "14_card_10.png",
+     "bbox_xyxy_normalized": [
+      0.611328,
+      0.88993,
+      0.65918,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.635254,
+      0.944184,
+      0.047852,
+      0.108509
+     ],
+     "width_normalized": 0.047852,
+     "bbox_xyxy_absolute": [
+      1252,
+      1140,
+      1350,
+      1279
+     ]
+    },
+    {
+     "card_index": 11,
+     "crop_file": "14_card_11.png",
+     "bbox_xyxy_normalized": [
+      0.65918,
+      0.88993,
+      0.707031,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.683105,
+      0.944184,
+      0.047852,
+      0.108509
+     ],
+     "width_normalized": 0.047852,
+     "bbox_xyxy_absolute": [
+      1350,
+      1140,
+      1448,
+      1279
+     ]
+    },
+    {
+     "card_index": 12,
+     "crop_file": "14_card_12.png",
+     "bbox_xyxy_normalized": [
+      0.707031,
+      0.88993,
+      0.755371,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.731201,
+      0.944184,
+      0.04834,
+      0.108509
+     ],
+     "width_normalized": 0.04834,
+     "bbox_xyxy_absolute": [
+      1448,
+      1140,
+      1547,
+      1279
+     ]
+    },
+    {
+     "card_index": 13,
+     "crop_file": "14_card_13.png",
+     "bbox_xyxy_normalized": [
+      0.755371,
+      0.88993,
+      0.803223,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.779297,
+      0.944184,
+      0.047852,
+      0.108509
+     ],
+     "width_normalized": 0.047852,
+     "bbox_xyxy_absolute": [
+      1547,
+      1140,
+      1645,
+      1279
+     ]
+    },
+    {
+     "card_index": 14,
+     "crop_file": "14_card_14.png",
+     "bbox_xyxy_normalized": [
+      0.803223,
+      0.88993,
+      0.878906,
+      0.998439
+     ],
+     "bbox_xywh_normalized": [
+      0.841064,
+      0.944184,
+      0.075684,
+      0.108509
+     ],
+     "width_normalized": 0.075684,
+     "bbox_xyxy_absolute": [
+      1645,
+      1140,
+      1800,
+      1279
+     ]
+    }
+   ]
+  }
+ ]
+}

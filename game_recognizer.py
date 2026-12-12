@@ -13,6 +13,7 @@ from PIL import Image
 import numpy as np
 from dataclasses import dataclass
 from enum import Enum
+from wanxiangqi_timing import time_methods, timed
 
 
 @dataclass
@@ -154,7 +155,10 @@ class GameDataRecognizer:
         
         # ============ 识别备战席 ============
         data.bench_cards = self._recognize_bench_cards(view)
-        
+        data.data_available["energy"] = data.energy is not None
+        data.data_available["level"] = data.level is not None
+        data.data_available["round_number"] = data.round_number is not None
+
         return data
     
     def _recognize_round(self, view: Image.Image) -> Optional[int]:
@@ -167,20 +171,27 @@ class GameDataRecognizer:
             return None
     
     def _recognize_energy(self, view: Image.Image) -> Optional[int]:
-        """识别能量"""
-        # TODO: 实现能量识别（OCR 读取右下角数字）
+        """读取界面右下角的当前能量。"""
         try:
-            # 参照既存代码实现
-            return None  # 待实现
+            import wanxiangqi_actions as wa
+            config = getattr(self.strategy, "config", None)
+            if not isinstance(config, dict):
+                config = wa.load_config()
+            return wa.read_energy(view, config)
         except Exception as e:
             print(f"[识别] 能量失败: {e}")
             return None
-    
+
     def _recognize_level(self, view: Image.Image) -> Optional[int]:
-        """识别等级"""
-        # TODO: 实现等级识别（OCR 读取等级数字）
+        """读取策略已确认的棋手等级，商店展开时可从概率条补读。"""
+        level = getattr(self.strategy, "level", None)
+        if isinstance(level, int) and level > 0:
+            return level
         try:
-            return None  # 待实现
+            if self.strategy is not None and getattr(self.strategy, "level", None) is not None:
+                return None
+            from wanxiangqi_strategy import read_shop_odds
+            return read_shop_odds(view)
         except Exception as e:
             print(f"[识别] 等级失败: {e}")
             return None
@@ -313,3 +324,7 @@ def recognize_game_data(view: Image.Image,
     """
     recognizer = GameDataRecognizer(strategy)
     return recognizer.recognize(view, shop_expanded)
+
+
+time_methods(GameDataRecognizer, {"recognize": "完整游戏数据识别"})
+recognize_game_data = timed("游戏数据识别入口")(recognize_game_data)

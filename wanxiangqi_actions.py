@@ -100,12 +100,14 @@ import sys
 import tempfile
 import time
 import unicodedata
+from functools import wraps
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 from wanxiangqi_env import ensure_dependencies
+from wanxiangqi_timing import timed
 
 ensure_dependencies()
 
@@ -121,6 +123,7 @@ from wanxiangqi_reader import (
     _first_digit,
     _price_task,
     _refresh_count_tasks,
+    bench_gt_slots,
     bench_row_layout,
     capture_after,
     capture_screen,
@@ -309,14 +312,14 @@ def clean_old_captures(
 
     2026-11-29 10:23 磁盘写满：截图/OCR 的临时 PNG 写不进去，识别结果全空，
     机器人把段位结算页当成“未识别画面”连点空白，而页面上明明有“下一步”。
-    这里只在空间紧张时清理截图目录（运行日志、新画面以外的数据不动），
-    返回删掉的文件数。
+    这里只在空间紧张时清理**动作截图**；运行日志和 ``新画面/`` 一律保留
+    （2026-12-12 用户要求保留新画面），返回删掉的文件数。
     """
     if free_disk_gb() >= min_free_gb:
         return 0
     cutoff = time.time() - max(1, int(keep_days)) * 86400
     removed = 0
-    for root in (ACTION_SHOT_DIR, NEW_SCREEN_DIR):
+    for root in (ACTION_SHOT_DIR,):
         if not root.exists():
             continue
         for path in root.rglob("*"):
@@ -558,7 +561,6 @@ _ACTION_SHOT_LABEL = ""
 _ACTION_SHOT_SEQUENCE = 0
 _ACTION_SHOT_GEOMETRY: tuple[float, tuple[int, int, int, int]] | None = None
 _ACTION_SHOT_GEOMETRY_AT = 0.0
-ACTION_SHOT_SETTLE_SECONDS = 0.2
 # 最近一次整屏截图（策略每帧都会截一张）：动作前的“留痕”直接复用它，
 # 不再多花约 0.3 秒重新截一张——它就是机器人做决定时看到的那一幕。
 # 第三项是“这张图已经裁到游戏画面”时的 box（整屏截图是 None）。
@@ -573,20 +575,17 @@ ACTION_SHOT_REUSE_SECONDS = 3.0
 # 0.3 秒截图 + 0.2 秒稳定等待；两次动作之间一直没来新帧（罕见）才补截。
 _PENDING_AFTER: tuple[str, float] | None = None
 # 每个真实发出的鼠标动作是什么时候做的：动作做完到下一张截图之间要等
-# 画面渲染完。以前动作后几乎立刻（0.05 秒）就截下一帧，拿到的是动作前的
-# 旧画面——刷新商店后“分析的还是旧画面”就是这么来的。截图助手能精确等到
-# “动作后 N 秒”的那一帧。
-# 点击系（click）等 0.4 秒；拖拽系（drag）发出指令到执行完本身就要时间
-# （按住→移动→松开），原来等两倍基础时长 2×0.4 = 0.8 秒（2026-11-16 用户定）。
-# 2026-11-22 用户要求压到 1.5 倍 = 0.6 秒（上阵/拖牌太慢）。
+# 截图助手会优先取动作后画面变化的第一帧；这些时间只作为画面没变化时的兜底，
+# 缩短兜底以减少相邻动作延迟，同时保留最少一帧渲染时间。
 _LAST_ACTION_AT = 0.0
 _LAST_ACTION_GAP = 0.0
-ACTION_CAPTURE_GAP_SECONDS = 0.4
-DRAG_CAPTURE_GAP_SECONDS = 1.5 * ACTION_CAPTURE_GAP_SECONDS
+_LAST_INPUT_AT = 0.0
+ACTION_CAPTURE_GAP_SECONDS = 0.15
+DRAG_CAPTURE_GAP_SECONDS = 0.25
 # 点击后的截图等待按动作分三档（2026-11-29 时延报告）：纯 UI 切换短等，
 # 卡片动画中档，场景切换（准备/开战/结算/匹配）长等。实测画面收敛中位
 # 1.0s、P90 3.4s，0.4 秒一刀切对场景切换不够、对关弹窗又太多。
-CLICK_WAIT_SECONDS = {"short": 0.25, "medium": 0.45, "long": 0.8}
+CLICK_WAIT_SECONDS = {"short": 0.10, "medium": 0.20, "long": 0.60}
 # wait_change 截帧（2026-11-29 时延分析的 B5）：动作之后不等固定秒数，改截
 # “动作效果已经渲染出来”的第一帧；这个是最早允许截的时刻（渲染至少要一帧），
 # 分档秒数变成兜底上限。
@@ -625,7 +624,9 @@ def click_wait_seconds(label: str = "") -> float:
 # 窗口位置/缩放很少变，几秒内共用一份，省掉每帧两次助手进程调用。
 _WINDOW_GEOMETRY: tuple[tuple[float, float, float, float], float] | None = None
 _WINDOW_GEOMETRY_AT = 0.0
-WINDOW_GEOMETRY_SECONDS = 2.0
+# 窗口位置缓存：用户会拖动窗口，2 秒前的坐标已经不能用了。
+# 每次点击/拖拽前还会按最新窗口位置重映射（见 rect_now）。
+WINDOW_GEOMETRY_SECONDS = 0.5
 
 
 def set_action_context(text: str) -> None:
@@ -637,9 +638,9 @@ def set_action_context(text: str) -> None:
 def action_capture_gap() -> float:
     """距离下一次截图还要等多久（秒）。
 
-    刚点完/拖完的画面还没渲染完，截到的可能还是动作前那一幕。点击之后
-    ``ACTION_CAPTURE_GAP_SECONDS``（0.4 秒）、拖拽之后
-    ``DRAG_CAPTURE_GAP_SECONDS``（0.6 秒）内截图要先补睡到够久。
+    刚点完/拖完的画面还没渲染完，截到的可能还是动作前那一幕。动作后若画面
+    没变化，点击最多兜底等 ``ACTION_CAPTURE_GAP_SECONDS``，拖拽等
+    ``DRAG_CAPTURE_GAP_SECONDS``；新画面一出现就提前截图。
     """
     if _LAST_ACTION_AT <= 0:
         return 0.0
@@ -798,18 +799,18 @@ def note_frame_view(view: Image.Image) -> None:
         save_action_shot("后", pending[0], view=view)
 
 
-def flush_pending_after_shot() -> None:
-    """补存没等到下一帧的动作“后”截图（又来了新动作，或者程序要退出了）。"""
+def flush_pending_after_shot(allow_capture: bool = True) -> None:
+    """补存没等到下一帧的动作“后”截图（又来了新动作，或者程序要退出了）。
+
+    ``allow_capture=False``：手头没有现成画面时不重新截图，直接放弃这张
+    “后”图。新局清理在加载画面里执行，重新截图可能卡很久。
+    """
     global _PENDING_AFTER
     pending, _PENDING_AFTER = _PENDING_AFTER, None
     if pending is None:
         return
-    label, taken_at = pending
-    # 动作本身还没画完时至少等这一下，免得“后”图拍到的还是动作前的画面。
-    wait = ACTION_SHOT_SETTLE_SECONDS - (time.monotonic() - taken_at)
-    if wait > 0:
-        time.sleep(wait)
-    save_action_shot("后", label)
+    label, _taken_at = pending
+    save_action_shot("后", label, allow_capture=allow_capture)
 
 
 def release_match_memory() -> None:
@@ -818,15 +819,33 @@ def release_match_memory() -> None:
     只清内存里的东西，**不动任何文件**：补存还没落盘的动作“后”截图，清
     OCR 结果缓存、让常驻的 Vision 识别进程退场、丢掉图鉴缓存和留痕用的
     上一帧画面，最后回收一次内存。动作截图、运行日志、棋盘状态都照常保留。
+
+    2026-12-08：实机新局清理曾卡 4 分钟——Vision 助手卡在长 OCR 时
+    ``stdin.close()`` 会阻塞，这里改为直接 kill；没有现成画面时也不再
+    重新截图。每一步都会打印耗时，方便定位新的卡点。
     """
     global _LAST_CAPTURE, _LAST_VIEW
-    flush_pending_after_shot()
+    started = time.monotonic()
+    flush_pending_after_shot(allow_capture=False)
+    t_flush = time.monotonic()
     clear_ocr_caches()
+    t_ocr = time.monotonic()
     art.clear_caches()
+    t_art = time.monotonic()
     # 这两处各攥着一张整帧画面，下一局用不到，先松手再回收。
     _LAST_CAPTURE = None
     _LAST_VIEW = None
     gc.collect()
+    t_gc = time.monotonic()
+    total = t_gc - started
+    if total >= 0.5:
+        print(
+            "清理耗时:"
+            f"截图 {t_flush - started:.1f}s, OCR {t_ocr - t_flush:.1f}s,"
+            f" 图鉴 {t_art - t_ocr:.1f}s, gc {t_gc - t_art:.1f}s"
+            f"（合计 {total:.1f}s）",
+            flush=True,
+        )
 
 
 def _action_shot_name(text: str) -> str:
@@ -863,7 +882,11 @@ def _action_shot_geometry() -> tuple[float, tuple[int, int, int, int]] | None:
 
 
 def save_action_shot(
-    phase: str, label: str = "", view: Image.Image | None = None
+    phase: str,
+    label: str = "",
+    view: Image.Image | None = None,
+    *,
+    allow_capture: bool = True,
 ) -> Path | None:
     """截一张游戏画面留痕，返回文件路径（失败返回 None）。
 
@@ -875,7 +898,8 @@ def save_action_shot(
 
     “前”图优先复用策略这一帧刚裁好的画面（其次复用刚截的整屏 png），
     只有手头没有新鲜画面时才重新截一张——截图约 0.3 秒，跟着每个动作都拍
-    两张会明显拖慢节奏。
+    两张会明显拖慢节奏。``allow_capture=False`` 时手头没有现成画面就
+    直接放弃，不在加载/过场画面里重新截图。
     """
     global _ACTION_SHOT_SEQUENCE
     geometry = _action_shot_geometry()
@@ -915,6 +939,10 @@ def save_action_shot(
         else:
             temp: Path | None = None
             if source is None:
+                if not allow_capture:
+                    # 加载/过场画面里重新截图可能长时间卡住：手头没有
+                    # 现成画面就放弃这一张留痕。
+                    return None
                 temp = Path(tempfile.mkdtemp()) / "shot.png"
                 source = temp
             try:
@@ -1133,6 +1161,7 @@ def _move_cursor_to_neutral() -> None:
 
 def _mouse(*arguments: Any) -> str:
     global _PENDING_AFTER, _LAST_ACTION_AT, _LAST_ACTION_GAP, _CLICK_GAP_OVERRIDE
+    global _LAST_INPUT_AT
     verb = str(arguments[0]) if arguments else ""
     # 只有真正改动游戏画面的点击/拖拽才留痕；查窗口、切前台这些不算动作。
     record_shot = verb in ("click", "drag")
@@ -1171,6 +1200,8 @@ def _mouse(*arguments: Any) -> str:
             )
             _CLICK_GAP_OVERRIDE = None
         _LAST_ACTION_AT = monotonic_shared()
+    if verb in ("click", "drag", "keychar"):
+        _LAST_INPUT_AT = monotonic_shared()
     return result.stdout.strip()
 
 
@@ -1198,6 +1229,64 @@ def cached_window_geometry() -> tuple[tuple[float, float, float, float], float]:
     _WINDOW_GEOMETRY = geometry
     _WINDOW_GEOMETRY_AT = time.monotonic()
     return geometry
+
+
+def forget_window_geometry() -> None:
+    """窗口位置变了：下一帧重新查 bounds，不再用旧缓存。"""
+    global _WINDOW_GEOMETRY, _WINDOW_GEOMETRY_AT
+    _WINDOW_GEOMETRY = None
+    _WINDOW_GEOMETRY_AT = 0.0
+
+
+# 最近一帧用的窗口 bounds 和游戏视口 rect；点击/拖拽前用它们判断窗口
+# 有没有在“截图 → 动作”之间被拖动，并把归一化坐标重映射到新位置。
+_FRAME_BOUNDS: tuple[float, float, float, float] | None = None
+_FRAME_RECT: tuple[float, float, float, float] | None = None
+
+
+def note_frame_geometry(
+    bounds: tuple[float, float, float, float],
+    rect: tuple[float, float, float, float],
+) -> None:
+    """Frame 截图后登记窗口位置，供动作前做移动补偿。"""
+    global _FRAME_BOUNDS, _FRAME_RECT
+    _FRAME_BOUNDS = tuple(bounds)
+    _FRAME_RECT = tuple(rect)
+
+
+def rect_now(
+    rect: tuple[float, float, float, float],
+) -> tuple[float, float, float, float]:
+    """把这一帧的视口矩形换成**当前**窗口位置下的矩形。
+
+    用户拖动窗口后，归一化坐标仍然对（游戏画面布局没变），但它必须乘
+    新的视口矩形。窗口只是平移时按 bounds 的位移直接补偿；尺寸变了才
+    重新找游戏画面框。
+    """
+    if (
+        _FRAME_RECT is None
+        or _FRAME_BOUNDS is None
+        or tuple(rect) != _FRAME_RECT
+    ):
+        return rect
+    try:
+        bounds = window_bounds()
+        scale = display_scale()
+    except Exception:
+        return rect
+    old = _FRAME_BOUNDS
+    if abs(bounds[2] - old[2]) <= 1.0 and abs(bounds[3] - old[3]) <= 1.0:
+        dx, dy = bounds[0] - old[0], bounds[1] - old[1]
+        if abs(dx) <= 0.5 and abs(dy) <= 0.5:
+            return rect
+        forget_window_geometry()
+        return (rect[0] + dx, rect[1] + dy, rect[2], rect[3])
+    # 窗口被缩放/改尺寸：旧框作废，重新量一次。
+    forget_window_geometry()
+    box = cached_game_box(bounds, scale)
+    if box is not None:
+        return box_rect(box, scale)
+    return content_rect(bounds, TITLE_BAR_PT, SIDEBAR_PT)
 
 
 def window_bounds(owner: str = WINDOW_OWNER) -> tuple[float, float, float, float]:
@@ -1238,7 +1327,6 @@ def activate(owner: str = WINDOW_OWNER) -> None:
         except OSError:
             result = None
         if result is not None and result.returncode == 0:
-            time.sleep(0.3)
             return
     _mouse("activate", owner)
 
@@ -1553,6 +1641,14 @@ def resolve_game_box(
     box = detected if detected is not None else detect_game_box(image, bounds, scale)
     if box is None:
         left, top, width, height = content_rect_px(bounds, scale, title_bar, sidebar)
+        # 2026-12-06 量不到边框时，窗口高度常把 macOS 标题栏也算进来
+        # （实测 1103×726 点 → 2206×1452 像素，游戏内容其实是 2206×1380）。
+        # 高出来的部分不超过 15% 时，按“顶部标题栏”去掉，恢复 1.60 画面。
+        target_height = round(width / GAME_VIEW_ASPECT)
+        extra = height - target_height
+        if 0 < extra <= max(4, round(height * 0.15)):
+            top += extra
+            height = target_height
         box = (left, top, left + width, top + height)
         if verbose:
             print(
@@ -2969,9 +3065,41 @@ def read_hand_cards(
     # 原 tolerance 太大（36px），相邻卡牌被误合并。改用更小的容差。
     # 六段窄窗会把同一个牌名拆成两条（相差约 30px），容差取约 2.5% 带宽
     # （≈41px）；相邻卡牌至少相隔 5% 画面宽（≈110px），不会把两张牌并掉。
-    return _merge_overlapping_cards(
-        cards, tolerance=max(8.0, crop.width * 0.025)
+    return _snap_hand_centres(
+        image,
+        _merge_overlapping_cards(cards, tolerance=max(8.0, crop.width * 0.025)),
     )
+
+
+def _snap_hand_centres(
+    image: Image.Image, cards: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """把 OCR 牌名中心吸附到真值卡槽中心（2026-12-08 用户真值表）。
+
+    拖拽源点以前取牌名文字的中心：名字长短/对齐不一，最多偏约 45px，
+    拥挤行（11~14 张，槽宽仅约 120px）可能拖到相邻卡。真值槽位是固定
+    布局（实测秘技卡加宽只向左溢出渲染，不挪邻槽），吸附到槽中心即可。
+    读数离最近槽位太远（描述文字等噪声）或没有真值时保持原坐标。
+    """
+    if not cards:
+        return cards
+    layout = bench_row_layout(image)
+    if not layout:
+        return cards
+    gt = bench_gt_slots(int(layout["count"]))
+    if not gt:
+        return cards
+    width = float(image.width)
+    centres = [(box[0] + box[2]) / 2 * width for box in gt]
+    half = max((box[2] - box[0]) * width * 0.6 for box in gt)
+    for card in cards:
+        current = float(card["centre"])
+        best = min(centres, key=lambda centre: abs(centre - current))
+        if abs(best - current) > half:
+            continue
+        card["text_centre"] = card["centre"]
+        card["centre"] = best
+    return cards
 
 
 def _merge_overlapping_cards(
@@ -3917,7 +4045,6 @@ def wait_frontmost(
             return True
         if time.monotonic() >= deadline:
             return False
-        time.sleep(interval)
 
 
 def _report(action: str, point: tuple[float, float] | None, detail: str = "") -> None:
@@ -3940,6 +4067,38 @@ def _report(action: str, point: tuple[float, float] | None, detail: str = "") ->
             handle.write(msg + "\n")
     except Exception:
         pass
+
+
+def _timed_action(label_index: int, execute_index: int):
+    """记录一次底层点击/按键/拖拽的总耗时，连同前置截图和窗口校验。"""
+    def decorate(function):
+        @wraps(function)
+        def wrapped(*args, **kwargs):
+            started = time.perf_counter()
+            execute = bool(
+                kwargs.get("execute")
+                if "execute" in kwargs
+                else (args[execute_index] if len(args) > execute_index else False)
+            )
+            if function.__name__ == "drag_action":
+                card = args[3] if len(args) > 3 else "?"
+                label = str(kwargs.get("name") or f"拖拽卡{card}")
+            else:
+                label = str(
+                    kwargs.get("label")
+                    or (args[label_index] if len(args) > label_index else function.__name__)
+                )
+            if execute and _LAST_INPUT_AT > 0:
+                gap = max(0.0, monotonic_shared() - _LAST_INPUT_AT)
+                print(f"动作间隔(上次输入结束→本次开始):{gap:.3f}秒", flush=True)
+            try:
+                return function(*args, **kwargs)
+            finally:
+                elapsed = time.perf_counter() - started
+                mode = "执行" if execute else "演练"
+                print(f"动作执行耗时[{mode}]:{label} {elapsed:.3f}秒", flush=True)
+        return wrapped
+    return decorate
 
 
 def _require_on_game(
@@ -4007,6 +4166,7 @@ def game_window_covered(
     return None
 
 
+@_timed_action(label_index=2, execute_index=3)
 def click_action(
     rect: tuple[float, float, float, float],
     normalized: tuple[float, float],
@@ -4045,10 +4205,12 @@ KEY_SHORTCUTS: dict[str, str] = {
     "ready": "g",             # G：准备/开战
     "dismiss": "\x1b",        # ESC：关闭弹窗
     "blank": " \x1b",        # 空格+ESC：点空白处（关弹窗/预览/面板）
+    "blank_esc_first": "\x1b ",  # ESC+空格：未识别画面连三次时用
     "round_info": "l",        # L：显示/关闭回合情报
 }
 
 
+@_timed_action(label_index=2, execute_index=1)
 def press_key(
     action: str,
     execute: bool,
@@ -4085,9 +4247,6 @@ def press_key(
         # 支持多键序列（如空格+ESC）：每个字符依次按键
         for ch in key_seq:
             _mouse("keychar", ch)
-            if len(key_seq) > 1:
-                import time as _time
-                _time.sleep(0.08)  # 多键之间稍等
 
 
 def _require_on_game_center(owner: str | None, label: str) -> None:
@@ -4292,7 +4451,6 @@ def selection_action(
                 == strip_before
             ):
                 skipped = True
-                time.sleep(min(0.15, deadline - now))
                 continue
             skipped = False
             remaining = read_hand_cards(image, hand, load_catalogs())
@@ -4302,7 +4460,6 @@ def selection_action(
             now = time.monotonic()
             if now >= deadline:
                 break
-            time.sleep(min(0.15, deadline - now))
         if len(options) < 2:
             seen = "、".join(_option_label(option) for option in options) or "无"
             raise RuntimeError(
@@ -4363,7 +4520,6 @@ def selection_action(
     while picks > 1 and len(chosen) < picks:
         if not execute or recapture is None:
             break  # 演练只演示第一张
-        time.sleep(0.8)
         image = open_view(recapture(), box)
         note_frame_view(image)
         options = selection_dialog_options(image, config)
@@ -4797,7 +4953,6 @@ def auction_action(
     slot: int | None = None,
     limit: int | None = None,
     recapture: Callable[[], Path] | None = None,
-    sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
     """Click an auction card, bid, then keep bidding while the price fits.
@@ -4875,8 +5030,6 @@ def auction_action(
         owner,
         detail=f"{label}（第{card['slot']}张；{category or '类型未识别'}，上限 {cap}）",
     )
-    if execute:
-        sleep(0.35)
     if price is None:
         if recapture is None:
             print(
@@ -4894,7 +5047,6 @@ def auction_action(
                     f"点击卡牌后等待 {wait_timeout:g} 秒仍没有出现出价按钮"
                     "（拍卖可能尚未开始或已经结束）；未再点击。"
                 )
-            sleep(poll)
             image = open_view(recapture(), box)
             # 这次重截就是“选择拍卖卡牌”之后的画面：动作“后”图复用它。
             note_frame_view(image)
@@ -4948,7 +5100,6 @@ def auction_action(
             stop_reason = f"等待 {timeout:g} 秒仍未结束，停止跟价（当前出价 {last_bid}）"
             print(f"停止：{stop_reason}")
             break
-        sleep(poll)
         fresh = open_view(recapture(), box)
         # 这次重截就是“出价”之后的画面：动作“后”图复用它。
         note_frame_view(fresh)
@@ -4971,7 +5122,6 @@ def auction_action(
             repeats = repeats + 1 if low else 0
             continue
         click_action(rect, card["centre"], "选择拍卖卡牌", True, owner, detail=label)
-        sleep(0.35)
         click_action(
             rect,
             bid_norm,
@@ -5452,7 +5602,6 @@ def equip_action(
             round(hero_point[1]),
             f"{EQUIP_DRAG_SECONDS:.2f}",
         )
-        time.sleep(equip_hold_seconds(config))
         # 扇形弹没弹、四件各是什么，都按缩略图认：以前按固定偏移点位置，
         # 游戏把扇形画高/画低一点就会点在棋盘上。给两帧的机会（截图助手
         # 偶尔递来一张刚松开、还没画完扇形的帧）。2026-11-30 时延优化：
@@ -5469,8 +5618,6 @@ def equip_action(
             )
             if options:
                 break
-            if _attempt == 0:
-                time.sleep(0.15)
         if not options:
             raise RuntimeError(
                 "拖到英雄身上后没有认出任何成装图标（可能拖歪了），没有点任何位置。"
@@ -5516,7 +5663,7 @@ def equip_action(
                 after_max=monotonic_shared() + 0.35,
             )
         except Exception:
-            time.sleep(0.35)
+            pass
         # 2026-12-02 用户要求：记录装备动作结果（成功/失败）
         record_action_result(
             f"装备 {component_name} → {detected['name'] if detected else recipe['name']}",
@@ -5539,6 +5686,7 @@ def equip_action(
     }
 
 
+@_timed_action(label_index=3, execute_index=5)
 def drag_action(
     rect: tuple[float, float, float, float],
     screenshot: Path,
@@ -5599,8 +5747,6 @@ def drag_action(
             round(end[1]),
             f"{DRAG_SECONDS:.2f}",
         )
-        if settle:
-            time.sleep(settle)
         op_detail = f"drag({start[0]:.0f},{start[1]:.0f})→drop({end[0]:.0f},{end[1]:.0f})"
         if destination_label:
             op_detail += f" {destination_label}"
@@ -6413,6 +6559,19 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         # 单条命令跑完没有“下一帧”可用：退出前把“后”截图补上。
         flush_pending_after_shot()
+
+
+# 耗时路径分段计时：窗口查询、截图/裁剪、OCR 与视觉文字匹配。
+for _timed_name, _timed_label in {
+    "cached_window_geometry": "读取窗口几何",
+    "detect_game_box": "定位游戏画面区域",
+    "_capture": "截图采集",
+    "wait_frontmost": "等待游戏窗口置前",
+    "clean_old_captures": "清理旧截图",
+    "game_window_covered": "窗口遮挡检测",
+}.items():
+    if callable(globals().get(_timed_name)):
+        globals()[_timed_name] = timed(_timed_label)(globals()[_timed_name])
 
 
 if __name__ == "__main__":

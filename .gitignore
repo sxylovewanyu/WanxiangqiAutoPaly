@@ -25,3 +25,13 @@ config/*.bak-*
 # 临时输出
 *.log
 tmp_last_battle.jpg
+tmp_compare/
+
+# 本地备份与样图
+图鉴_S1备份/
+状态样图/
+状态样图.zip
+
+# swiftc 编译产物（源码见 tools/*.swift，首次运行自动编译到 .cache/）
+tools/mouse
+tools/vision_ocr
