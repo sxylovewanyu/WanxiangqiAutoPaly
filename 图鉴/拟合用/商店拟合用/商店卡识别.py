@@ -33,6 +33,7 @@ except Exception:
     _recog_log = None
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+TEMPLATE_DIR = Path(HERE).parent.parent / '识别模板'
 sys.path.insert(0, str(Path(HERE).parent.parent.parent))   # 项目 OCR
 
 CARD_W, CARD_H = 262, 364
@@ -90,7 +91,7 @@ class ShopCardRecognizer:
             p = json.load(open(pp))
             self.price_table = {'英雄': {}, '效果': p.get('效果牌', {}), '装备': p.get('装备牌', {})}
             self.price_rules = p.get('装备牌规则', self.price_rules)
-        bundle = Path(HERE) / '识别模板'
+        bundle = TEMPLATE_DIR
         with (bundle / 'manifest.json').open(encoding='utf-8') as file:
             manifest = json.load(file)
         if manifest['schema_version'] != 2:

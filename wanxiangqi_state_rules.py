@@ -420,6 +420,9 @@ _MATCH_ROOM_LABELS = ("局外-开始匹配", "局外-匹配中")
 _MATCH_SUCCESS = "局外-匹配成功"
 
 
+_EQUIPMENT_TALENT_ANCHORS = ("talent_equip_refresh", "talent_equip_left", "talent_equip_right")
+
+
 @lru_cache(maxsize=1)
 def _load_scene_anchors() -> dict[str, tuple[np.ndarray, tuple[int, int, int, int]]]:
     try:
@@ -428,7 +431,7 @@ def _load_scene_anchors() -> dict[str, tuple[np.ndarray, tuple[int, int, int, in
                 key: (data[key], tuple(map(int, data[f"{key}_box"])))
                 for key in (
                     *(name for name, _ in _SCENE_ANCHORS.values()),
-                    *_RANK_BUTTON_KEYS, "reward_choose_title", "reward_next_button",
+                    "pregame_choice_title", "pregame_choice_icon", "pregame_choice_cancel", "choice_hero_1_foil", "choice_hero_2_foil", *_EQUIPMENT_TALENT_ANCHORS, *_RANK_BUTTON_KEYS, "reward_choose_title", "reward_next_button",
                     _MATCH_START_BUTTON, _MATCH_WAIT_TEXT, *_MATCH_CONFIRM_BUTTONS,
                     *_SETTLEMENT_KEYS, *_TOP_THREE_ANCHORS, *_SHOW_TIME_ANCHORS, *_POPUP_ANCHORS, "loading_bans", "home_controls", "home_start", *_RANKED_START_ANCHORS, *_ROUND_ANCHORS, *_PREP_CONFIRM_ANCHORS, *_SHOP_CARD_LOCKS, *_JINN_EFFECT_ANCHORS, *_JINN_TYPE_ANCHORS, *_HERO_FOOTERS, *(f"{key}_silver" for key in _HERO_FOOTERS), *_HERO_FOUR_FOOTERS, *_EFFECT_FOOTERS_ALT, *_EQUIPMENT_DETAILS, *_EQUIPMENT_FOOTERS, *(f"{key}_alt" for key in (*_EQUIPMENT_FOOTERS, *_HERO_FOOTERS)),
                 )
@@ -705,13 +708,23 @@ def _has_effect_choice_footer(gray: np.ndarray) -> bool:
 
 
 def _jinn_choice_layouts(view: Image.Image, gray: np.ndarray) -> tuple[bool, bool]:
-    # 有商店锁时直接排除。部分真实选择页仍会保留局内工具栏。
+    # 先确认两侧卡边贯穿卡面，再用底边确认同一排。舞台和棋盘上的横线会干扰底边。
     if _shop_proves_board(gray):
         return False, False
-    return (
-        _has_hero_card_row(view),
-        _has_choice_card_row(view, _FOUR_CHOICE_SLOTS, coverage=0.24),
-    )
+    rgb = np.asarray(view.convert("RGB").resize((MATCH_W, MATCH_H), Image.BOX), dtype=np.int16)
+    vertical_edges = np.abs(rgb[13:145, 2:] - rgb[13:145, :-2]).max(axis=2) >= 16
+
+    def card_sides_present(bounds):
+        return all(
+            vertical_edges[:, x - 4:x + 4].mean(axis=0).max() >= 0.73
+            for x in bounds
+        )
+
+    four = card_sides_present((49, 156, 164, 272, 280, 387, 395, 502))
+    if four and _has_choice_card_row(view, _FOUR_CHOICE_SLOTS, coverage=0.24):
+        return False, True
+    three = card_sides_present((107, 214, 222, 330, 338, 445))
+    return three and _has_hero_card_row(view), False
 
 
 def _loading_lineup_score(gray: np.ndarray) -> float:
@@ -826,6 +839,15 @@ def _scene_button_point(
 
 def judge(view: Image.Image) -> StateRuleResult:
     result = _judge(view)
+    if result.label == "未识别":
+        gray = np.asarray(view.convert("L").resize((MATCH_W, MATCH_H), Image.BOX), dtype=np.int16)
+        title = _settlement_anchor(gray, "pregame_choice_title")[0]
+        cancel = _settlement_anchor(gray, "pregame_choice_cancel")[0]
+        icon = _settlement_anchor(gray, "pregame_choice_icon")[0]
+        evidence = min(max(title, cancel), icon)
+        if evidence >= 0.83:
+            result.label = PREGAME_CHARACTER_CHOICE
+            result.score = round(100 * evidence, 1)
     if result.label in (TOP_THREE_SETTLEMENT, _RANKING_LABEL, *_MATCH_ROOM_LABELS, _MATCH_SUCCESS):
         gray = np.asarray(view.convert("L").resize((MATCH_W, MATCH_H), Image.BOX), dtype=np.int16)
         if result.label == TOP_THREE_SETTLEMENT:
@@ -857,6 +879,11 @@ def _jinn_choice_result(
     view: Image.Image, gray: np.ndarray, three_cards: bool, four_cards: bool
 ) -> StateRuleResult | None:
     if three_cards:
+        foil_score = min(
+            _choice_footer_score(gray, key) for key in ("choice_hero_1_foil", "choice_hero_2_foil")
+        )
+        if foil_score >= 0.86:
+            return _reviewed_scene_result(view, HERO_CARD_CHOICE, round(foil_score * 100, 1))
         if _has_effect_choice_footer(gray):
             return _reviewed_scene_result(view, "锦囊使用后选择-选择锦囊", 0.0)
         hero_confirmed = sum(
@@ -873,6 +900,20 @@ def _jinn_choice_result(
             return _reviewed_scene_result(view, HERO_CARD_CHOICE, 0.0)
 
     if not four_cards:
+        if three_cards:
+            hero_score = max(
+                _choice_footer_score(gray, key)
+                for key in (*_HERO_FOOTERS, *(f"{key}_silver" for key in _HERO_FOOTERS))
+            )
+            effect_score = max(
+                _choice_footer_score(gray, key)
+                for key in (*_JINN_EFFECT_ANCHORS, *_EFFECT_FOOTERS_ALT, *_JINN_TYPE_ANCHORS)
+            )
+            kind = "英雄" if hero_score >= effect_score else "锦囊"
+            return StateRuleResult(
+                label=_CHOICE_LABELS[kind], state="备战", selection_kind=kind,
+                score=round(max(hero_score, effect_score) * 100, 1),
+            )
         return None
 
     equipment = [_settlement_anchor(gray, key)[0] for key in _EQUIPMENT_DETAILS]
@@ -944,6 +985,14 @@ def _judge(view: Image.Image) -> StateRuleResult:
             return StateRuleResult(
                 label="局外-翻奖励卡", reward_next_point=next_point,
             )
+    equipment_talent_score = min(
+        _settlement_anchor(gray, key)[0] for key in _EQUIPMENT_TALENT_ANCHORS
+    )
+    if equipment_talent_score >= 0.78:
+        return StateRuleResult(
+            label="天赋选择", score=round(equipment_talent_score * 100, 1),
+            state=STATE_MAP["天赋选择"], talent_color="装备系",
+        )
     three_cards, four_cards = _jinn_choice_layouts(view, gray)
     choice = _jinn_choice_result(view, gray, three_cards, four_cards)
     if choice is not None:
@@ -987,6 +1036,9 @@ def _judge(view: Image.Image) -> StateRuleResult:
         if name != "局外-选英雄前-特殊效果"
         or modal_score >= SPECIAL_EFFECT_MODAL_THRESHOLD
     }
+    if _settlement_anchor(gray, "pregame_choice_icon")[0] >= 0.83:
+        scores.pop("天赋选择", None)
+        scores.pop("天赋选择后-天赋预览", None)
     if not scores:
         return StateRuleResult()
     best = max(scores, key=scores.get)

@@ -11,7 +11,7 @@
 牌位上认不出内容时最高只到 0.42 上下。
 
 装备图标（备战席的装备牌、拖到英雄后弹出的成装四选一）另走一条路：这些
-界面里显示的是方形的装备图标，用 ``图鉴/装备牌/*_缩略图``（裁掉四周边框）
+界面里显示的是方形的装备图标，用装备合成场景的缩略图（裁掉四周边框）
 做 ``cv2.matchTemplate``，正确图标 0.87～0.97，背景/别的牌一般不超过 0.57。
 主卡图在这些位置只有 0.36 左右，不能用。
 """
@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import functools
+import json
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Iterable
@@ -28,6 +29,7 @@ import numpy as np
 from PIL import Image
 
 ATLAS_DIR = Path(__file__).resolve().parent / "图鉴"
+TEMPLATE_DIR = ATLAS_DIR / "识别模板"
 # (牌的种类, 图鉴里的子目录)。英雄排在前面：万一两类模板得分打平，
 # 先按英雄算（商店买英雄才是主线）。
 ATLAS_SETS = (("英雄", "英雄牌"), ("效果牌", "效果牌"), ("装备牌", "装备牌"))
@@ -109,6 +111,23 @@ def card_art(
     return image.crop((left, top, max(left + 1, right), max(top + 1, bottom)))
 
 
+@functools.lru_cache(maxsize=1)
+def _template_index() -> dict[str, Any]:
+    with (TEMPLATE_DIR / "manifest.json").open(encoding="utf-8") as file:
+        manifest = json.load(file)
+    if manifest["schema_version"] != 2:
+        raise ValueError("图鉴识别模板需要 v2 索引")
+    return manifest
+
+
+def _template_images(scene: str, kind: str, category: str):
+    manifest = _template_index()
+    for template_id in manifest["scenes"][scene]:
+        template = manifest["templates"][template_id]
+        if template["kind"] == kind and template["category"] == category:
+            yield template["name"], TEMPLATE_DIR / manifest["assets"][template["asset"]]["path"]
+
+
 @functools.lru_cache(maxsize=8)
 def _atlas(
     root: str = str(ATLAS_DIR),
@@ -123,9 +142,15 @@ def _atlas(
     rows: list[np.ndarray] = []
     atlas_sets = ATLAS_SETS + ((("天赋牌", "天赋牌"),) if include_talent else ())
     for kind, folder in atlas_sets:
-        for path in sorted((Path(root) / folder).glob("*_主卡图.*")):
-            name = path.stem.split("_")[1]
-            art = Image.open(path).convert("RGB")
+        if Path(root) == ATLAS_DIR:
+            scene = "天赋" if folder == "天赋牌" else "商店"
+            images = _template_images(scene, "主卡", folder)
+        else:
+            images = ((path.stem.split("_")[1], path)
+                      for path in sorted((Path(root) / folder).glob("*_主卡图.*")))
+        for name, path in images:
+            with Image.open(path) as image:
+                art = image.convert("RGB")
             art = art.crop((0, 0, art.width, min(ART_ROWS, art.height)))
             art = art.resize(MATCH_SIZE)
             vector = np.asarray(art, dtype=np.float32).ravel()
@@ -151,9 +176,14 @@ def _awakened_atlas(
     """英雄觉醒卡（金色）的主卡图向量；没有文件时返回空矩阵。"""
     entries: list[tuple[str, str]] = []
     rows: list[np.ndarray] = []
-    for path in sorted((Path(root) / "英雄牌").glob("*_觉醒卡.*")):
-        name = path.stem.split("_")[1]
-        art = Image.open(path).convert("RGB")
+    if Path(root) == ATLAS_DIR:
+        images = _template_images("备战席位", "觉醒卡上2-3", "英雄牌")
+    else:
+        images = ((path.stem.split("_")[1], path)
+                  for path in sorted((Path(root) / "英雄牌").glob("*_觉醒卡.*")))
+    for name, path in images:
+        with Image.open(path) as image:
+            art = image.convert("RGB")
         art = art.crop((0, 0, art.width, min(ART_ROWS, art.height)))
         art = art.resize(MATCH_SIZE)
         vector = np.asarray(art, dtype=np.float32).ravel()
@@ -353,17 +383,18 @@ def signature_distance(first: np.ndarray | None, second: np.ndarray | None) -> f
 def _equipment_icons(
     root: str = str(ICON_DIR),
 ) -> tuple[tuple[str, np.ndarray], ...]:
-    """((装备名, 裁掉边框后的缩略图 RGB 矩阵), …)，只读一次。
-
-    图鉴里有两张坏的缩略图（霸者重装是 XML、澜是不可解码的 webp），读不出来
-    就跳过；其余 72 张装备缩略图都能正常参与拟合。
-    """
+    """加载并裁掉装备合成缩略图的四周边框。"""
     icons: list[tuple[str, np.ndarray]] = []
-    for path in sorted(Path(root).glob("*_缩略图.*")):
-        name = path.stem.split("_")[1]
+    if Path(root) == ICON_DIR:
+        images = _template_images("装备合成", "缩略图", "装备牌")
+    else:
+        images = ((path.stem.split("_")[1], path)
+                  for path in sorted(Path(root).glob("*_缩略图.*")))
+    for name, path in images:
         try:
-            image = Image.open(path).convert("RGB")
-        except Exception:
+            with Image.open(path) as source:
+                image = source.convert("RGB")
+        except OSError:
             continue
         width, height = image.size
         image = image.crop(

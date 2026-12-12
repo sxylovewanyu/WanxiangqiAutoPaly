@@ -58,15 +58,15 @@
        上阵的两道闸、拖完核对(2026-11-29 实机教训:备战席 OCR 会把
        镜像迷离瞬时读成"猪八戒/猪人弄",20:44~20:46 一回合空拖 10+ 次、
        还把技能牌消耗掉):镜像/万镜原文的牌永远不当英雄;每回合每名英雄
-       最多拖 3 次;拖完由下一帧顺路看血条核对(目标格出现血条/血条变多
-       才算上成),5 秒没上成**撤回上阵记录**、封 15 秒不再拖。拖前不再
+       最多拖 3 个候选位置;拖完由下一帧顺路核对棋盘人数,5 秒没上成就
+       不重新扫描棋盘、直接尝试下一个位置,三处都失败则本回合跳过。拖前不再
        截帧做"第二帧复现"复核(B4:同步复核一只要多花约 1 秒,改由拖后
        顺路核对+次数封顶兜住)
     不论等级,备战席上非必拿英雄都会卖掉(弈星不卖):席满之后新牌会掉进
     右边"开战后删除"的溢出格,必拿英雄买进来也会被顶掉。
        带"登场/退场"词条的非必拿英雄(表里的 tags)要先上阵再卖:这一帧
-       拖上场触发登场,下一帧从场上拖到左右出售区,卖出时触发退场;没有
-       这两个词条的照旧直接从备战席拖去出售区。
+       拖上场触发登场,下一帧从场上向下拖到出售区,卖出时触发退场;没有
+       这两个词条的照旧直接从备战席向下拖去出售区。只出售英雄卡。
     拍卖选卡和锦囊/兑换券挑英雄也按 策略/固定站位 的序号(序号小的优先)。
     6. 最后才穿装备牌(物理装→阿轲/裴擒虎,法术装→猪八戒,防御装→猪八戒/
        明世隐,落点用该英雄的固定席位):买牌、刷新、上阵都做完、没有别的
@@ -271,7 +271,12 @@ def deploy_position_candidates(
         primary = fixed_cells().get(hero)
 
     candidates: list[tuple[int, int]] = []
-    for cell in ([primary] if primary else []) + configured:
+    alternatives = (
+        configured[1:]
+        if preferred is not None and configured and configured[0] != preferred
+        else configured
+    )
+    for cell in ([primary] if primary else []) + alternatives:
         if cell not in candidates:
             candidates.append(cell)
 
@@ -5041,13 +5046,13 @@ class Player:
         # 回合结束--OCR 残影/假成功导致的死循环到此为止。
         self.effect_use_tries: dict[str, tuple[int, int]] = {}
         # 刚拖上场的英雄:只在棋盘已上阵人数增加后确认成功。
-        # (英雄, 目标格) -> (拖前血条数, 拖拽时刻, 是否已有记录,
-        #                    备战席快照, 拖前已上阵人数)。
+        # (英雄, 目标格) -> (拖前血条数, 拖拽时刻, 原棋盘记录,
+        #                    备战席快照, 拖前已上阵人数)。失败时恢复原记录。
         # 同名两张(合成升星)各拖一次,键带格子才不会互相覆盖核对
         # (2026-11-30 用户规则"两张阿轲先用左侧的"连着上阵后出现)。
         self.watch_deploy: dict[
             tuple[str, tuple[int, int] | None],
-            tuple[int, float, bool, tuple | None, int | None],
+            tuple[int, float, tuple | None, tuple | None, int | None],
         ] = {}
         # 2026-11-30 12:20 bug3 修复:同名英雄短时间重复拖。明世隐 4 秒内被
         # 拖 3 次(11:59:25/28/29)都是同一张牌没拖中后的重试,或者连着上阵
@@ -5579,6 +5584,12 @@ class Player:
             return quality, str(item.get("faction") or "")
         return 0, ""
 
+    def _is_catalog_hero(self, name: str) -> bool:
+        return any(
+            str(item.get("name") or "") == name
+            for item in self.catalogs.get("英雄", [])
+        )
+
     def reserved_cells(self) -> set[tuple[int, int]]:
         """必拿英雄和额外上阵英雄写死的席位:随机落子永远不占这些格。
 
@@ -5675,6 +5686,17 @@ class Player:
         if self._deploy_position_skipped(hero):
             return None
         candidates = deploy_position_candidates(hero, preferred)
+        if not candidates:
+            rows, columns = self.battlefield_shape()
+            fallback = self.board.free_cell(
+                rows, columns, self.reserved_cells()
+            )
+            if fallback is not None:
+                candidates = deploy_position_candidates(hero, fallback)
+        if not candidates:
+            self.deploy_position_skipped_rounds.add((self.rounds, hero))
+            self.talk(f"棋盘:没有可用候选格，本回合跳过 {hero} 上阵")
+            return None
         self.deploy_position_sequences[hero] = (self.rounds, candidates)
         round_number, index = self.deploy_position_attempts.get(
             hero, (self.rounds, 0)
@@ -5695,6 +5717,8 @@ class Player:
                 candidate_index,
             )
             return cell
+        self.deploy_position_skipped_rounds.add((self.rounds, hero))
+        self.talk(f"棋盘: {hero} 的三个候选位置都被其他英雄占用，本回合跳过")
         return None
 
     def _advance_deploy_position(self, hero: str, failed_cell: tuple[int, int]) -> None:
@@ -5790,7 +5814,7 @@ class Player:
         """把英雄拖上场并记进棋盘状态;没拖成返回 False。
 
         拖完由下一帧顺路核对(watch_deploy):棋盘人数增加才算上成;5 秒
-        没增加就**撤回棋盘记录**、封 15 秒。拖之前不再
+        没增加就撤回本次记录,按该英雄的候选位置顺序直接重试。拖之前不再
         截帧做"第二帧复现"复核--那是 2026-11-29 实机"假猪八戒"教训的
         原方案,同步复核一只要多花约 1 秒;偶发的镜像/天赋牌误认由拖后
         核对 + 每回合最多 DEPLOY_TRIES_PER_ROUND 次封顶兜住。
@@ -5830,7 +5854,23 @@ class Player:
         # 棋盘右上角的 N/M 才能确认是否真的上场。备战席变化可能来自
         # 错误拖拽、弹窗/商店刷新，不能再单独当作上阵成功。
         before_deployed = read_deployed_count(frame.view)
-        existed = hero in self.board.heroes
+        previous_hero = self.board.heroes.get(hero)
+        previous_record = None
+        if previous_hero is not None:
+            previous_record = (
+                previous_hero.row,
+                previous_hero.column,
+                previous_hero.level,
+                previous_hero.quality,
+                previous_hero.faction,
+                list(previous_hero.equipment),
+                previous_hero.awaken,
+                previous_hero.deploy_count,
+                list(previous_hero.screen_point)
+                if previous_hero.screen_point is not None
+                else None,
+                previous_hero.seen,
+            )
         # 2026-12-02 记录上场前备战席完整快照(数量/顺序/排名),用于校验上场是否成功。
         # 调用方通常已经读过 bench_cards,直接把快照传进来;只有没传时
         # 才在拖拽前补读一次,避免拖完再 OCR 一遍拖慢下一次动作。
@@ -5845,7 +5885,7 @@ class Player:
         self.watch_deploy[(hero, cell)] = (
             before,
             time.time(),
-            existed,
+            previous_record,
             bench_snapshot,
             before_deployed,
         )
@@ -6065,22 +6105,14 @@ class Player:
 
     def _reconcile_empty_board(self, frame: Frame) -> None:
         """场上人数明确为 0 且部署确认等待已结束时，清除乐观上阵记录。"""
-        if not self.board.heroes or read_deployed_count(frame.view) != 0:
+        # 待确认动作由下方 watcher 单独核验；让它先推进候选位置，避免在
+        # 这里重复读人数并提前清掉重试状态。
+        if self.watch_deploy or not self.board.heroes:
             return
-        pending_recent = any(
-            time.time() - started_at < 5.0
-            for _before, started_at, _existed, _bench, _count in self.watch_deploy.values()
-        )
-        if pending_recent:
+        if read_deployed_count(frame.view) != 0:
             return
         stale_names = list(self.board.heroes)
-        for (hero, cell), _pending in self.watch_deploy.items():
-            self._block(f"上阵{hero}", 15.0)
-            wa.record_action_result(
-                f"上阵 {hero}", False, "棋盘显示 0 人,已撤销待确认记录"
-            )
         self.board.heroes.clear()
-        self.watch_deploy.clear()
         self.board.save(BOARD_STATE_PATH, self.rounds)
         self.talk(
             "棋盘校准:画面显示已上阵 0 人,清除过期记录 "
@@ -6752,41 +6784,46 @@ class Player:
         return False
 
     def sell_bench_card(self, frame: Frame, card: dict[str, Any], name: str) -> None:
-        """按住卡牌拖到屏幕左右两侧的"出售"区松手(单击只会弹详情)。"""
+        """仅出售目录精确识别的英雄卡：从备战席卡位垂直向下拖到底部。"""
+        hero = _hero_name(card)
+        if (
+            _category(card) != "英雄"
+            or not card.get("catalog_exact")
+            or not hero
+            or hero != name
+            or not self._is_catalog_hero(hero)
+        ):
+            message = f"安全拦截:仅允许出售精确识别的英雄卡({name})"
+            self.talk(message)
+            raise RuntimeError(message)
         # 2026-12-01 用户确认:出售英雄时商店也会自动折叠,不需要手动收起。
         centre = float(card["centre"]) / frame.view.width
         start = (centre, wa.hand_click_y(self.config))
         if not self.execute:
-            self.talk(f"演练:把 {name} 拖到屏幕左侧的出售区。")
+            self.talk(f"演练:把英雄卡 {name} 垂直向下拖到出售区。")
             return
-        sides, sell_y = wa.sell_zones(frame.view)
-        # 2026-11-30 用户要求:左右两侧都可出售,**离哪侧近就拖哪侧**,
-        # 不再固定先左后右浪费一次无效拖拽。按卡牌中心 x 到出售区 x 的距离
-        # 排序,近的先试。
-        start_x_norm = float(card["centre"]) / frame.view.width
-        sides = sorted(sides, key=lambda s: abs(s[1] - start_x_norm))
-        for side, x in sides:
-            act.sell_to_zone(
-                frame,
-                start,
-                x,
-                sell_y,
-                f"出售 {name}",
-                execute=self.execute,
-                owner=self.owner,
-                side=side,
-            )
-            if self._sold_from_bench(name, card):
-                self.talk(f"已出售 {name}(拖到{side}侧出售区)")
-                # 2026-12-02 用户要求:记录动作产生的能量变化
-                try:
-                    energy_after = wa.read_energy(frame.view, self.config)
-                    wa.record_action_result(f"出售 {name}", True, f"拖到{side}侧出售区,能量→{energy_after}")
-                except Exception:
-                    wa.record_action_result(f"出售 {name}", True, f"拖到{side}侧出售区")
-                return
-        wa.record_action_result(f"出售 {name}", False, "拖到出售区后仍在备战席")
-        raise RuntimeError(f"{name} 拖到出售区后仍在备战席(可能禁止售卖)")
+        target = (centre, wa.SELL_DROP_Y)
+        act.drag(
+            frame.rect,
+            start,
+            target,
+            f"出售英雄卡 {name}",
+            execute=True,
+            owner=self.owner,
+            detail="垂直向下拖到出售区",
+        )
+        if self._sold_from_bench(name, card):
+            self.talk(f"已出售英雄卡 {name}(向下拖拽)")
+            try:
+                energy_after = wa.read_energy(frame.view, self.config)
+                wa.record_action_result(
+                    f"出售 {name}", True, f"向下拖到出售区,能量→{energy_after}"
+                )
+            except Exception:
+                wa.record_action_result(f"出售 {name}", True, "向下拖到出售区")
+            return
+        wa.record_action_result(f"出售 {name}", False, "向下拖拽后仍在备战席")
+        raise RuntimeError(f"{name} 向下拖拽后仍在备战席(可能禁止售卖)")
 
     @staticmethod
     def _nearest_bar_point(
@@ -6911,11 +6948,10 @@ class Player:
     def sell_field_hero(
         self, frame: Frame, hero: str, cell: tuple[int, int]
     ) -> None:
-        """把场上的英雄拖到屏幕左右两侧的出售区。
+        """把已确认属于英雄目录的场上英雄垂直向下拖到出售区。
 
         带登场/退场词条的非必拿英雄先上阵再卖:登场效果在打出时触发,退场
-        效果在卖出时触发(用户 2026-11-27 的规则)。终点和卖备战席卡牌一样
-        是左右出售区。
+        效果在卖出时触发(用户 2026-11-27 的规则)。终点在同一列的视口下沿外。
 
         **起点不能直接用记录的上阵席位**:单位模型和血条相对格子中心有
         偏移(实机 2026-11-28 00:28 的大乔:记录 4排3列,血条在 x≈0.31、
@@ -6923,12 +6959,16 @@ class Player:
         退回备战席。这里改从"离这个格子最近的血条"按下去,和校准脚本
         (`wanxiangqi_calibrate.py` 的 `field_heroes`)一致。
         """
+        if not self._is_catalog_hero(hero):
+            message = f"安全拦截:场上出售仅允许英雄目录中的英雄({hero})"
+            self.talk(message)
+            raise RuntimeError(message)
         # 2026-12-02 修复:清理非必拿英雄时不能提前返回,否则拖拽操作无法执行。
         # 改为:先尝试收起商店,但不返回,继续执行拖拽。
         self.collapse_shop(frame)
         cell_point = wa.cell_center(self.config, *cell)
         if not self.execute:
-            self.talk(f"演练:把场上的 {hero} 拖到屏幕左侧的出售区。")
+            self.talk(f"演练:把场上的英雄 {hero} 垂直向下拖到出售区。")
             return
 
         # 2026-12-06 修"拖空席位":上一局残留/已经卖掉的棋盘记录会让这里
@@ -7004,33 +7044,25 @@ class Player:
 
         before_count = len(bars(frame.view))
         before_near = bar_near(frame.view)
-        sides, sell_y = wa.sell_zones(frame.view)
-        # 2026-11-30 用户要求:左右两侧都可出售,**离哪侧近就拖哪侧**。
-        # 场上英雄用它的起点(血条点)x 到出售区 x 的距离排序,近的先试。
-        start_x_norm = point[0]
-        sides = sorted(sides, key=lambda s: abs(s[1] - start_x_norm))
-        for side, x in sides:
-            act.sell_to_zone(
-                frame,
-                point,
-                x,
-                sell_y,
-                f"出售场上英雄 {hero}",
-                execute=self.execute,
-                owner=self.owner,
-                side=side,
-            )
-            if self._sold_from_field(bars, bar_near, before_near, before_count):
-                self.talk(f"已出售场上英雄 {hero}(拖到{side}侧出售区)")
-                wa.record_action_result(f"出售场上英雄 {hero}", True, f"拖到{side}侧出售区")
+        act.drag(
+            frame.rect,
+            point,
+            (point[0], wa.SELL_DROP_Y),
+            f"出售场上英雄 {hero}",
+            execute=True,
+            owner=self.owner,
+            detail="垂直向下拖到出售区",
+        )
+        if self._sold_from_field(bars, bar_near, before_near, before_count):
+            self.talk(f"已出售场上英雄 {hero}(向下拖拽)")
+            wa.record_action_result(f"出售场上英雄 {hero}", True, "向下拖到出售区")
 
-                # 2026-12-02 用户要求:下场时更新棋盘状态信息
-                if hero in self.board.heroes:
-                    deploy_count = self.board.heroes[hero].deploy_count
-                    self.talk(f"棋盘:{hero} 已下场(上场次数:{deploy_count})")
-
-                return
-        raise RuntimeError(f"{hero} 拖到出售区后仍在场上(可能禁止售卖)")
+            # 2026-12-02 用户要求:下场时更新棋盘状态信息
+            if hero in self.board.heroes:
+                deploy_count = self.board.heroes[hero].deploy_count
+                self.talk(f"棋盘:{hero} 已下场(上场次数:{deploy_count})")
+            return
+        raise RuntimeError(f"{hero} 向下拖拽后仍在场上(可能禁止售卖)")
 
     def _finish_pending_sale(self, hero: str) -> None:
         """这只英雄的"先上阵再出售"流程结束(成功、放弃或改走别的卖法)。"""
@@ -7804,13 +7836,12 @@ class Player:
             now_ts = time.time()
             # 这一帧的备战席读数（names）就是拖拽之后的新画面:直接拿来
             # 核对,不再单独截一帧 + 再 OCR 一遍。
-            bench_now = tuple(names)
             deployed_now = read_deployed_count(frame.view)
             for (hero, cell), (
                 before,
                 started_at,
-                existed,
-                bench_snapshot,
+                previous_record,
+                _bench_snapshot,
                 deployed_before,
             ) in list(self.watch_deploy.items()):
                 elapsed = now_ts - started_at
@@ -7839,8 +7870,23 @@ class Player:
                 elif elapsed > 5.0:
                     # 5 秒内人数没有增加(包括备战席虽变化但实际未上场)→失败。
                     del self.watch_deploy[(hero, cell)]
-                    if not existed:
+                    if previous_record is None:
                         self.board.remove(hero)
+                    else:
+                        current = self.board.heroes.get(hero)
+                        if current is not None:
+                            (
+                                current.row,
+                                current.column,
+                                current.level,
+                                current.quality,
+                                current.faction,
+                                current.equipment,
+                                current.awaken,
+                                current.deploy_count,
+                                current.screen_point,
+                                current.seen,
+                            ) = previous_record
                     if not self.watch_deploy:
                         self.board.save(BOARD_STATE_PATH, self.rounds)
                     wa.record_action_result(
@@ -8014,11 +8060,13 @@ class Player:
                 or self._deploy_position_skipped(hero)
             ):
                 continue
-            cell = self._next_deploy_cell(
-                hero, fixed.get(hero) or legacy.get(hero)
+            # 只把首选位传给 deploy_hero；实际候选序号由它统一选择，避免
+            # 预选与执行各推进一次，跳过第二候选位。
+            cell = (
+                fixed.get(hero)
+                or legacy.get(hero)
+                or (extras.get(hero) or {}).get("cell")
             )
-            if cell is None:
-                continue
             if hero in must:
                 # 2026-12-05 修复“两张猪八戒后第三张不上场 / 阿轲一直在备战席”：
                 # 旧逻辑在“同名英雄已在场上”时，只要备战席同名牌只剩 1 张就

@@ -38,9 +38,8 @@ CAP = {'skill': (1490, 307), 'plain': (1433, 367)}
 YBAND = {'skill': (1137, 1281), 'plain': (1140, 1279)}
 
 SHOP_DIR = PROJECT / '图鉴' / '拟合用' / '商店拟合用'
-TEMPLATE_DIR = Path(__file__).resolve().with_name('备战席模板')
+TEMPLATE_DIR = PROJECT / '图鉴' / '识别模板'
 SKILL_TPL_DIR = SHOP_DIR / '技能卡模板'
-LEGACY_NAME_DIRS = ('英雄', '装备', '锦囊', '变体')
 
 # ---------- 布局：卡牌盒 ----------
 def boxes_for(skill, n, *, crop_left=None):
@@ -177,19 +176,6 @@ def _rank(scores, names):
     return top, float(scores[order[0]]), second
 
 
-@lru_cache(maxsize=1)
-def _legacy_name_mat():
-    names, vectors = [], []
-    for category in LEGACY_NAME_DIRS:
-        for path in sorted((SHOP_DIR / '卡名模板' / category).glob('*.png')):
-            with Image.open(path) as image:
-                canvas = text_canvas(image)
-            if canvas is not None:
-                names.append(path.stem.split('__')[0])
-                vectors.append(abin_vec(canvas))
-    return (np.stack(vectors).astype(np.float32), names) if vectors else (None, [])
-
-
 def _confident_name(match):
     name, score, runner = match
     return bool(name and score >= NAME_TH and score - runner >= NAME_MARGIN)
@@ -206,17 +192,8 @@ def name_fit_many(strips):
         matrix, names = name_mat()
         queries = np.stack([vec for _, vec in usable]).astype(np.float32).T
         scores = matrix @ queries
-        legacy, legacy_names = _legacy_name_mat()
-        legacy_scores = legacy @ queries if legacy is not None else None
         for col, (i, _) in enumerate(usable):
-            match = _rank(scores[:, col], names)
-            if legacy_scores is not None:
-                previous = _rank(legacy_scores[:, col], legacy_names)
-                if _confident_name(previous) and (
-                    not _confident_name(match) or previous[0] != match[0]
-                ):
-                    match = previous
-            matches[i] = match
+            matches[i] = _rank(scores[:, col], names)
     return matches
 
 
