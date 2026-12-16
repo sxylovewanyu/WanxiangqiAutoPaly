@@ -43,10 +43,9 @@ def recognize_image(pil_image):
 
 
 if __name__ == '__main__':
-    # 演示：随便找两张裁片跑一下
-    import glob
-    sample = sorted(glob.glob('/Users/sun/Pictures/按规则归类/卡牌裁剪/一步到位1000/整卡/*.jpg'))[:2]
-    for f in sample:
+    if not sys.argv[1:]:
+        raise SystemExit("用法：python3 调用示例.py 卡片.jpg [更多卡片路径 ...]")
+    for f in sys.argv[1:]:
         line, meta = recognize_file(f)
         print(os.path.basename(f))
         print('  ->', line, '|', meta)

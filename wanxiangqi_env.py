@@ -1,11 +1,6 @@
-"""选一个装好 numpy/opencv/Pillow 的 Python 解释器。
+"""入口脚本在加载视觉库前检查依赖，必要时切换到可用的 Python。
 
-这台 Mac 上 `python3` 可能是 Homebrew 的 Python 3.14（受 PEP 668 保护、
-没有 cv2/numpy），而系统自带的 `/usr/bin/python3` 已经装好了这些包。
-入口脚本在 import cv2 之前调用 ``ensure_dependencies()``：当前解释器能
-导入就不做事；不能导入就自动换到可用的解释器重新执行同一条命令。
-
-设置 ``WANXIANQI_NO_REEXEC=1`` 可以关闭自动切换（排查环境问题时用）。
+设置 WANXIANQI_NO_REEXEC=1 可禁用切换。只尝试一次，避免循环启动。
 """
 
 from __future__ import annotations
@@ -14,6 +9,9 @@ import os
 import shutil
 import subprocess
 import sys
+from pathlib import Path
+
+from wanxiangqi.paths import ROOT
 
 _PROBE = "import cv2, numpy, PIL"
 _ENV_FLAG = "WANXIANQI_REEXEC"
@@ -34,22 +32,24 @@ def _has_dependencies(python: str) -> bool:
 
 def _candidates() -> list[str]:
     found: list[str] = []
+    # 虚拟环境解释器可能是系统 Python 的符号链接，两者的依赖不同。
+    seen = {os.path.normcase(os.path.abspath(sys.executable))}
     for path in (
+        ROOT / ".venv" / "bin" / "python",
+        ROOT / ".venv" / "Scripts" / "python.exe",
+        shutil.which("python3"),
+        shutil.which("python"),
+        *(shutil.which(f"python3.{minor}") for minor in range(14, 8, -1)),
         "/usr/bin/python3",
         "/usr/local/bin/python3",
         "/opt/homebrew/bin/python3",
-        shutil.which("python3.13"),
-        shutil.which("python3.12"),
-        shutil.which("python3.11"),
-        shutil.which("python3.10"),
     ):
-        if not path:
+        if not path or not Path(path).is_file():
             continue
-        resolved = os.path.realpath(path)
-        if resolved == os.path.realpath(sys.executable):
-            continue
-        if resolved not in {os.path.realpath(item) for item in found}:
-            found.append(path)
+        key = os.path.normcase(os.path.abspath(path))
+        if key not in seen:
+            seen.add(key)
+            found.append(str(path))
     return found
 
 
@@ -84,10 +84,8 @@ def ensure_dependencies() -> None:
             os.execve(python, argv, env)
 
     print(
-        "缺少 numpy/opencv/Pillow。请运行：\n"
-        "  /usr/bin/python3 -m pip install -r requirements.txt\n"
-        "然后使用 /usr/bin/python3 运行本程序；"
-        "或直接安装依赖到当前 Python。",
+        f'缺少 numpy/opencv/Pillow，请运行 "{sys.executable}" -m pip install '
+        f'-r "{ROOT / "requirements.txt"}"',
         file=sys.stderr,
     )
     raise SystemExit(1)

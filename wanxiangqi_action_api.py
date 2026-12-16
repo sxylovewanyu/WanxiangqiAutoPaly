@@ -35,7 +35,13 @@ from typing import Any, Sequence
 import numpy as np
 from PIL import Image
 
+from wanxiangqi.geometry import normalized_point
+from wanxiangqi.text import normalize
+from wanxiangqi import login
 import wanxiangqi_actions as wa
+import wanxiangqi_frame_guard as frame_guard
+import wanxiangqi_action_regions as action_regions
+from wanxiangqi_timing import log_timing
 
 
 def _measure_action_api(function):
@@ -63,10 +69,9 @@ def _measure_action_api(function):
             return function(*args, **kwargs)
         finally:
             label = labels.get(function.__name__, function.__name__)
-            print(
+            log_timing(
                 f"动作接口耗时:{label} "
                 f"{time.perf_counter() - started:.3f}秒",
-                flush=True,
             )
     return wrapped
 
@@ -86,6 +91,9 @@ def click(
     owner: str | None,
     detail: str = "",
     wait: str | float | None = None,
+    frame: Any = None,
+    target_bbox=None,
+    context_boxes=(),
 ) -> bool:
     """点击游戏画面上的一个归一化坐标。
 
@@ -95,9 +103,30 @@ def click(
     """
     # 用户可能刚拖动过窗口：用当前窗口位置重映射同一归一化坐标。
     rect = wa.rect_now(rect)
-    wa.click_action(
-        rect, point, label, execute, owner, detail=detail, wait=wait
-    )
+    source = getattr(frame,"view",None)
+    if frame is not None and target_bbox is None:
+        target_bbox=action_regions.button(frame,point,label,{})
+    if frame is not None and target_bbox is not None:
+        action_regions.register_dispatch(frame,label,point,target_bbox)
+    shop = frame is not None and action_regions.is_shop_purchase(frame,label,target_bbox)
+    if execute and label.startswith("购买 ") and not shop:
+        raise frame_guard.ActionCancelled("帧验证取消：没有本帧已识别的牌名裁片")
+    # 仅本帧模板命中的完整按钮可使用动态光效校验，固定坐标和 OCR 兜底不适用。
+    field = {"开始游戏": "start_point", "开始匹配": "match_start_point", "再来一局": "replay_point",
+             "确认进入对局": "match_confirm_point"}.get(label)
+    animated = bool(field and getattr(getattr(frame, "rule", None), field, None) is point
+                    and getattr(point, "bbox", None) == target_bbox)
+    rule = getattr(frame, "rule", None)
+    entry = (label == "进入游戏" and getattr(rule, "label", None) == login.LABEL
+             and getattr(rule, "start_point", None) is point and getattr(point, "bbox", None) == target_bbox)
+    scope = (frame_guard.bind(source,(target_bbox,),(point,),geometry=rect,
+                             login_entry=entry,
+                             animated_button=animated,
+                             context_boxes=context_boxes,
+                             shop_purchase=label.removeprefix("购买 ") if shop else None)
+             if frame is not None else frame_guard.bind(None,(),()))
+    with scope:
+        wa.click_action(rect, point, label, execute, owner, detail=detail, wait=wait)
     return True
 
 
@@ -130,6 +159,10 @@ def drag(
     seconds: float | None = None,
     record: str | None = None,
     detail: str = "",
+    frame: Any = None,
+    target_boxes=None,
+    board_exit=False,
+    verify_destination=True,
 ) -> bool:
     """按住起点拖到终点（起点/终点都是归一化坐标）。
 
@@ -140,8 +173,8 @@ def drag(
     """
     # 拖动窗口后仍按当前窗口位置换算，避免拖到旧坐标。
     rect = wa.rect_now(rect)
-    start_point = wa.normalized_point(rect, *start)
-    end_point = wa.normalized_point(rect, *end)
+    start_point = normalized_point(rect, *start)
+    end_point = normalized_point(rect, *end)
     if execute:
         # 起点/终点都在同一个游戏视口里,只查一次窗口归属就够了;
         # 每查一次要起一个 macOS 助手进程（约 60ms）。
@@ -160,14 +193,21 @@ def drag(
             f"drop ({end_point[0]:.0f}, {end_point[1]:.0f})"
         )
     )
-    wa._mouse(
-        "drag",
-        round(start_point[0]),
-        round(start_point[1]),
-        round(end_point[0]),
-        round(end_point[1]),
-        f"{(seconds if seconds is not None else wa.DRAG_SECONDS):.2f}",
-    )
+    if frame is not None:
+        for role,p,box in zip(("source","destination"),(start,end),target_boxes or ()):
+            action_regions.register_dispatch(frame,f"{label}.{role}",p,box)
+    scope = frame_guard.bind(getattr(frame,"view",None), target_boxes or (),
+                             (start,end), geometry=rect,board_exit=board_exit,
+                             verify_destination=verify_destination) if frame is not None else frame_guard.bind(None,(),())
+    with scope:
+        wa._mouse(
+            "drag",
+            round(start_point[0]),
+            round(start_point[1]),
+            round(end_point[0]),
+            round(end_point[1]),
+            f"{(seconds if seconds is not None else wa.DRAG_SECONDS):.2f}",
+        )
     return True
 
 
@@ -204,6 +244,7 @@ def refresh_shop(
         execute=execute,
         owner=owner,
         detail=detail,
+        frame=frame,
     )
 
 
@@ -215,6 +256,7 @@ def buy_shop_card(
     execute: bool,
     owner: str | None,
     detail: str = "",
+    target_bbox=None,
 ) -> bool:
     """点击一张商店牌买下它。
 
@@ -228,6 +270,7 @@ def buy_shop_card(
         execute=execute,
         owner=owner,
         detail=detail,
+        frame=frame, target_bbox=target_bbox,
     )
 
 
@@ -252,6 +295,7 @@ def lock_shop(
         execute=execute,
         owner=owner,
         detail=detail,
+        frame=frame, target_bbox=action_regions.configured(config,"regions","shop","toggle_button"),
     )
 
 
@@ -299,6 +343,7 @@ def deploy_bench_card(
     execute: bool,
     owner: str | None,
     name: str,
+    verify_destination: bool = True,
 ) -> bool:
     """把备战席的一张牌拖到战场（上阵/使用手牌）。
 
@@ -310,13 +355,17 @@ def deploy_bench_card(
         float(card["centre"]) / frame.view.width,
         wa.hand_click_y(config),
     )
+    drop = target or wa.drop_center(config)
+    drop_bbox = action_regions.board_cell(config,drop) if target else action_regions.configured(config,"regions","battlefield","drop_point")
     return drag(
         frame.rect,
         start,
-        target or wa.drop_center(config),
+        drop,
         f"拖拽 {name}",
         execute=execute,
         owner=owner,
+        frame=frame,target_boxes=(action_regions.card_bounds(card),drop_bbox),
+        verify_destination=verify_destination,
     )
 
 
@@ -337,8 +386,8 @@ def sell_to_zone(
     ``side_x``/``sell_y`` 是出售区归一化坐标，``side`` 只用于日志。
     """
     rect = wa.rect_now(frame.rect)
-    start_point = wa.normalized_point(rect, *start)
-    end_point = wa.normalized_point(rect, side_x, sell_y)
+    start_point = normalized_point(rect, *start)
+    end_point = normalized_point(rect, side_x, sell_y)
     return drag(
         rect,
         start,
@@ -362,6 +411,7 @@ def select_option(
     execute: bool,
     owner: str | None,
     detail: str = "",
+    target_bbox=None,
 ) -> bool:
     """点击锦囊/效果牌弹出的候选卡（选择英雄或选择锦囊）。"""
     return click(
@@ -371,7 +421,40 @@ def select_option(
         execute=execute,
         owner=owner,
         detail=detail,
+        frame=frame, target_bbox=target_bbox,
     )
+
+
+def _effect_choice_box(option):
+    """Return the one observed card rect, never a union of candidate cards."""
+    return action_regions.card_bounds(option)
+
+
+def effect_choice_crop(view: Image.Image, option: dict[str, Any]) -> Image.Image:
+    """Export the exact per-card ROI used for choice validation, without stitching."""
+    box = _effect_choice_box(option)
+    if box is None:
+        raise frame_guard.ActionCancelled("锦囊选择取消：没有单张候选牌的完整边界")
+    return view.crop(frame_guard.pixel_box(view.size, box))
+
+
+def select_effect_option(
+    frame: Any,
+    option: dict[str, Any],
+    config: dict[str, Any],
+    *,
+    execute: bool,
+    owner: str | None,
+    detail: str = "",
+) -> bool:
+    """Pick one recognized hero/effect card using only its own current-frame ROI."""
+    box = _effect_choice_box(option)
+    point = (float(option["centre"]) / frame.view.width,
+             float(option.get("click_y", wa.selection_click_y(config))))
+    if execute and (box is None or not frame_guard.contains(box, point)):
+        raise frame_guard.ActionCancelled("锦囊选择取消：没有单张候选牌的完整边界")
+    return select_option(frame, point, "选择卡牌", execute=execute, owner=owner,
+                         detail=detail, target_bbox=box)
 
 
 def select_talent(
@@ -382,6 +465,7 @@ def select_talent(
     execute: bool,
     owner: str | None,
     detail: str = "",
+    target_bbox=None,
 ) -> bool:
     """点击一张天赋牌。"""
     return click(
@@ -391,6 +475,7 @@ def select_talent(
         execute=execute,
         owner=owner,
         detail=detail,
+        frame=frame, target_bbox=target_bbox,
     )
 
 
@@ -423,6 +508,7 @@ def open_equipment_fan(
     execute: bool,
     owner: str | None,
     detail: str = "",
+    target_bbox=None,
 ) -> bool:
     """点击场上英雄，打开它的成装/装备扇形。"""
     return click(
@@ -432,6 +518,7 @@ def open_equipment_fan(
         execute=execute,
         owner=owner,
         detail=detail,
+        frame=frame, target_bbox=target_bbox,
     )
 
 
@@ -443,6 +530,7 @@ def choose_equipment(
     execute: bool,
     owner: str | None,
     detail: str = "",
+    target_bbox=None,
 ) -> bool:
     """点击扇形里选中的那件成装。"""
     return click(
@@ -452,6 +540,7 @@ def choose_equipment(
         execute=execute,
         owner=owner,
         detail=detail,
+        frame=frame, target_bbox=target_bbox,
     )
 
 
@@ -471,6 +560,8 @@ def equip_component(
     default_type: str | None = None,
     start: tuple[float, float] | None = None,
     hero_equip_types: dict[str, str] | None = None,
+    source_view: Image.Image | None = None,
+    source_bbox=None,
 ) -> dict[str, Any]:
     """把基础装备拖到英雄身上（或点英雄合成成装）。
 
@@ -480,7 +571,7 @@ def equip_component(
     """
     rect = wa.rect_now(rect)
     start_point = (
-        wa.normalized_point(rect, *start) if start is not None else None
+        normalized_point(rect, *start) if start is not None else None
     )
     return wa.equip_action(
         config,
@@ -497,6 +588,7 @@ def equip_component(
         default_type=default_type,
         start=start_point,
         hero_equip_types=hero_equip_types,
+        **({"source_view":source_view,"source_bbox":source_bbox} if source_view is not None else {}),
     )
 
 
@@ -511,6 +603,7 @@ def select_auction_card(
     execute: bool,
     owner: str | None,
     detail: str = "",
+    target_bbox=None,
 ) -> bool:
     """点击拍卖桌上的卡牌，让“出价”按钮出现。"""
     return click(
@@ -520,6 +613,7 @@ def select_auction_card(
         execute=execute,
         owner=owner,
         detail=detail,
+        frame=frame, target_bbox=target_bbox,
     )
 
 
@@ -531,6 +625,7 @@ def place_bid(
     execute: bool,
     owner: str | None,
     detail: str = "",
+    target_bbox=None,
 ) -> bool:
     """点击“出价”按钮。"""
     return click(
@@ -540,6 +635,7 @@ def place_bid(
         execute=execute,
         owner=owner,
         detail=detail,
+        frame=frame, target_bbox=target_bbox,
     )
 
 
@@ -582,66 +678,34 @@ def close_popup(label: str, *, execute: bool, owner: str | None) -> bool:
 # 局外：按屏幕文字找按钮
 # ---------------------------------------------------------------------------
 def find_text_button(
-    view: Image.Image, words: Sequence[str], *, prefer_words: bool = False
-) -> tuple[str, tuple[float, float]] | None:
-    """在画面下半部按**文字**找按钮，返回 (命中的词, 归一化中心点)。
-
-    不同主题（红/蓝/金）按钮位置会变，文字位置不会骗人；找不到就返回
-    None，调用方应等下一帧，不要退回写死坐标。
-    prefer_words 为真时，按 words 顺序选择命中词。
-    """
-    width, height = view.size
-    x, y, w, h = TEXT_CLICK_BAND
-    left, top = int(width * x), int(height * y)
-    right, bottom = int(width * (x + w)), int(height * (y + h))
-    crop = view.crop((left, top, right, bottom))
-    readings = wa.read_visible_texts(
-        {"band": crop}, cjk_only=False, dedupe=False
-    )["band"]
-    ordered_words = tuple((word, wa.normalize(word)) for word in words)
+    view: Image.Image, words: Sequence[str], *, prefer_words: bool = False,
+    band=TEXT_CLICK_BAND,
+) -> tuple[str, tuple[float,float]] | None:
+    """Return exact text identity and a measured button, when the border is visible."""
+    width,height = view.size
+    x,y,w,h = band
+    left,top,right,bottom = (int(width*x),int(height*y),int(width*(x+w)),int(height*(y+h)))
+    crop = view.crop((left,top,right,bottom))
+    readings = wa.read_visible_texts({"band":crop},cjk_only=False,dedupe=False)["band"]
+    ordered = {normalize(word):(i,word) for i,word in enumerate(words)}
     matches = []
     for text, rel_left, rel_width in readings:
-        clean = wa.normalize(text)
-        if not clean or rel_width <= 0:
+        found = ordered.get(normalize(text))
+        if found is None:
             continue
-        matched = next(
-            (
-                (index, word)
-                for index, (word, normalized) in enumerate(ordered_words)
-                if normalized in clean
-            ),
-            None,
-        )
-        if matched is None:
+        index, label = found
+        point = action_regions.text_target(view, crop, (left, top), rel_left, rel_width)
+        if point is None:
             continue
-        index, word = matched
-        matches.append((index, word, rel_left, rel_width))
-        if not prefer_words:
-            break
-    if matches:
-        _, matched, rel_left, rel_width = min(matches, key=lambda match: match[0])
-        lum = np.asarray(crop.convert("L"))
-        centre_x = left + (rel_left + rel_width / 2) * crop.width
-        x0 = max(0, int((rel_left - 0.015) * crop.width))
-        x1 = min(crop.width, int((rel_left + rel_width + 0.015) * crop.width))
-        # 用“亮像素最密的一小段行”定位按钮文字；不能直接对全部亮行取
-        # 平均值，背景的金色云纹/灯光会把 y 拉高。
-        if x1 > x0:
-            bright_rows = (lum[:, x0:x1] > 150).sum(axis=1).astype(np.float32)
-            window = max(6, min(24, crop.height // 12))
-            density = np.convolve(
-                bright_rows, np.ones(window, dtype=np.float32), mode="same"
-            )
-            peak = float(density.max())
-            if peak > 0:
-                plateau = np.flatnonzero(density >= peak * 0.8)
-                centre_y = top + (plateau[0] + plateau[-1]) / 2.0
-            else:
-                centre_y = top + crop.height / 2.0
-        else:
-            centre_y = top + crop.height / 2
-        return matched, (float(centre_x / width), float(centre_y / height))
-    return None
+        if point.bbox is None and label == "下一步":
+            point = action_regions.next_pill(view, point)
+        if point is not None and point.bbox is not None:
+            matches.append((index, label, point))
+    if not matches:
+        return None
+    _,label,point = min(matches,key=lambda x:x[0]) if prefer_words else matches[0]
+    point.sibling_controls={word:p for _,word,p in matches if p.bbox is not None}
+    return label,point
 
 
 def click_text_button(
@@ -657,6 +721,9 @@ def click_text_button(
     if found is None:
         return None
     matched, point = found
+    bbox = action_regions.button(frame,point,matched,{})
+    if bbox is None or matched == "继续观战":
+        return None
     click(
         frame.rect,
         point,
@@ -664,6 +731,7 @@ def click_text_button(
         execute=execute,
         owner=owner,
         detail=f"文字「{matched}」",
+        frame=frame,target_bbox=bbox,
     )
     return matched
 
@@ -703,6 +771,7 @@ def click_screen_button(
         execute=execute,
         owner=owner,
         detail=str(screen.get("detail") or ""),
+        frame=frame,target_bbox=action_regions.button(frame,point,str(screen.get("label") or name),{}),
     )
 
 
@@ -711,7 +780,7 @@ def click_screen_button(
 for _action_api_name in (
     "click", "press", "drag", "open_shop", "close_shop", "refresh_shop",
     "buy_shop_card", "lock_shop", "unlock_shop", "upgrade_level",
-    "deploy_bench_card", "sell_to_zone", "select_option", "select_talent",
+    "deploy_bench_card", "sell_to_zone", "select_option", "select_effect_option", "select_talent",
     "use_card_with_selection", "open_equipment_fan", "choose_equipment",
     "equip_component", "select_auction_card", "place_bid", "run_auction",
     "ready_for_battle", "show_round_info", "hide_round_info", "close_popup",

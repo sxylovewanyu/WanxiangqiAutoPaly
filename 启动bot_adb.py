@@ -1,91 +1,202 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""启动 bot（ADB 视觉+操控层）——完全绕过 macOS 屏幕录制/辅助功能权限
+"""macOS 窗口截图 + 受帧验证约束的 Android 输入。直接运行会执行真实操作。"""
+import atexit
+import os
+import struct
+import subprocess
+import sys
+import time
 
-替换点：
-  1) 截图 capture_after/capture_view → adb screencap display2（缩 2206x1380）
-  2) 点击 click_action、底层 _mouse(click/drag/keychar) → adb input tap/swipe/keyevent
-  3) 窗口几何/存帧几何 → 假几何（仅满足内部契约，坐标已由 ADB 供给）
-用法：python3 启动bot_adb.py
-"""
-import os, sys, subprocess
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-os.chdir(os.path.dirname(os.path.abspath(__file__)))
+from wanxiangqi.adb import AdbSettings, VIEW_SIZE
+from wanxiangqi_env import ensure_dependencies
+from wanxiangqi_timing import timed
 
-ADB = '/Users/sun/Library/Application Support/com.tencent.yybmac/reshub/ff8e64f990/app/online/VMS_5000/vms/tools/adb'
-DEV = 'emulator-5554'
-GW, GH = 2206, 1380      # bot 标准坐标系
-DW, DH = 2560, 1600      # 安卓画布（游戏画布所在 display2）
+ensure_dependencies()
+settings = AdbSettings.from_env()
+ADB, DEV, DISPLAY = settings.executable, settings.serial, settings.display
+GW, GH = VIEW_SIZE
+DW, DH = settings.width, settings.height
 
 import numpy as np
 import cv2
 import wanxiangqi_reader as wr
+from wanxiangqi.geometry import region_center
 import wanxiangqi_actions as wa
+import wanxiangqi_frame_guard as guard
+from PIL import Image
 
 
-def _adb_shot(output, *a, **k):
-    out = subprocess.run([ADB, '-s', DEV, 'exec-out', 'screencap', '-p', '-d', '2'],
-                         capture_output=True, check=False)
-    img = cv2.imdecode(np.frombuffer(out.stdout, np.uint8), cv2.IMREAD_COLOR)
+_RAW_SCREEN_SUPPORTED = True
+_CAPTURE_FAILURES = 0
+_NEXT_DEVICE_PROBE = 0.0
+
+
+def _decode_raw_screen(data):
+    if len(data) < 12:
+        return None
+    width,height,pixel = struct.unpack_from("<III",data)
+    if not (320 <= width <= 4096 and 180 <= height <= 4096 and pixel in {1,2}):
+        return None
+    header = len(data) - width*height*4
+    if header not in {12,16}:
+        return None
+    rgba = np.frombuffer(data,dtype=np.uint8,offset=header).reshape(height,width,4)
+    return cv2.cvtColor(rgba,cv2.COLOR_RGBA2BGR)
+
+
+def _grab_view(timeout=8):
+    global _RAW_SCREEN_SUPPORTED
+    img = None
+    if _RAW_SCREEN_SUPPORTED:
+        # Transport errors are not evidence that raw capture is unsupported.
+        # Never try a second capture on the guard's short deadline.
+        out = _adb('exec-out','screencap','-d',str(DISPLAY),timeout=timeout)
+        img = _decode_raw_screen(out.stdout)
+        if img is None and timeout < 2:
+            raise RuntimeError('ADB 原始截图格式无效')
     if img is None:
-        raise RuntimeError('ADB 截屏失败')
-    cv2.imwrite(str(output), cv2.resize(img, (GW, GH)))
+        out = _adb('exec-out','screencap','-p','-d',str(DISPLAY),timeout=timeout)
+        img = cv2.imdecode(np.frombuffer(out.stdout,np.uint8),cv2.IMREAD_COLOR) if out.stdout else None
+        if img is None:
+            raise RuntimeError('ADB 截屏失败')
+        _RAW_SCREEN_SUPPORTED = False
+    return cv2.resize(img,(GW,GH),interpolation=cv2.INTER_AREA)
+
+
+def _grab_main_view():
+    """On a broken transport probe only this emulator; never restart a shared server."""
+    global _CAPTURE_FAILURES, _NEXT_DEVICE_PROBE, _RAW_SCREEN_SUPPORTED
+    try:
+        if _CAPTURE_FAILURES >= 2:
+            now = time.monotonic()
+            if now < _NEXT_DEVICE_PROBE:
+                raise RuntimeError(f'ADB {DEV} 等待设备恢复')
+            _NEXT_DEVICE_PROBE = now + 4.0
+            out = _adb('get-state', timeout=1.0)
+            if out.stdout.strip() != b'device':
+                raise RuntimeError(f'ADB {DEV} 未就绪')
+            _RAW_SCREEN_SUPPORTED = True
+        img = _grab_view(timeout=2.0)
+    except RuntimeError:
+        _CAPTURE_FAILURES += 1
+        raise
+    _CAPTURE_FAILURES = 0
+    _NEXT_DEVICE_PROBE = 0.0
+    return img
+
+
+def _adb_shot(output, after=None, *a, **k):
+    if after is not None:
+        left=float(after)-wr.monotonic_shared()
+        if left>0:
+            time.sleep(min(left,1.0))
+    with _SCREEN_CHANNEL:
+        img = _grab_main_view()
+    if not cv2.imwrite(str(output),img):
+        raise RuntimeError('ADB 截屏文件无法写入')
     return wr.monotonic_shared()
 
 
+from threading import Lock
+_SCREEN_CHANNEL = Lock()
+_guard_worker = None
+_mac_capture = None
+
+
+@timed("操作前截图与裁片", threshold=.0)
+def _fresh_targets(intent, boxes):
+    if _mac_capture is not None:
+        return _guard_worker.request(lambda _: _mac_capture.target_bytes(intent, boxes))
+    def target_operation(grab):
+        # No second capture may compete with the normal screenshot path.
+        if not _SCREEN_CHANNEL.acquire(blocking=False):
+            raise TimeoutError("常规截图正在进行")
+        try:
+            bgr=grab(.70)
+        finally:
+            _SCREEN_CHANNEL.release()
+        if (bgr.shape[1],bgr.shape[0])!=intent.frame.size:
+            raise ValueError("截图视口尺寸变化")
+        # Convert the chosen patches only. No image file or second OCR.
+        return tuple(np.ascontiguousarray(bgr[t:b,l:r,::-1]).tobytes()
+                     for l,t,r,b in boxes)
+    return _guard_worker.request(target_operation)
+
+
 def _capture_after(output, after=None, *a, **k):
-    return _adb_shot(output)
+    if _mac_capture is not None:
+        return _mac_capture.capture(output, after)
+    return _adb_shot(output,after)
 
 
 def _capture_view(output, after=None, box=None, *a, **k):
-    return _adb_shot(output), True
+    if _mac_capture is not None:
+        return _mac_capture.capture(output, after, after_max=k.get("after_max")),True
+    return _adb_shot(output,after),True
 
 
 def _px(pt):
     return int(pt[0] * DW), int(pt[1] * DH)
 
 
-def _shot_view():
-    p = '/tmp/_adb_view.png'
-    _adb_shot(p)
-    from PIL import Image
-    return Image.open(p).convert('RGB')
+def _adb(*args, timeout):
+    if "input" in args and not guard.backend_authorized():
+        raise guard.ActionCancelled("ADB输入缺少操作前帧验证")
+    try:
+        return subprocess.run([ADB, '-s', DEV, *map(str, args)],
+                              capture_output=True, check=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"ADB {args[0]} 失败: {exc}") from exc
+
+
+def _input(label, *command):
+    op=command[0]
+    if op not in ("tap","swipe"):
+        raise guard.ActionCancelled("未定义目标范围的按键/输入已取消")
+    points=tuple((float(command[i])/DW,float(command[i+1])/DH)
+                 for i in ((1,) if op=="tap" else (1,3)))
+    origin=guard.active()
+    executed=command
+    audit={"label":label,"backend":"ADB","capture_backend":"mac" if _mac_capture is not None else "adb",
+           "action":"click" if op=="tap" else "drag",
+           "coordinate_space":"adb_display_pixels","input_viewport":(0,0,DW,DH)}
+    if op=="swipe":
+        audit["input_points_px"]=[(int(command[1]),int(command[2])),
+                                  (int(command[3]),int(command[4]))]
+        audit["duration_ms"]=int(command[5])
+    def dispatch(*actual):
+        nonlocal executed
+        if actual:
+            executed=("tap",*actual)
+        return _adb("shell","input","-d",DISPLAY,*executed,timeout=5)
+    try:
+        if op=="tap":
+            guard.send_click(points[0],_fresh_targets,(0,0,DW,DH),dispatch,audit=audit)
+        else:
+            guard.send(points,_fresh_targets,dispatch,audit=audit)
+    except guard.ActionCancelled:
+        wa._CLICK_GAP_OVERRIDE=None
+        raise
+    # Input is sent before any disk logging; the evidence is still the original.
+    wa.flush_pending_after_shot(allow_capture=False)
+    if origin is not None:
+        wa.save_action_shot("前", label, allow_capture=False,view=origin.frame)
+    wa._LAST_ACTION_AT = wa.monotonic_shared()
+    wa._LAST_ACTION_GAP = wa._CLICK_GAP_OVERRIDE if wa._CLICK_GAP_OVERRIDE is not None else wa.click_wait_seconds(label)
+    wa._CLICK_GAP_OVERRIDE = None
+    wa._PENDING_AFTER = (label, time.monotonic())
+    wa._LAST_VIEW = None
+    wa._LAST_CAPTURE = None
+    return executed
 
 
 def _click_action(rect, point, label, execute=True, owner=None, detail='', wait=None, *a, **k):
     if not execute:
         return True
     x, y = _px(point)
-    try:
-        wa.save_action_shot('前', label, view=_shot_view())
-    except Exception:
-        pass
-    subprocess.run([ADB, '-s', DEV, 'shell', 'input', '-d', '2', 'tap', str(x), str(y)], check=False)
-    wa._LAST_ACTION_AT = wa.monotonic_shared()  # 下一帧重新识别备战席
-    print(f'{label}: ADB点击 ({x}, {y})', flush=True)
-    try:
-        wa.save_action_shot('后', label, view=_shot_view())
-    except Exception:
-        pass
-    return True
-
-
-def _drag_action(rect, start, end, label, execute=True, owner=None, seconds=None, record=None, detail='', *a, **k):
-    if not execute:
-        return True
-    x1, y1 = _px(start); x2, y2 = _px(end)
-    ms = int(float(seconds or 0.35) * 1000)
-    try:
-        wa.save_action_shot('前', label, view=_shot_view())
-    except Exception:
-        pass
-    subprocess.run([ADB, '-s', DEV, 'shell', 'input', '-d', '2', 'swipe',
-                    str(x1), str(y1), str(x2), str(y2), str(ms)], check=False)
-    print(f'{label}: ADB拖拽 ({x1},{y1})→({x2},{y2})', flush=True)
-    try:
-        wa.save_action_shot('后', label, view=_shot_view())
-    except Exception:
-        pass
+    _,x,y=_input(label, "tap", x, y)
+    print(f"{label}: ADB点击 ({x}, {y})", flush=True)
     return True
 
 
@@ -102,77 +213,118 @@ def _mouse(*arguments):
     """底层鼠标/键盘动作 → ADB。坐标是 2206x1380 标准空间像素。"""
     verb = str(arguments[0]) if arguments else ''
     label = getattr(wa, '_ACTION_SHOT_LABEL', '') or verb
-    if verb == 'click':
-        x, y = float(arguments[1]), float(arguments[2])
-        xd, yd = int(x / GW * DW), int(y / GH * DH)
-        try:
-            wa.save_action_shot('前', label, view=_shot_view())
-        except Exception:
-            pass
-        subprocess.run([ADB, '-s', DEV, 'shell', 'input', '-d', '2', 'tap', str(xd), str(yd)], check=False)
-        wa._LAST_ACTION_AT = wa.monotonic_shared()
-        print(f'{label}: ADB点击(_mouse) ({xd}, {yd})', flush=True)
-        try:
-            wa.save_action_shot('后', label, view=_shot_view())
-        except Exception:
-            pass
-        return 'ok'
-    if verb == 'drag':
-        x1, y1, x2, y2 = (float(arguments[i]) for i in (1, 2, 3, 4))
-        secs = float(arguments[5]) if len(arguments) > 5 and arguments[5] not in (None, '') else 0.35
-        ms = int(secs * 1000)
-        try:
-            wa.save_action_shot('前', label, view=_shot_view())
-        except Exception:
-            pass
-        subprocess.run([ADB, '-s', DEV, 'shell', 'input', '-d', '2', 'swipe',
-                        str(int(x1 / GW * DW)), str(int(y1 / GH * DH)),
-                        str(int(x2 / GW * DW)), str(int(y2 / GH * DH)), str(ms)], check=False)
-        wa._LAST_ACTION_AT = wa.monotonic_shared()
-        print(f'{label}: ADB拖拽(_mouse) ({int(x1)},{int(y1)})→({int(x2)},{int(y2)})', flush=True)
-        try:
-            wa.save_action_shot('后', label, view=_shot_view())
-        except Exception:
-            pass
-        return 'ok'
-    if verb == 'keychar':
-        ch = str(arguments[1]) if len(arguments) > 1 else ''
+    if verb == "click":
+        xd,yd = _px((float(arguments[1]) / GW, float(arguments[2]) / GH))
+        _,xd,yd=_input(label, "tap", xd, yd)
+        print(f"{label}: ADB点击(_mouse) ({xd}, {yd})", flush=True)
+        return "ok"
+    if verb == "drag":
+        x1,y1,x2,y2 = (float(arguments[q]) for q in (1,2,3,4))
+        xd1,yd1 = _px((x1 / GW,y1 / GH))
+        xd2,yd2 = _px((x2 / GW,y2 / GH))
+        seconds = float(arguments[5]) if len(arguments) > 5 and arguments[5] not in (None,"") else .35
+        _input(label, "swipe", xd1,yd1,xd2,yd2,int(seconds*1000))
+        print(f"{label}: ADB拖拽(_mouse) ({xd1},{yd1})→({xd2},{yd2})", flush=True)
+        return "ok"
+    if verb == "keychar":
+        ch = str(arguments[1]) if len(arguments) > 1 else ""
         tap = _TAP_KEYS.get(ch)
         if tap is not None:
-            tx, ty = int(tap[0] * DW), int(tap[1] * DH)
-            subprocess.run([ADB, '-s', DEV, 'shell', 'input', '-d', '2', 'tap', str(tx), str(ty)], check=False)
-            print(f'{label}: ADB按键替代 {ch!r}→tap ({tx},{ty})', flush=True)
+            x,y = _px(tap)
+            _,x,y=_input(label, "tap", x, y)
+            print(f"{label}: ADB按键替代 {ch!r}→tap ({x}, {y})", flush=True)
         else:
-            print(f'ADB按键忽略 {ch!r}（安卓端无键盘映射）', flush=True)
-        return 'ok'
+            raise guard.ActionCancelled("未定位到快捷键对应的完整按钮")
+        return "ok"
     # 查询类动词（windowat/frontmost/window/activate/scale/trusted）：返回宽松值
     if verb in ('windowat', 'frontmost', 'window'):
         return 'ADB游戏'
     return 'ok'
 
 
-wr.capture_after = _capture_after
-wr.capture_view = _capture_view
-for mod in (wa,):
-    if hasattr(mod, 'capture_after'): mod.capture_after = _capture_after
-    if hasattr(mod, 'capture_view'): mod.capture_view = _capture_view
-wa.click_action = _click_action
-# 旧 _drag_action 垫片参数契约与真 drag_action(rect, screenshot, scale, card,
-# destination, ...) 不符会静默错位；不覆盖，让原函数走已被 ADB 化的 _mouse。
-wa._mouse = _mouse
-wa.display_scale = lambda *a, **k: 1.0
-wa.window_bounds = lambda owner=None, *a, **k: (0.0, 0.0, float(GW), float(GH))
-wa.cached_game_box = lambda *a, **k: (0, 0, GW, GH)
-# 鼠标合成权限门：ADB 点击/拖拽不需要辅助功能权限，直接放行
-if hasattr(wa, '_require_executable'):
+def _install():
+    global _guard_worker, _mac_capture
+    backend=os.environ.get("WANXIANQI_CAPTURE","mac").strip().lower()
+    if backend == "mac":
+        from wanxiangqi.mac_capture import MacGameCapture
+        _mac_capture=MacGameCapture(wa.detect_game_box,(GW,GH))
+        atexit.register(_mac_capture.close)
+        previous_note=wa.note_frame_view
+        def note_view(view):
+            _mac_capture.tag_view(view,wa.last_capture_time())
+            previous_note(view)
+        wa.note_frame_view=note_view
+        _guard_worker=guard.CaptureWorker(lambda: None, timeout=1.35)
+    elif backend == "adb":
+        _mac_capture=None
+        _guard_worker=guard.CaptureWorker(_grab_view)
+    else:
+        raise ValueError("WANXIANQI_CAPTURE 只支持 mac 或 adb")
+    wa._ADB_YIELD_ACTIONS = True
+    wa._LIVE_TARGET_GUARD = True
+    wr.capture_after = wa.capture_after = _capture_after
+    wr.capture_view = wa.capture_view = _capture_view
+    wa.click_action = _click_action
+    wa._mouse = _mouse
+    wa.display_scale = lambda *a, **k: 1.0
+    wa.window_bounds = lambda *a, **k: (0.0, 0.0, float(GW), float(GH))
+    wa.cached_game_box = lambda *a, **k: (0, 0, GW, GH)
     wa._require_executable = lambda *a, **k: None
-# 窗口遮挡/前台检查只对 macOS 合成事件有意义；ADB 直发安卓显示层，一律放行。
-wa._require_on_game = lambda *a, **k: None
-wa._require_on_game_center = lambda *a, **k: None
+    wa._require_on_game = lambda *a, **k: None
+    wa._require_on_game_center = lambda *a, **k: None
+    # 当前窗口位置与 Android 显示屏 无关，不要每帧抢焦点或等 macOS 前台。
+    wa.frontmost_app = lambda: wa.WINDOW_OWNER
+    wa._focus_window = lambda *a, **k: None
+    wa.wait_frontmost = lambda *a, **k: True
 
-import wanxiangqi_action_api as api
-api_click_backup = getattr(api, 'click', None)
+    import wanxiangqi_strategy as ws
+    original_key = ws.Player.key
 
-import wanxiangqi_strategy as ws
-print('[启动bot_adb v3] 视觉=ADB截屏 操控=ADB tap/swipe/keyevent(_mouse全链路) 坐标系 2206x1380', flush=True)
-sys.exit(ws.main(["--execute"]) or 0)
+    def key(self, frame, action, label, detail="", *, verify=False):
+        if action in {"blank", "blank_esc_first"} and ("天赋" in label or "资料弹窗" in label):
+            if not self.overlay_attempt(frame, "talent"):
+                return False
+        if action == "ready":
+            point = getattr(frame, "ready_touch_point", None)
+            return bool(point and frame.state == ws.STATE_PREP
+                        and self.click(frame,point,label,verify=verify))
+        if action == "toggle_shop":
+            if label not in {"展开商店", "收起商店"}:
+                return False  # 局外、拍卖、天赋预览不按商店位置
+            # Use the same recognized-frame toggle as the normal Player entry.
+            return original_key(self, frame, action, label, detail, verify=verify)
+        if action in {"refresh_shop","lock_shop"}:
+            if frame.state not in {ws.STATE_PREP,ws.STATE_BATTLE} or not ws.shop_open(frame):
+                return False
+            point = wa.refresh_center(self.config) if action=="refresh_shop" else wa.shop_lock_center(self.config)
+            return self.click(frame,point,label,verify=verify)
+        if action == "upgrade":
+            if frame.state not in {ws.STATE_PREP,ws.STATE_BATTLE} or not detail.removeprefix("费用 ").isdigit():
+                return False
+            region = wa.player_region(self.config,"upgrade_button",frame.view)
+            x,y,w,h = region["xywh"]
+            W,H=frame.view.size
+            crop=frame.view.crop(tuple(round(v) for v in (x*W,y*H,(x+w)*W,(y+h)*H)))
+            try:
+                rows=wa.read_visible_texts({"upgrade_button":crop},cjk_only=False,dedupe=True)["upgrade_button"]
+            except Exception:
+                return False
+            if not any("升级" in text.replace(" ","") for text,_,_ in rows):
+                return False
+            point=region_center(region)
+            bbox=guard.from_xywh(region["xywh"])
+            ws.action_regions.publish(frame,"player.upgrade",bbox,point=point,label=label)
+            return self.click(frame,point,label+(f"（{detail}）" if detail else ""),verify=verify,target_bbox=bbox)
+        if action == "round_info":
+            return False  # Android 中没有已核验的回合情报触屏坐标
+        return original_key(self, frame, action, label, detail, verify=verify)
+
+    ws.Player.key = key
+    return ws
+
+
+if __name__ == "__main__":
+    ws = _install()
+    source="Mac 原生窗口" if _mac_capture is not None else "ADB"
+    print(f"[启动bot_adb] 截图：{source}；点击/拖拽：ADB display {DISPLAY}", flush=True)
+    sys.exit(ws.main(["--execute", *sys.argv[1:]]) or 0)

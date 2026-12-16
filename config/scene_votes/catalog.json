@@ -1,0 +1,993 @@
+{
+  "schema": "wanxiang.scene_votes.v1",
+  "features": {
+    "a_crown": {
+      "xyxy": [
+        0.364,
+        0.009,
+        0.61,
+        0.08
+      ],
+      "mode": "edge",
+      "templates": [
+        {
+          "file": "a_crown_1.png",
+          "source": "originals/拍卖进行.jpg",
+          "source_sha256": "a41a8b5645e1489a0d2179e07ccd9193931c958da407e505dd663a8d3cb21718"
+        },
+        {
+          "file": "a_crown_2.png",
+          "source": "originals/拍卖完成.jpg",
+          "source_sha256": "cfa15336049c766fd7b6c08e3b09be97ff925d9e1eeccde1eae8f9c3d7ae2d3d"
+        },
+        {
+          "file": "a_crown_3.png",
+          "source": "originals/第三次拍卖.jpg",
+          "source_sha256": "0f2ddb2c84baacfee737ade19eafcbf8b611f4d023cbb061fa8f69f0acf7cdb7"
+        },
+        {
+          "file": "a_crown_4.png",
+          "source": "2026-12-12/220246_0054_未识别画面.jpg",
+          "source_sha256": "49e8b32ed104355833d80b91b21be6993007785171baaea1132cef54495734e1"
+        }
+      ]
+    },
+    "a_rail": {
+      "xyxy": [
+        0.118,
+        0.924,
+        0.76,
+        0.976
+      ],
+      "mode": "edge",
+      "templates": [
+        {
+          "file": "a_rail_1.png",
+          "source": "originals/拍卖进行.jpg",
+          "source_sha256": "a41a8b5645e1489a0d2179e07ccd9193931c958da407e505dd663a8d3cb21718"
+        },
+        {
+          "file": "a_rail_2.png",
+          "source": "originals/拍卖完成.jpg",
+          "source_sha256": "cfa15336049c766fd7b6c08e3b09be97ff925d9e1eeccde1eae8f9c3d7ae2d3d"
+        },
+        {
+          "file": "a_rail_3.png",
+          "source": "originals/第三次拍卖.jpg",
+          "source_sha256": "0f2ddb2c84baacfee737ade19eafcbf8b611f4d023cbb061fa8f69f0acf7cdb7"
+        },
+        {
+          "file": "a_rail_4.png",
+          "source": "2026-12-12/220246_0054_未识别画面.jpg",
+          "source_sha256": "49e8b32ed104355833d80b91b21be6993007785171baaea1132cef54495734e1"
+        },
+        {
+          "file": "a_rail_5.png",
+          "source": "2026-12-12/225016_0143_未识别画面.jpg",
+          "source_sha256": "a8f2f1b0eb77021c353e85396c019fe1b168b28c2c1958d8a524e2005088e943"
+        }
+      ]
+    },
+    "a_banner": {
+      "xyxy": [
+        0.839,
+        0.088,
+        0.949,
+        0.322
+      ],
+      "mode": "edge",
+      "templates": [
+        {
+          "file": "a_banner_1.png",
+          "source": "originals/第三次拍卖.jpg",
+          "source_sha256": "0f2ddb2c84baacfee737ade19eafcbf8b611f4d023cbb061fa8f69f0acf7cdb7"
+        },
+        {
+          "file": "a_banner_2.png",
+          "source": "2026-12-12/220246_0054_未识别画面.jpg",
+          "source_sha256": "49e8b32ed104355833d80b91b21be6993007785171baaea1132cef54495734e1"
+        }
+      ]
+    },
+    "a_triangle": {
+      "xyxy": [
+        0.114,
+        0.774,
+        0.886,
+        0.867
+      ],
+      "mode": "edge",
+      "templates": [
+        {
+          "file": "a_triangle_1.png",
+          "source": "scene_roi/references/auction_dealing_transition_17.jpg",
+          "source_sha256": "fa3b13448238b6e8efa14ea41f3c7c187f07604f15b598c96dbb88dce4dbf104"
+        },
+        {
+          "file": "a_triangle_2.png",
+          "source": "scene_roi/references/auction_dealing_transition_50.jpg",
+          "source_sha256": "2e8651cac536ebbf67fa97b6037c313d8680cbb1c6f06f6d97989a50592c7c82"
+        },
+        {
+          "file": "a_triangle_3.png",
+          "source": "scene_roi/references/auction_dealing_transition_68.jpg",
+          "source_sha256": "a9fa88c3b3b7b88ba50e1eb35da313dd821920785b6857c52c01eb53a6d34535"
+        },
+        {
+          "file": "a_triangle_4.png",
+          "source": "2026-12-12/214209_0009_未识别画面.jpg",
+          "source_sha256": "1a73210d068b22f92c6ed880bf6c3db5bd862b84c9548afe0b822a990df12f61"
+        },
+        {
+          "file": "a_triangle_5.png",
+          "source": "originals/拍卖准备.jpg",
+          "source_sha256": "7226cd4c5747f7b3adf7fb690ffa614092dd496397a096f7c78e1075462a5e08"
+        },
+        {
+          "file": "a_triangle_6.png",
+          "source": "scene_roi/references/auction_waiting_layout.jpg",
+          "source_sha256": "a0c248e1e9f1a4f33e30c7544d6d328e8e69c784ffd52c818f74f01e71311fcc"
+        }
+      ]
+    },
+    "a_seats": {
+      "xyxy": [
+        0.24,
+        0.684,
+        0.77,
+        0.772
+      ],
+      "mode": "edge",
+      "templates": [
+        {
+          "file": "a_seats_1.png",
+          "source": "scene_roi/references/auction_dealing_transition_17.jpg",
+          "source_sha256": "fa3b13448238b6e8efa14ea41f3c7c187f07604f15b598c96dbb88dce4dbf104"
+        },
+        {
+          "file": "a_seats_2.png",
+          "source": "scene_roi/references/auction_dealing_transition_50.jpg",
+          "source_sha256": "2e8651cac536ebbf67fa97b6037c313d8680cbb1c6f06f6d97989a50592c7c82"
+        },
+        {
+          "file": "a_seats_3.png",
+          "source": "scene_roi/references/auction_dealing_transition_68.jpg",
+          "source_sha256": "a9fa88c3b3b7b88ba50e1eb35da313dd821920785b6857c52c01eb53a6d34535"
+        },
+        {
+          "file": "a_seats_4.png",
+          "source": "2026-12-12/214209_0009_未识别画面.jpg",
+          "source_sha256": "1a73210d068b22f92c6ed880bf6c3db5bd862b84c9548afe0b822a990df12f61"
+        },
+        {
+          "file": "a_seats_5.png",
+          "source": "originals/拍卖准备.jpg",
+          "source_sha256": "7226cd4c5747f7b3adf7fb690ffa614092dd496397a096f7c78e1075462a5e08"
+        },
+        {
+          "file": "a_seats_6.png",
+          "source": "scene_roi/references/auction_waiting_layout.jpg",
+          "source_sha256": "a0c248e1e9f1a4f33e30c7544d6d328e8e69c784ffd52c818f74f01e71311fcc"
+        }
+      ]
+    },
+    "a_platform_mark": {
+      "xyxy": [
+        0.444,
+        0.59,
+        0.545,
+        0.69
+      ],
+      "mode": "edge",
+      "templates": [
+        {
+          "file": "a_platform_mark_1.png",
+          "source": "scene_roi/references/auction_dealing_transition_17.jpg",
+          "source_sha256": "fa3b13448238b6e8efa14ea41f3c7c187f07604f15b598c96dbb88dce4dbf104"
+        },
+        {
+          "file": "a_platform_mark_2.png",
+          "source": "scene_roi/references/auction_dealing_transition_50.jpg",
+          "source_sha256": "2e8651cac536ebbf67fa97b6037c313d8680cbb1c6f06f6d97989a50592c7c82"
+        },
+        {
+          "file": "a_platform_mark_3.png",
+          "source": "scene_roi/references/auction_dealing_transition_68.jpg",
+          "source_sha256": "a9fa88c3b3b7b88ba50e1eb35da313dd821920785b6857c52c01eb53a6d34535"
+        },
+        {
+          "file": "a_platform_mark_4.png",
+          "source": "originals/拍卖准备.jpg",
+          "source_sha256": "7226cd4c5747f7b3adf7fb690ffa614092dd496397a096f7c78e1075462a5e08"
+        },
+        {
+          "file": "a_platform_mark_5.png",
+          "source": "scene_roi/references/auction_waiting_layout.jpg",
+          "source_sha256": "a0c248e1e9f1a4f33e30c7544d6d328e8e69c784ffd52c818f74f01e71311fcc"
+        }
+      ]
+    },
+    "a_left": {
+      "xyxy": [
+        0.054,
+        0.475,
+        0.172,
+        0.528
+      ],
+      "mode": "edge",
+      "templates": [
+        {
+          "file": "a_left_1.png",
+          "source": "scene_roi/references/auction_intro_transition.jpg",
+          "source_sha256": "1a8a7615f964c24e583f284874d2b899b0905bdfabb59049c3001670f52e1b79"
+        }
+      ]
+    },
+    "a_right": {
+      "xyxy": [
+        0.816,
+        0.506,
+        0.928,
+        0.551
+      ],
+      "mode": "edge",
+      "templates": [
+        {
+          "file": "a_right_1.png",
+          "source": "scene_roi/references/auction_intro_transition.jpg",
+          "source_sha256": "1a8a7615f964c24e583f284874d2b899b0905bdfabb59049c3001670f52e1b79"
+        }
+      ]
+    },
+    "a_veil_lamp": {
+      "xyxy": [
+        0.006,
+        0.39,
+        0.079,
+        0.558
+      ],
+      "mode": "edge",
+      "templates": [
+        {
+          "file": "a_veil_lamp_1.png",
+          "source": "scene_roi/references/auction_waiting_layout.jpg",
+          "source_sha256": "a0c248e1e9f1a4f33e30c7544d6d328e8e69c784ffd52c818f74f01e71311fcc"
+        },
+        {
+          "file": "a_veil_lamp_2.png",
+          "source": "2026-12-12/214203_0008_未识别画面.jpg",
+          "source_sha256": "285b8dec45a126bb303af1b08e2bca22699fac2fc453fecae33351984a388dd3"
+        }
+      ]
+    },
+    "a_veil_stage": {
+      "xyxy": [
+        0.4,
+        0.437,
+        0.583,
+        0.618
+      ],
+      "mode": "edge",
+      "templates": [
+        {
+          "file": "a_veil_stage_1.png",
+          "source": "scene_roi/references/auction_waiting_layout.jpg",
+          "source_sha256": "a0c248e1e9f1a4f33e30c7544d6d328e8e69c784ffd52c818f74f01e71311fcc"
+        },
+        {
+          "file": "a_veil_stage_2.png",
+          "source": "2026-12-12/214203_0008_未识别画面.jpg",
+          "source_sha256": "285b8dec45a126bb303af1b08e2bca22699fac2fc453fecae33351984a388dd3"
+        }
+      ]
+    },
+    "a_bid": {
+      "xyxy": [
+        0.817,
+        0.865,
+        0.866,
+        0.92
+      ],
+      "mode": "edge",
+      "templates": [
+        {
+          "file": "a_bid_1.png",
+          "source": "originals/拍卖进行.jpg",
+          "source_sha256": "a41a8b5645e1489a0d2179e07ccd9193931c958da407e505dd663a8d3cb21718"
+        },
+        {
+          "file": "a_bid_2.png",
+          "source": "originals/第三次拍卖.jpg",
+          "source_sha256": "0f2ddb2c84baacfee737ade19eafcbf8b611f4d023cbb061fa8f69f0acf7cdb7"
+        }
+      ]
+    },
+    "prep_start": {
+      "xyxy": [
+        0.926,
+        0.769,
+        0.964,
+        0.804
+      ],
+      "mode": "white",
+      "templates": [
+        {
+          "file": "prep_start_1.png",
+          "source": "scene_roi/references/board_folded_start.jpg",
+          "source_sha256": "642f74ce7d2b6b2a71dbeb4d14a7bc76332289fdec5b359d77086668d2aa91a8"
+        }
+      ]
+    },
+    "prep_ready": {
+      "xyxy": [
+        0.926,
+        0.769,
+        0.964,
+        0.804
+      ],
+      "mode": "white",
+      "templates": [
+        {
+          "file": "prep_ready_1.png",
+          "source": "scene_roi/references/board_folded_ready.jpg",
+          "source_sha256": "b5e50e8bba604adb51d0a92650e35b64b20d5c482e7e8667029ed948932703c8"
+        }
+      ]
+    },
+    "round": {
+      "xyxy": [
+        0.479,
+        0.013,
+        0.514,
+        0.039
+      ],
+      "mode": "white",
+      "templates": [
+        {
+          "file": "round_1.png",
+          "source": "scene_roi/references/board_folded_start.jpg",
+          "source_sha256": "642f74ce7d2b6b2a71dbeb4d14a7bc76332289fdec5b359d77086668d2aa91a8"
+        },
+        {
+          "file": "round_2.png",
+          "source": "scene_roi/references/board_folded_ready.jpg",
+          "source_sha256": "b5e50e8bba604adb51d0a92650e35b64b20d5c482e7e8667029ed948932703c8"
+        },
+        {
+          "file": "round_3.png",
+          "source": "scene_roi/references/board_shop_open.jpg",
+          "source_sha256": "9cdc322d5d4f53cd7c0591174337eb783fd200a2badaa9ce2ee9df7d1df922d9"
+        }
+      ]
+    },
+    "board_controls": {
+      "xyxy": [
+        0.851,
+        0.764,
+        0.886,
+        0.807
+      ],
+      "mode": "edge",
+      "templates": [
+        {
+          "file": "board_controls_1.png",
+          "source": "scene_roi/references/board_folded_start.jpg",
+          "source_sha256": "642f74ce7d2b6b2a71dbeb4d14a7bc76332289fdec5b359d77086668d2aa91a8"
+        },
+        {
+          "file": "board_controls_2.png",
+          "source": "scene_roi/references/board_folded_ready.jpg",
+          "source_sha256": "b5e50e8bba604adb51d0a92650e35b64b20d5c482e7e8667029ed948932703c8"
+        }
+      ]
+    },
+    "shop_odds": {
+      "xyxy": [
+        0.183,
+        0.075,
+        0.251,
+        0.118
+      ],
+      "mode": "edge",
+      "templates": [
+        {
+          "file": "shop_odds_1.png",
+          "source": "scene_roi/references/board_shop_open.jpg",
+          "source_sha256": "9cdc322d5d4f53cd7c0591174337eb783fd200a2badaa9ce2ee9df7d1df922d9"
+        },
+        {
+          "file": "shop_odds_2.png",
+          "source": "scene_roi/references/board_shop_open_battle.jpg",
+          "source_sha256": "8e301aa2e14c892638c500418679871e0fed131d1f5da5263a527327e1a43a9c"
+        },
+        {
+          "file": "shop_odds_3.png",
+          "source": "2026-12-12/220630_0058_准备按钮未识别.jpg",
+          "source_sha256": "3632d0016510dc9dc2e3e8a2d6939f863aba54bfaa0d1d04ee3da6720b3442d7"
+        }
+      ]
+    },
+    "shop_refresh": {
+      "xyxy": [
+        0.747,
+        0.215,
+        0.803,
+        0.264
+      ],
+      "mode": "edge",
+      "templates": [
+        {
+          "file": "shop_refresh_1.png",
+          "source": "scene_roi/references/board_shop_open.jpg",
+          "source_sha256": "9cdc322d5d4f53cd7c0591174337eb783fd200a2badaa9ce2ee9df7d1df922d9"
+        },
+        {
+          "file": "shop_refresh_2.png",
+          "source": "scene_roi/references/board_shop_open_battle.jpg",
+          "source_sha256": "8e301aa2e14c892638c500418679871e0fed131d1f5da5263a527327e1a43a9c"
+        }
+      ]
+    },
+    "shop_hint": {
+      "xyxy": [
+        0.272,
+        0.01,
+        0.406,
+        0.043
+      ],
+      "mode": "edge",
+      "templates": [
+        {
+          "file": "shop_hint_1.png",
+          "source": "scene_roi/references/board_shop_open.jpg",
+          "source_sha256": "9cdc322d5d4f53cd7c0591174337eb783fd200a2badaa9ce2ee9df7d1df922d9"
+        },
+        {
+          "file": "shop_hint_2.png",
+          "source": "scene_roi/references/board_shop_open_battle.jpg",
+          "source_sha256": "8e301aa2e14c892638c500418679871e0fed131d1f5da5263a527327e1a43a9c"
+        }
+      ]
+    },
+    "wait": {
+      "xyxy": [
+        0.448,
+        0.012,
+        0.529,
+        0.041
+      ],
+      "mode": "white",
+      "templates": [
+        {
+          "file": "wait_1.png",
+          "source": "2026-12-11/175801_0017_未识别画面.jpg",
+          "source_sha256": "de882085c0c5cf90fc527a85cbc4e1b373eb99d8f2a2168e303d8c2efdcd84f5"
+        }
+      ]
+    },
+    "battle_warning": {
+      "xyxy": [
+        0.414,
+        0.014,
+        0.594,
+        0.05
+      ],
+      "mode": "edge",
+      "templates": [
+        {
+          "file": "battle_warning_1.png",
+          "source": "scene_roi/references/board_shop_open_battle.jpg",
+          "source_sha256": "8e301aa2e14c892638c500418679871e0fed131d1f5da5263a527327e1a43a9c"
+        }
+      ]
+    },
+    "battle_stats": {
+      "xyxy": [
+        0.884,
+        0.171,
+        0.929,
+        0.2
+      ],
+      "mode": "white",
+      "templates": [
+        {
+          "file": "battle_stats_1.png",
+          "source": "scene_roi/references/board_shop_open_battle.jpg",
+          "source_sha256": "8e301aa2e14c892638c500418679871e0fed131d1f5da5263a527327e1a43a9c"
+        },
+        {
+          "file": "battle_stats_2.png",
+          "source": "2026-12-12/222646_0112_未识别画面.jpg",
+          "source_sha256": "6f00f8958fb4c8678e895157377f5acf4723e2dc3197398c8a9b41e91b9386fa"
+        }
+      ]
+    },
+    "spectator": {
+      "xyxy": [
+        0.38,
+        0.911,
+        0.62,
+        0.945
+      ],
+      "mode": "white",
+      "templates": [
+        {
+          "file": "spectator_1.png",
+          "source": "2026-12-13/130952_0008_未识别画面.jpg",
+          "source_sha256": "9656327fe9eec2fc57dc51f34edd5a1616a83e11ced8714f544d8ff33acde256"
+        }
+      ]
+    },
+    "a_floor": {
+      "xyxy": [
+        0.84,
+        0.866,
+        0.972,
+        0.987
+      ],
+      "mode": "edge",
+      "templates": [
+        {
+          "file": "a_floor_1.png",
+          "source": "scene_roi/references/auction_dealing_transition_50.jpg",
+          "source_sha256": "2e8651cac536ebbf67fa97b6037c313d8680cbb1c6f06f6d97989a50592c7c82"
+        },
+        {
+          "file": "a_floor_2.png",
+          "source": "scene_roi/references/auction_dealing_transition_68.jpg",
+          "source_sha256": "a9fa88c3b3b7b88ba50e1eb35da313dd821920785b6857c52c01eb53a6d34535"
+        },
+        {
+          "file": "a_floor_3.png",
+          "source": "2026-12-12/214209_0009_未识别画面.jpg",
+          "source_sha256": "1a73210d068b22f92c6ed880bf6c3db5bd862b84c9548afe0b822a990df12f61"
+        }
+      ]
+    },
+    "a_live_feed": {
+      "xyxy": [
+        0.466,
+        0.075,
+        0.524,
+        0.102
+      ],
+      "mode": "white",
+      "templates": [
+        {
+          "file": "a_live_feed_1.png",
+          "source": "scene_roi/references/auction_dealing_transition_68.jpg",
+          "source_sha256": "a9fa88c3b3b7b88ba50e1eb35da313dd821920785b6857c52c01eb53a6d34535"
+        }
+      ]
+    },
+    "a_stage_discs": {
+      "xyxy": [
+        0.345,
+        0.799,
+        0.65,
+        0.891
+      ],
+      "mode": "edge",
+      "templates": [
+        {
+          "file": "a_stage_discs_1.png",
+          "source": "originals/拍卖进行.jpg",
+          "source_sha256": "a41a8b5645e1489a0d2179e07ccd9193931c958da407e505dd663a8d3cb21718"
+        },
+        {
+          "file": "a_stage_discs_2.png",
+          "source": "originals/拍卖完成.jpg",
+          "source_sha256": "cfa15336049c766fd7b6c08e3b09be97ff925d9e1eeccde1eae8f9c3d7ae2d3d"
+        },
+        {
+          "file": "a_stage_discs_3.png",
+          "source": "originals/第三次拍卖.jpg",
+          "source_sha256": "0f2ddb2c84baacfee737ade19eafcbf8b611f4d023cbb061fa8f69f0acf7cdb7"
+        },
+        {
+          "file": "a_stage_discs_4.png",
+          "source": "2026-12-12/225016_0143_未识别画面.jpg",
+          "source_sha256": "a8f2f1b0eb77021c353e85396c019fe1b168b28c2c1958d8a524e2005088e943"
+        },
+        {
+          "file": "a_stage_discs_5.png",
+          "source": "2026-12-12/225006_0141_未识别画面.jpg",
+          "source_sha256": "6c3ea00fad2acf4bd24f2ec8e9138de0c1fa8567a053426a45fb2fe9157f8ee8"
+        }
+      ]
+    },
+    "a_dais_left": {
+      "xyxy": [
+        0.024,
+        0.758,
+        0.098,
+        0.852
+      ],
+      "mode": "edge",
+      "templates": [
+        {
+          "file": "a_dais_left_1.png",
+          "source": "scene_roi/references/auction_dealing_transition_50.jpg",
+          "source_sha256": "2e8651cac536ebbf67fa97b6037c313d8680cbb1c6f06f6d97989a50592c7c82"
+        },
+        {
+          "file": "a_dais_left_2.png",
+          "source": "scene_roi/references/auction_dealing_transition_68.jpg",
+          "source_sha256": "a9fa88c3b3b7b88ba50e1eb35da313dd821920785b6857c52c01eb53a6d34535"
+        },
+        {
+          "file": "a_dais_left_3.png",
+          "source": "2026-12-12/214209_0009_未识别画面.jpg",
+          "source_sha256": "1a73210d068b22f92c6ed880bf6c3db5bd862b84c9548afe0b822a990df12f61"
+        }
+      ]
+    },
+    "board_control_right": {
+      "xyxy": [
+        0.909,
+        0.764,
+        0.946,
+        0.807
+      ],
+      "mode": "edge",
+      "templates": [
+        {
+          "file": "board_control_right_1.png",
+          "source": "scene_roi/references/board_shop_open.jpg",
+          "source_sha256": "9cdc322d5d4f53cd7c0591174337eb783fd200a2badaa9ce2ee9df7d1df922d9"
+        },
+        {
+          "file": "board_control_right_2.png",
+          "source": "scene_roi/references/board_shop_open_battle.jpg",
+          "source_sha256": "8e301aa2e14c892638c500418679871e0fed131d1f5da5263a527327e1a43a9c"
+        }
+      ]
+    },
+    "shop_cardframe": {
+      "xyxy": [
+        0.246,
+        0.052,
+        0.372,
+        0.075
+      ],
+      "mode": "edge",
+      "templates": [
+        {
+          "file": "shop_cardframe_1.png",
+          "source": "scene_roi/references/board_shop_open.jpg",
+          "source_sha256": "9cdc322d5d4f53cd7c0591174337eb783fd200a2badaa9ce2ee9df7d1df922d9"
+        },
+        {
+          "file": "shop_cardframe_2.png",
+          "source": "scene_roi/references/board_shop_open_battle.jpg",
+          "source_sha256": "8e301aa2e14c892638c500418679871e0fed131d1f5da5263a527327e1a43a9c"
+        },
+        {
+          "file": "shop_cardframe_3.png",
+          "source": "2026-12-12/220630_0058_准备按钮未识别.jpg",
+          "source_sha256": "3632d0016510dc9dc2e3e8a2d6939f863aba54bfaa0d1d04ee3da6720b3442d7"
+        }
+      ]
+    },
+    "board_players": {
+      "xyxy": [
+        0.029,
+        0.151,
+        0.103,
+        0.367
+      ],
+      "mode": "edge",
+      "search_pad_xy": [
+        4,
+        7
+      ],
+      "templates": [
+        {
+          "file": "board_players_1.png",
+          "source": "scene_roi/references/board_folded_start.jpg",
+          "source_sha256": "642f74ce7d2b6b2a71dbeb4d14a7bc76332289fdec5b359d77086668d2aa91a8"
+        },
+        {
+          "file": "board_players_2.png",
+          "source": "scene_roi/references/board_folded_ready.jpg",
+          "source_sha256": "b5e50e8bba604adb51d0a92650e35b64b20d5c482e7e8667029ed948932703c8"
+        },
+        {
+          "file": "board_players_3.png",
+          "source": "scene_roi/references/board_shop_open.jpg",
+          "source_sha256": "9cdc322d5d4f53cd7c0591174337eb783fd200a2badaa9ce2ee9df7d1df922d9"
+        },
+        {
+          "file": "board_players_4.png",
+          "source": "scene_roi/references/board_shop_open_battle.jpg",
+          "source_sha256": "8e301aa2e14c892638c500418679871e0fed131d1f5da5263a527327e1a43a9c"
+        },
+        {
+          "file": "board_players_5.png",
+          "source": "2026-12-12/211551_0003_准备按钮未识别.jpg",
+          "source_sha256": "c7590a44cd7ec1bbcf2d13bcfc1f5cc363eac8afa4d9ed2f876ba27661a7ba44"
+        },
+        {
+          "file": "board_players_6.png",
+          "source": "2026-12-12/214718_0018_准备按钮未识别.jpg",
+          "source_sha256": "d2b534c76e0c75fb6cbbcb8850d526bcd970a53b34bd21be3069b09daa3ddce8"
+        },
+        {
+          "file": "board_players_7.png",
+          "source": "2026-12-12/233057_0194_准备按钮未识别.jpg",
+          "source_sha256": "c2c414098e1732df258540ab5e81ebae5a9def6de7f8802b991e2c6174813cbb"
+        },
+        {
+          "file": "board_players_8.png",
+          "source": "2026-12-12/213358_0003_准备按钮未识别.jpg",
+          "source_sha256": "7484ee5191433a8fdf2eb8c7ceed4b15ef442d11b087e1b20cf29d1dfa404ba0"
+        },
+        {
+          "file": "board_players_9.png",
+          "source": "2026-12-12/211142_0002_准备按钮未识别.jpg",
+          "source_sha256": "4cddf95e6f9902b9f269749c0f776e999f9be318d60370629cfe9e8cd58c9e6c"
+        },
+        {
+          "file": "board_players_10.png",
+          "source": "2026-12-12/224344_0134_准备按钮未识别.jpg",
+          "source_sha256": "db5c763a2ac40a97a0c276c204bd21b9ec951a040829178a27e4202bb5368574"
+        }
+      ]
+    },
+    "board_bench": {
+      "xyxy": [
+        0.367,
+        0.879,
+        0.443,
+        0.909
+      ],
+      "mode": "edge",
+      "search_pad_xy": [
+        121,
+        13
+      ],
+      "templates": [
+        {
+          "file": "board_bench_1.png",
+          "source": "scene_roi/references/board_folded_start.jpg",
+          "source_sha256": "642f74ce7d2b6b2a71dbeb4d14a7bc76332289fdec5b359d77086668d2aa91a8"
+        },
+        {
+          "file": "board_bench_2.png",
+          "source": "scene_roi/references/board_folded_ready.jpg",
+          "source_sha256": "b5e50e8bba604adb51d0a92650e35b64b20d5c482e7e8667029ed948932703c8"
+        },
+        {
+          "file": "board_bench_3.png",
+          "source": "scene_roi/references/board_shop_open.jpg",
+          "source_sha256": "9cdc322d5d4f53cd7c0591174337eb783fd200a2badaa9ce2ee9df7d1df922d9"
+        },
+        {
+          "file": "board_bench_4.png",
+          "source": "scene_roi/references/board_shop_open_battle.jpg",
+          "source_sha256": "8e301aa2e14c892638c500418679871e0fed131d1f5da5263a527327e1a43a9c"
+        },
+        {
+          "file": "board_bench_5.png",
+          "source": "2026-12-12/211551_0003_准备按钮未识别.jpg",
+          "source_sha256": "c7590a44cd7ec1bbcf2d13bcfc1f5cc363eac8afa4d9ed2f876ba27661a7ba44"
+        },
+        {
+          "file": "board_bench_6.png",
+          "source": "2026-12-12/214718_0018_准备按钮未识别.jpg",
+          "source_sha256": "d2b534c76e0c75fb6cbbcb8850d526bcd970a53b34bd21be3069b09daa3ddce8"
+        },
+        {
+          "file": "board_bench_7.png",
+          "source": "2026-12-12/233057_0194_准备按钮未识别.jpg",
+          "source_sha256": "c2c414098e1732df258540ab5e81ebae5a9def6de7f8802b991e2c6174813cbb"
+        },
+        {
+          "file": "board_bench_8.png",
+          "source": "2026-12-12/213358_0003_准备按钮未识别.jpg",
+          "source_sha256": "7484ee5191433a8fdf2eb8c7ceed4b15ef442d11b087e1b20cf29d1dfa404ba0"
+        },
+        {
+          "file": "board_bench_9.png",
+          "source": "2026-12-12/211142_0002_准备按钮未识别.jpg",
+          "source_sha256": "4cddf95e6f9902b9f269749c0f776e999f9be318d60370629cfe9e8cd58c9e6c"
+        },
+        {
+          "file": "board_bench_10.png",
+          "source": "2026-12-12/224344_0134_准备按钮未识别.jpg",
+          "source_sha256": "db5c763a2ac40a97a0c276c204bd21b9ec951a040829178a27e4202bb5368574"
+        }
+      ]
+    },
+    "board_field": {
+      "xyxy": [
+        0.405,
+        0.696,
+        0.644,
+        0.757
+      ],
+      "mode": "edge",
+      "search_pad_xy": [
+        8,
+        9
+      ],
+      "templates": [
+        {
+          "file": "board_field_1.png",
+          "source": "scene_roi/references/board_folded_start.jpg",
+          "source_sha256": "642f74ce7d2b6b2a71dbeb4d14a7bc76332289fdec5b359d77086668d2aa91a8"
+        },
+        {
+          "file": "board_field_2.png",
+          "source": "scene_roi/references/board_shop_open.jpg",
+          "source_sha256": "9cdc322d5d4f53cd7c0591174337eb783fd200a2badaa9ce2ee9df7d1df922d9"
+        },
+        {
+          "file": "board_field_3.png",
+          "source": "scene_roi/references/board_shop_open_battle.jpg",
+          "source_sha256": "8e301aa2e14c892638c500418679871e0fed131d1f5da5263a527327e1a43a9c"
+        },
+        {
+          "file": "board_field_4.png",
+          "source": "2026-12-12/211551_0003_准备按钮未识别.jpg",
+          "source_sha256": "c7590a44cd7ec1bbcf2d13bcfc1f5cc363eac8afa4d9ed2f876ba27661a7ba44"
+        },
+        {
+          "file": "board_field_5.png",
+          "source": "2026-12-12/214718_0018_准备按钮未识别.jpg",
+          "source_sha256": "d2b534c76e0c75fb6cbbcb8850d526bcd970a53b34bd21be3069b09daa3ddce8"
+        },
+        {
+          "file": "board_field_6.png",
+          "source": "2026-12-12/233057_0194_准备按钮未识别.jpg",
+          "source_sha256": "c2c414098e1732df258540ab5e81ebae5a9def6de7f8802b991e2c6174813cbb"
+        },
+        {
+          "file": "board_field_7.png",
+          "source": "2026-12-12/213358_0003_准备按钮未识别.jpg",
+          "source_sha256": "7484ee5191433a8fdf2eb8c7ceed4b15ef442d11b087e1b20cf29d1dfa404ba0"
+        },
+        {
+          "file": "board_field_8.png",
+          "source": "2026-12-12/211142_0002_准备按钮未识别.jpg",
+          "source_sha256": "4cddf95e6f9902b9f269749c0f776e999f9be318d60370629cfe9e8cd58c9e6c"
+        },
+        {
+          "file": "board_field_9.png",
+          "source": "2026-12-12/224344_0134_准备按钮未识别.jpg",
+          "source_sha256": "db5c763a2ac40a97a0c276c204bd21b9ec951a040829178a27e4202bb5368574"
+        }
+      ]
+    },
+    "board_energy": {
+      "xyxy": [
+        0.909,
+        0.901,
+        0.931,
+        0.931
+      ],
+      "mode": "edge",
+      "search_pad_xy": [
+        9,
+        6
+      ],
+      "templates": [
+        {
+          "file": "board_energy_1.png",
+          "source": "scene_roi/references/board_folded_start.jpg",
+          "source_sha256": "642f74ce7d2b6b2a71dbeb4d14a7bc76332289fdec5b359d77086668d2aa91a8"
+        },
+        {
+          "file": "board_energy_2.png",
+          "source": "scene_roi/references/board_folded_ready.jpg",
+          "source_sha256": "b5e50e8bba604adb51d0a92650e35b64b20d5c482e7e8667029ed948932703c8"
+        },
+        {
+          "file": "board_energy_3.png",
+          "source": "scene_roi/references/board_shop_open.jpg",
+          "source_sha256": "9cdc322d5d4f53cd7c0591174337eb783fd200a2badaa9ce2ee9df7d1df922d9"
+        },
+        {
+          "file": "board_energy_4.png",
+          "source": "scene_roi/references/board_shop_open_battle.jpg",
+          "source_sha256": "8e301aa2e14c892638c500418679871e0fed131d1f5da5263a527327e1a43a9c"
+        },
+        {
+          "file": "board_energy_5.png",
+          "source": "2026-12-12/211551_0003_准备按钮未识别.jpg",
+          "source_sha256": "c7590a44cd7ec1bbcf2d13bcfc1f5cc363eac8afa4d9ed2f876ba27661a7ba44"
+        },
+        {
+          "file": "board_energy_6.png",
+          "source": "2026-12-12/214718_0018_准备按钮未识别.jpg",
+          "source_sha256": "d2b534c76e0c75fb6cbbcb8850d526bcd970a53b34bd21be3069b09daa3ddce8"
+        },
+        {
+          "file": "board_energy_7.png",
+          "source": "2026-12-12/233057_0194_准备按钮未识别.jpg",
+          "source_sha256": "c2c414098e1732df258540ab5e81ebae5a9def6de7f8802b991e2c6174813cbb"
+        },
+        {
+          "file": "board_energy_8.png",
+          "source": "2026-12-12/213358_0003_准备按钮未识别.jpg",
+          "source_sha256": "7484ee5191433a8fdf2eb8c7ceed4b15ef442d11b087e1b20cf29d1dfa404ba0"
+        },
+        {
+          "file": "board_energy_9.png",
+          "source": "2026-12-12/211142_0002_准备按钮未识别.jpg",
+          "source_sha256": "4cddf95e6f9902b9f269749c0f776e999f9be318d60370629cfe9e8cd58c9e6c"
+        },
+        {
+          "file": "board_energy_10.png",
+          "source": "2026-12-12/224344_0134_准备按钮未识别.jpg",
+          "source_sha256": "db5c763a2ac40a97a0c276c204bd21b9ec951a040829178a27e4202bb5368574"
+        }
+      ]
+    },
+    "board_level": {
+      "xyxy": [
+        0.082,
+        0.952,
+        0.104,
+        0.981
+      ],
+      "mode": "edge",
+      "search_pad_xy": [
+        5,
+        4
+      ],
+      "templates": [
+        {
+          "file": "board_level_1.png",
+          "source": "scene_roi/references/board_folded_start.jpg",
+          "source_sha256": "642f74ce7d2b6b2a71dbeb4d14a7bc76332289fdec5b359d77086668d2aa91a8"
+        },
+        {
+          "file": "board_level_2.png",
+          "source": "scene_roi/references/board_folded_ready.jpg",
+          "source_sha256": "b5e50e8bba604adb51d0a92650e35b64b20d5c482e7e8667029ed948932703c8"
+        },
+        {
+          "file": "board_level_3.png",
+          "source": "scene_roi/references/board_shop_open.jpg",
+          "source_sha256": "9cdc322d5d4f53cd7c0591174337eb783fd200a2badaa9ce2ee9df7d1df922d9"
+        },
+        {
+          "file": "board_level_4.png",
+          "source": "scene_roi/references/board_shop_open_battle.jpg",
+          "source_sha256": "8e301aa2e14c892638c500418679871e0fed131d1f5da5263a527327e1a43a9c"
+        },
+        {
+          "file": "board_level_5.png",
+          "source": "2026-12-12/211551_0003_准备按钮未识别.jpg",
+          "source_sha256": "c7590a44cd7ec1bbcf2d13bcfc1f5cc363eac8afa4d9ed2f876ba27661a7ba44"
+        },
+        {
+          "file": "board_level_6.png",
+          "source": "2026-12-12/214718_0018_准备按钮未识别.jpg",
+          "source_sha256": "d2b534c76e0c75fb6cbbcb8850d526bcd970a53b34bd21be3069b09daa3ddce8"
+        },
+        {
+          "file": "board_level_7.png",
+          "source": "2026-12-12/233057_0194_准备按钮未识别.jpg",
+          "source_sha256": "c2c414098e1732df258540ab5e81ebae5a9def6de7f8802b991e2c6174813cbb"
+        },
+        {
+          "file": "board_level_8.png",
+          "source": "2026-12-12/213358_0003_准备按钮未识别.jpg",
+          "source_sha256": "7484ee5191433a8fdf2eb8c7ceed4b15ef442d11b087e1b20cf29d1dfa404ba0"
+        },
+        {
+          "file": "board_level_9.png",
+          "source": "2026-12-12/211142_0002_准备按钮未识别.jpg",
+          "source_sha256": "4cddf95e6f9902b9f269749c0f776e999f9be318d60370629cfe9e8cd58c9e6c"
+        },
+        {
+          "file": "board_level_10.png",
+          "source": "2026-12-12/224344_0134_准备按钮未识别.jpg",
+          "source_sha256": "db5c763a2ac40a97a0c276c204bd21b9ec951a040829178a27e4202bb5368574"
+        }
+      ]
+    }
+  }
+}

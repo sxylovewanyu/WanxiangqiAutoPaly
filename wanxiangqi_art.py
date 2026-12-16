@@ -22,13 +22,14 @@ import functools
 import json
 from collections import OrderedDict
 from pathlib import Path
+from wanxiangqi.paths import ROOT as PROJECT_ROOT
 from typing import Any, Iterable
 
 import cv2
 import numpy as np
 from PIL import Image
 
-ATLAS_DIR = Path(__file__).resolve().parent / "图鉴"
+ATLAS_DIR = PROJECT_ROOT / "图鉴"
 TEMPLATE_DIR = ATLAS_DIR / "识别模板"
 # (牌的种类, 图鉴里的子目录)。英雄排在前面：万一两类模板得分打平，
 # 先按英雄算（商店买英雄才是主线）。
@@ -333,6 +334,7 @@ def shop_heroes(
                 "runner_name": match["runner_name"],
                 "runner_score": match["runner_score"],
                 "x": x + width / 2,
+                "bbox": tuple(slot["xywh"]),
             }
         )
     return results
@@ -409,10 +411,11 @@ def _equipment_icons(
     return tuple(icons)
 
 
-def clear_caches() -> None:
-    """对局结束清理：丢掉图鉴主卡图向量和装备缩略图缓存（下次用时重建）。"""
-    _atlas.cache_clear()
-    _equipment_icons.cache_clear()
+def clear_caches(*, keep_reference_templates: bool = False) -> None:
+    """Clear derived per-match caches, optionally preserving immutable banks."""
+    if not keep_reference_templates:
+        _atlas.cache_clear()
+        _equipment_icons.cache_clear()
     _ICON_TEMPLATES.clear()
 
 
@@ -473,7 +476,7 @@ def match_equipment_icon(
     if window.shape[0] < 8 or window.shape[1] < 8:
         return None
 
-    best: dict[str, tuple[float, float, float]] = {}
+    best: dict[str, tuple[float, float, float, int]] = {}
     for name, icon in _equipment_icons():
         for size in sizes:
             side = max(8, int(round(size * width / half)))
@@ -494,11 +497,12 @@ def match_equipment_icon(
                     peak,
                     (left + (location[0] + side / 2) * half) / width,
                     (top + (location[1] + side / 2) * half) / height,
+                    side * half,
                 )
     if not best:
         return None
     ranked = sorted(best.items(), key=lambda pair: pair[1][0], reverse=True)
-    name, (score, x, y) = ranked[0]
+    name, (score, x, y, side) = ranked[0]
     runner = max(
         (value[0] for other, value in best.items() if other != name), default=-1.0
     )
@@ -509,6 +513,8 @@ def match_equipment_icon(
         "score": score,
         "runner_score": runner,
         "point": (x, y),
+        "bbox_xyxy_normalized": (max(0,x-side/(2*width)),max(0,y-side/(2*height)),
+                                 min(1,x+side/(2*width)),min(1,y+side/(2*height))),
     }
 
 

@@ -16,7 +16,7 @@ import subprocess
 import sys
 import threading
 import time
-from wanxiangqi_timing import timed
+from wanxiangqi_timing import log_timing, timed
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from io import BytesIO
@@ -44,7 +44,11 @@ except ImportError:
     raise SystemExit(1)
 
 
-ROOT = Path(__file__).resolve().parent
+from wanxiangqi.config import read_json
+from wanxiangqi.geometry import crop_box, scale_regions_for_image
+from wanxiangqi.paths import ROOT
+from wanxiangqi.text import normalize
+
 DATA_FILES = {
     "英雄": ROOT / "data" / "hero.json",
     "效果牌": ROOT / "data" / "effect.json",
@@ -53,47 +57,6 @@ DATA_FILES = {
 }
 MAX_WORKERS = max(2, min(8, os.cpu_count() or 4))
 DIGITS = "0123456789"
-
-
-def scale_regions_for_image(
-    regions: dict[str, Any],
-    image_size: tuple[int, int],
-    reference_size: tuple[int, int],
-) -> dict[str, Any]:
-    image_width, image_height = image_size
-    reference_width, reference_height = reference_size
-    if min(image_width, image_height, reference_width, reference_height) <= 0:
-        raise ValueError("截图尺寸和坐标基准尺寸必须大于零。")
-
-    scale = min(image_width / reference_width, image_height / reference_height)
-    offset_x = (image_width - reference_width * scale) / 2
-    offset_y = (image_height - reference_height * scale) / 2
-
-    def transform(value: Any) -> Any:
-        if isinstance(value, dict):
-            scaled = {key: transform(child) for key, child in value.items()}
-            if "xywh" in value:
-                x, y, width, height = value["xywh"]
-                left = offset_x + x * reference_width * scale
-                top = offset_y + y * reference_height * scale
-                right = offset_x + (x + width) * reference_width * scale
-                bottom = offset_y + (y + height) * reference_height * scale
-                scaled["xywh"] = [
-                    left / image_width,
-                    top / image_height,
-                    (right - left) / image_width,
-                    (bottom - top) / image_height,
-                ]
-            return scaled
-        if isinstance(value, list):
-            return [transform(child) for child in value]
-        return value
-
-    return transform(regions)
-
-
-def normalize(text: str) -> str:
-    return re.sub(r"[^\w㐀-鿿]", "", text).lower()
 
 
 @functools.lru_cache(maxsize=1)
@@ -106,27 +69,12 @@ def load_catalogs() -> dict[str, list[dict[str, Any]]]:
     """
     catalogs: dict[str, list[dict[str, Any]]] = {}
     for category, path in DATA_FILES.items():
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise RuntimeError(f"无法读取卡牌目录 {path}: {exc}") from exc
-        items = payload.get("items")
+        payload = read_json(path, "卡牌目录")
+        items = payload.get("items") if isinstance(payload, dict) else None
         if not isinstance(items, list):
             raise RuntimeError(f"卡牌目录格式无效，缺少 items 数组：{path}")
         catalogs[category] = [item for item in items if isinstance(item, dict)]
     return catalogs
-
-
-def crop_box(
-    image: Image.Image, region: dict[str, Any]
-) -> tuple[int, int, int, int]:
-    x, y, width, height = region["xywh"]
-    image_width, image_height = image.size
-    left = max(0, min(image_width - 1, round(x * image_width)))
-    top = max(0, min(image_height - 1, round(y * image_height)))
-    right = max(left + 1, min(image_width, round((x + width) * image_width)))
-    bottom = max(top + 1, min(image_height, round((y + height) * image_height)))
-    return left, top, right, bottom
 
 
 # 2026-12-04 新版备战席（小图标）：卡牌贴在画面底边，牌名只露出下半行。
@@ -1694,7 +1642,7 @@ def describe_screen(
     print(f"玩家：血量{health}·能量{energy}·{upgrade}")
 
     elapsed = time.monotonic() - started
-    print(f"（识别耗时 {elapsed:.2f} 秒）")
+    log_timing(f"（识别耗时 {elapsed:.2f} 秒）")
 
 
 def capture_screen(output: Path) -> Path:
@@ -1759,9 +1707,9 @@ class _CaptureServer:
     ``err <reason>``.
     """
 
-    def __init__(self, helper: Path, owner: str) -> None:
+    def __init__(self, helper: Path, owner: str, *, strict_window: bool = False) -> None:
         self.process = subprocess.Popen(
-            [str(helper), owner],
+            [str(helper), owner, *(["--strict-window"] if strict_window else [])],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
@@ -1773,6 +1721,16 @@ class _CaptureServer:
         if ready is None or not ready.startswith("ready"):
             self.close()
             raise OSError(ready or "capture helper did not start")
+        fields = ready.split("\t")
+        self.window_geometry = None
+        if len(fields) == 8:
+            try:
+                self.window_geometry = (tuple(float(v) for v in fields[3:7]), float(fields[7]))
+            except ValueError:
+                pass
+        if strict_window and self.window_geometry is None:
+            self.close()
+            raise OSError("Mac 截图助手没有返回实际窗口几何")
 
     def _drain(self) -> None:
         assert self.process.stdout is not None
@@ -1872,7 +1830,23 @@ def stop_capture_server() -> None:
     _CAPTURE_FAILED = False
 
 
+# 常驻助手按行响应且没有请求 ID。验证超时后，后台截图可能尚未结束，
+# 主循环必须等该响应被取走，避免把上一张图的回复当成本帧结果。
+_CAPTURE_LOCK = threading.Lock()
+
+
 def _capture_into(
+    output: Path,
+    after: float,
+    crop: tuple[int, int, int, int] | None = None,
+    wait_change: bool = False,
+    after_max: float | None = None,
+) -> tuple[float, bool]:
+    with _CAPTURE_LOCK:
+        return _capture_serial(output, after, crop, wait_change, after_max)
+
+
+def _capture_serial(
     output: Path,
     after: float,
     crop: tuple[int, int, int, int] | None = None,

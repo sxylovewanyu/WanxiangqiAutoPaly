@@ -29,9 +29,9 @@ import sys
 from PIL import Image
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CATALOGS = os.getenv("WANXIANQI_CATALOGS") or os.path.join(ROOT, "data")
 SRC = os.path.join(ROOT, "图鉴S2", "拟合用", "备战席拟合用")
 SRC_TALENT = os.path.join(ROOT, "图鉴S2", "天赋牌")
-CATALOGS = "/Users/sun/.openclaw/workspace/wzwxq_mirror/site/explorer-catalogs"
 ATLAS = os.path.join(ROOT, "图鉴")
 SHOP = os.path.join(ATLAS, "拟合用", "商店拟合用")
 BACKUP = os.path.join(ROOT, "图鉴_S1备份")

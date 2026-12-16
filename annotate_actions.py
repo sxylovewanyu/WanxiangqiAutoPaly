@@ -21,10 +21,11 @@ from typing import Any
 from PIL import Image
 
 import annotate_bench as ab
+from wanxiangqi.text import normalize
 import wanxiangqi_actions as wa
 import wanxiangqi_strategy as st
 
-ROOT = Path(__file__).resolve().parent
+from wanxiangqi.paths import ROOT
 DATA = ROOT / "画面当前状态确认" / "测试用数据"
 OUT_CSV = DATA / "标注_动作.csv"
 OUT_MD = DATA / "标注_动作_汇总.md"
@@ -127,7 +128,7 @@ def _known() -> set[str]:
     if _KNOWN is None:
         catalogs = wa.load_catalogs()
         _KNOWN = {
-            wa.normalize(str(item.get("name", "")))
+            normalize(str(item.get("name", "")))
             for items in catalogs.values()
             for item in items
         }
@@ -350,8 +351,8 @@ def main() -> int:
             canonical = wa.resolve_card_name(raw, catalogs)
             if canonical and canonical not in shop_names:
                 shop_names.append(canonical)
-        auction_names = [n for n in read["auction"] if wa.normalize(n) in _known()]
-        talent_names = [n for n in read["talent"] if wa.normalize(n) in _known()]
+        auction_names = [n for n in read["auction"] if normalize(n) in _known()]
+        talent_names = [n for n in read["talent"] if normalize(n) in _known()]
         bench_names, dropped = resolve_bench(read["hand"])
 
         # 商店展开时牌名列和拍卖牌名列是同一块屏幕区域，靠“当前概率”条区分。

@@ -242,6 +242,7 @@ func save(_ image: CGImage, to path: String) -> String? {
 }
 
 let owner = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "BlueStacks"
+let strictWindow = CommandLine.arguments.contains("--strict-window")
 let app = NSApplication.shared
 _ = app
 
@@ -254,6 +255,23 @@ let store = FrameStore()
 var screenStream: SCStream?
 var windowOrigin = CGPoint.zero
 var canvas = (width: 0, height: 0)
+var initialWindowID: CGWindowID?
+var initialWindowBounds = CGRect.zero
+var initialScale: CGFloat = 0
+
+func windowStillMatches() -> Bool {
+    guard let id = initialWindowID,
+          let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+              as? [[String: Any]],
+          let entry = windows.first(where: { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == id }),
+          let raw = entry[kCGWindowBounds as String] as? [String: Any],
+          let bounds = CGRect(dictionaryRepresentation: raw as CFDictionary)
+    else { return false }
+    return abs(bounds.minX - initialWindowBounds.minX) < 0.1 &&
+           abs(bounds.minY - initialWindowBounds.minY) < 0.1 &&
+           abs(bounds.width - initialWindowBounds.width) < 0.1 &&
+           abs(bounds.height - initialWindowBounds.height) < 0.1
+}
 
 Task { @MainActor in
     do {
@@ -293,6 +311,19 @@ Task { @MainActor in
             return
         }
         let scale = screen.backingScaleFactor
+        if strictWindow {
+            // Absolute crop offsets are only calibrated against the primary
+            // screen canvas. Refuse a second screen or a partly off-screen window.
+            let main = CGDisplayBounds(CGMainDisplayID())
+            guard main.contains(window.frame), screen.frame.origin == .zero else {
+                streamError = "game window must fit on the primary display"
+                ready = true
+                return
+            }
+        }
+        initialWindowID = window.windowID
+        initialWindowBounds = window.frame
+        initialScale = scale
         canvas = pixelSize(of: screen)
         windowOrigin = CGPoint(
             x: window.frame.minX * scale, y: window.frame.minY * scale
@@ -330,7 +361,8 @@ while !ready {
 if let error = streamError {
     fail(error)
 }
-reply("ready\t\(owner)\t\(canvas.width)x\(canvas.height)")
+let bounds = initialWindowBounds
+reply("ready\t\(owner)\t\(canvas.width)x\(canvas.height)\t\(bounds.minX)\t\(bounds.minY)\t\(bounds.width)\t\(bounds.height)\t\(initialScale)")
 
 // --- serve shot requests on a background queue ------------------------------
 DispatchQueue(label: "stdin").async {
@@ -379,6 +411,10 @@ DispatchQueue(label: "stdin").async {
             reply("err\tfrontmost is \(front)")
             continue
         }
+        if strictWindow && !windowStillMatches() {
+            reply("err\twindow geometry changed or window is not on screen")
+            continue
+        }
         // Frames arrive every 100 ms; a slow frame budget of 1.5 s covers a
         // stutter without ever hanging the bot. 2026-11-30 时延优化：从 2s 降到 1.5s。
         let waited: (CVPixelBuffer, Double)?
@@ -400,6 +436,10 @@ DispatchQueue(label: "stdin").async {
               )
         else {
             reply("err\tcompose failed")
+            continue
+        }
+        if strictWindow && !windowStillMatches() {
+            reply("err\twindow geometry changed while capturing")
             continue
         }
         if let error = save(composed, to: path) {

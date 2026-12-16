@@ -99,7 +99,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import unicodedata
 from functools import wraps
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -107,7 +106,7 @@ from pathlib import Path
 from typing import Any
 
 from wanxiangqi_env import ensure_dependencies
-from wanxiangqi_timing import timed
+from wanxiangqi_timing import log_timing, timed
 
 ensure_dependencies()
 
@@ -132,7 +131,6 @@ from wanxiangqi_reader import (
     first_number,
     load_catalogs,
     monotonic_shared,
-    normalize,
     ocr_tasks,
     read_player_number,
     read_shop_price as _read_shop_price_text,
@@ -141,134 +139,12 @@ from wanxiangqi_reader import (
     resolve_card,
 )
 
-ROOT = Path(__file__).resolve().parent
-# 场上英雄状态：由 wanxiangqi_strategy.py 在每回合开战前写入，`board` 子命令只读。
-BOARD_STATE_PATH = ROOT / "日志" / "棋盘状态.json"
+from wanxiangqi.board_report import _display_width, _pad, board_state_lines, format_board_state
+from wanxiangqi.config import read_json, region_at as _region
+from wanxiangqi.geometry import normalized_point, parse_cell, parse_point, region_center, viewport_rect
+from wanxiangqi.paths import ACTION_SHOTS, BOARD_STATE_PATH, ROOT
+from wanxiangqi.text import normalize
 
-
-def _display_width(text: str) -> int:
-    """终端显示宽度：中文/全角字符占两格。"""
-    return sum(
-        2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
-        for char in text
-    )
-
-
-def _pad(text: str, width: int) -> str:
-    return text + " " * max(0, width - _display_width(text))
-
-
-def format_board_state(state: dict[str, Any]) -> list[str]:
-    """把 `日志/棋盘状态.json` 的内容排成终端表格。
-
-    列：英雄、位置、等级、品阶、阵营、装备。空状态也给出明确的一行，免得
-    “没有输出”被当成程序坏了。
-    """
-    heroes = state.get("英雄") or []
-    round_number = state.get("更新回合")
-    title = "棋盘状态"
-    if isinstance(round_number, int) and round_number > 0:
-        title += f"（第{round_number}回合）"
-    title += f"：{len(heroes)}名英雄"
-    lines = [title]
-    # 状态机的经济部分：剩余能量和商店锁定/解锁。老状态文件没有这两项，
-    # 不显示；有但读不出来时明确写“未知”，不要假装是 0/未锁定。
-    status: list[str] = []
-    if "能量" in state:
-        energy = state.get("能量")
-        status.append(f"能量：{energy}" if isinstance(energy, int) else "能量：未知")
-    if "商店锁定" in state:
-        locked = state.get("商店锁定")
-        status.append(
-            "商店：未知"
-            if not isinstance(locked, bool)
-            else ("商店：已锁定" if locked else "商店：未锁定")
-        )
-    if status:
-        lines.append("  " + "    ".join(status))
-    talents = state.get("天赋") or []
-    if talents:
-        lines.append(
-            "  本局天赋："
-            + "、".join(
-                f"{item.get('名称') or '?'}"
-                + (
-                    f"（第{item['回合']}回合）"
-                    if isinstance(item.get("回合"), int)
-                    else ""
-                )
-                for item in talents
-                if isinstance(item, dict)
-            )
-        )
-    detected = state.get("场上识别") or []
-    if detected:
-        parts: list[str] = []
-        for unit in detected:
-            if not isinstance(unit, dict):
-                continue
-            name = str(unit.get("英雄") or "未识别")
-            level = unit.get("等级")
-            point = unit.get("位置")
-            where = ""
-            if isinstance(point, (list, tuple)) and len(point) == 2:
-                where = f"({float(point[0]):.2f},{float(point[1]):.2f})"
-            parts.append(
-                f"{name}{f' {level}级' if isinstance(level, int) else ''}{where}"
-            )
-        if parts:
-            lines.append("  场上识别：" + "、".join(parts))
-    if not heroes:
-        lines.append("  场上暂无英雄")
-        return lines
-
-    rows: list[tuple[str, ...]] = [
-        ("英雄", "位置", "等级", "品阶", "阵营", "装备")
-    ]
-    for hero in heroes:
-        level = hero.get("等级")
-        quality = hero.get("品阶")
-        equipment = hero.get("装备") or []
-        rows.append(
-            (
-                str(hero.get("名称") or "未识别"),
-                str(hero.get("位置") or "-"),
-                f"{level}级" if level else "-",
-                f"{quality}费" if quality else "-",
-                str(hero.get("阵营") or "无阵营"),
-                "、".join(str(item) for item in equipment) or "无",
-            )
-        )
-    widths = [
-        max(_display_width(row[column]) for row in rows)
-        for column in range(len(rows[0]))
-    ]
-    for index, row in enumerate(rows):
-        lines.append(
-            (
-                "  "
-                + "  ".join(
-                    _pad(value, widths[column])
-                    for column, value in enumerate(row)
-                )
-            ).rstrip()
-        )
-        if index == 0:
-            lines.append("  " + "  ".join("-" * width for width in widths))
-    return lines
-
-
-def board_state_lines(path: Path = BOARD_STATE_PATH) -> list[str]:
-    """读取棋盘状态文件并排成表格；文件不存在/损坏时给一行说明。"""
-    try:
-        state = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return ["还没有棋盘状态：对局开始后每回合会写入日志/棋盘状态.json。"]
-    except (OSError, json.JSONDecodeError) as exc:
-        return [f"读不了棋盘状态 {path}: {exc}"]
-    if not isinstance(state, dict):
-        return [f"棋盘状态格式不对：{path}"]
-    return format_board_state(state)
 COORDINATES = ROOT / "config" / "coordinates.json"
 HELPER_SOURCE = ROOT / "tools" / "mouse.swift"
 HELPER_BINARY = ROOT / ".cache" / "mouse"
@@ -281,7 +157,7 @@ ACTION_LOG = ROOT / "日志" / "自动执行记录.log"
 OUTPUT_LOG = ROOT / "日志" / "运行输出.log"
 # 每一个真正发出去的点击/拖拽都前后各截一张游戏画面，按日期分文件夹存放：
 # 日志/动作截图/2026-11-13/233012_0012_前_点击-购买-弈星.jpg
-ACTION_SHOT_DIR = ROOT / "日志" / "动作截图"
+ACTION_SHOT_DIR = ACTION_SHOTS
 # 谁也没认出来的画面（活动页、新手引导、错误提示……）另存这里，回头照着补规则。
 # 和动作截图分开：这些是“待确认的新画面”，不对应任何动作。同一屏只留第一张。
 NEW_SCREEN_DIR = ROOT / "新画面"
@@ -813,7 +689,7 @@ def flush_pending_after_shot(allow_capture: bool = True) -> None:
     save_action_shot("后", label, allow_capture=allow_capture)
 
 
-def release_match_memory() -> None:
+def release_match_memory(*, keep_reference_templates: bool = False) -> None:
     """对局结束清理（2026-11-21 用户要求：每次对局结束清理）。
 
     只清内存里的东西，**不动任何文件**：补存还没落盘的动作“后”截图，清
@@ -830,7 +706,7 @@ def release_match_memory() -> None:
     t_flush = time.monotonic()
     clear_ocr_caches()
     t_ocr = time.monotonic()
-    art.clear_caches()
+    art.clear_caches(keep_reference_templates=keep_reference_templates)
     t_art = time.monotonic()
     # 这两处各攥着一张整帧画面，下一局用不到，先松手再回收。
     _LAST_CAPTURE = None
@@ -839,12 +715,11 @@ def release_match_memory() -> None:
     t_gc = time.monotonic()
     total = t_gc - started
     if total >= 0.5:
-        print(
+        log_timing(
             "清理耗时:"
             f"截图 {t_flush - started:.1f}s, OCR {t_ocr - t_flush:.1f}s,"
             f" 图鉴 {t_art - t_ocr:.1f}s, gc {t_gc - t_art:.1f}s"
-            f"（合计 {total:.1f}s）",
-            flush=True,
+            f"（合计 {total:.1f}s）"
         )
 
 
@@ -1046,6 +921,11 @@ class _OutputTee:
                 self._emit(line)
         return len(text)
 
+    def write_console(self, text: str) -> None:
+        if self._stream is not None:
+            self._stream.write(text)
+            self._stream.flush()
+
     def _emit(self, line: str) -> None:
         stamp = time.strftime("%Y-%m-%d %H:%M:%S")
         try:
@@ -1159,13 +1039,97 @@ def _move_cursor_to_neutral() -> None:
         pass
 
 
+import wanxiangqi_frame_guard as frame_guard
+import wanxiangqi_action_regions as action_regions
+_LIVE_TARGET_GUARD = True
+_native_target_worker = None
+
+
+def _native_target_bytes(intent, boxes):
+    global _native_target_worker
+    def grab(_):
+        if intent.geometry is None:
+            raise ValueError("没有原识别帧对应的窗口几何")
+        rect = intent.geometry
+        # 同一帧只查一次窗口和缩放。几何不一致时交给主循环重新定位。
+        if _FRAME_RECT is not None and _FRAME_BOUNDS is not None:
+            if tuple(rect) != _FRAME_RECT or any(
+                abs(a - b) > .5 for a, b in zip(window_bounds(), _FRAME_BOUNDS)
+            ):
+                forget_window_geometry()
+                raise ValueError("游戏窗口已移动或缩放")
+        scale = display_scale()
+        x,y,w,h = (round(v*scale) for v in rect)
+        if (w,h)!=intent.frame.size:
+            raise ValueError("视口尺寸变化")
+        left=min(b[0] for b in boxes);top=min(b[1] for b in boxes)
+        right=max(b[2] for b in boxes);bottom=max(b[3] for b in boxes)
+        union=(x+left,y+top,x+right,y+bottom)
+        path = new_capture_path()
+        try:
+            _,cropped=capture_view(path,monotonic_shared(),union,wait_change=False)
+            with Image.open(path) as loaded:
+                if cropped:
+                    im=loaded.copy()
+                else:
+                    if min(union)<0 or union[2]>loaded.width or union[3]>loaded.height:
+                        raise ValueError("游戏视口已变化")
+                    im=loaded.crop(union)
+            dest=tuple((l-left,t-top,r-left,b-top) for l,t,r,b in boxes)
+            return frame_guard.crop_targets(im,(right-left,bottom-top),dest)
+        finally:
+            path.unlink(missing_ok=True)
+    if _native_target_worker is None:
+        # 原生回退需要整屏截图和 PNG 解码，另有窗口查询开销。ADB 仍用短时限。
+        _native_target_worker = frame_guard.CaptureWorker(lambda: None, timeout=2.0)
+    return _native_target_worker.request(grab)
+
+
 def _mouse(*arguments: Any) -> str:
+    verb = str(arguments[0]) if arguments else ""
+    if not _LIVE_TARGET_GUARD or verb not in {"click","drag","keychar","move"}:
+        return _mouse_unchecked(*arguments)
+    if verb in {"keychar","move"}:
+        raise frame_guard.ActionCancelled("键盘或悬浮动作没有经过按钮范围校验")
+    claim=frame_guard.active()
+    if claim is None or claim.geometry is None:
+        raise frame_guard.ActionCancelled("没有原识别帧绑定到此动作")
+    if claim.board_exit:
+        frame_guard.invalidate()
+        raise frame_guard.ActionCancelled("桌面不能验证视口外的出售释放点")
+    x,y,w,h=claim.geometry
+    points=tuple(((float(arguments[i])-x)/w,(float(arguments[i+1])-y)/h)
+                 for i in ((1,) if verb=="click" else (1,3)))
+    audit={"label":_ACTION_SHOT_LABEL or verb,"backend":"macOS","action":verb,
+           "coordinate_space":"macos_screen_points","input_viewport":claim.geometry}
+    if verb=="drag":
+        audit["input_points_px"]=[(int(arguments[1]),int(arguments[2])),
+                                  (int(arguments[3]),int(arguments[4]))]
+    try:
+        if verb == "click":
+            result=frame_guard.send_click(points[0],_native_target_bytes,claim.geometry,
+                lambda px,py:_mouse_unchecked("click",px,py,*arguments[3:]),audit=audit)
+        else:
+            result=frame_guard.send(points,_native_target_bytes,
+                                    lambda:_mouse_unchecked(*arguments),audit=audit)
+    except frame_guard.ActionCancelled:
+        global _CLICK_GAP_OVERRIDE
+        _CLICK_GAP_OVERRIDE=None
+        raise
+    save_action_shot("前",_ACTION_SHOT_LABEL or verb,allow_capture=False,view=claim.frame)
+    return result
+
+
+def _mouse_unchecked(*arguments: Any) -> str:
     global _PENDING_AFTER, _LAST_ACTION_AT, _LAST_ACTION_GAP, _CLICK_GAP_OVERRIDE
     global _LAST_INPUT_AT
     verb = str(arguments[0]) if arguments else ""
+    if (_LIVE_TARGET_GUARD and verb in {"click","drag","keychar","move"}
+            and not frame_guard.backend_authorized()):
+        raise frame_guard.ActionCancelled("鼠标发送层拒绝没有帧凭据的输入")
     # 只有真正改动游戏画面的点击/拖拽才留痕；查窗口、切前台这些不算动作。
     record_shot = verb in ("click", "drag")
-    if record_shot:
+    if record_shot and not frame_guard.backend_authorized():
         # 上一个动作的“后”截图还没等到下一帧：先补存，否则这一次动作会把
         # 画面改掉，上一张“后”图就永远拍不到了。
         flush_pending_after_shot()
@@ -1178,7 +1142,7 @@ def _mouse(*arguments: Any) -> str:
     )
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or "鼠标助手执行失败。")
-    if verb == "click":
+    if verb == "click" and not frame_guard.backend_authorized():
         # 全局规则（2026-11-29 用户要求）：每次点击完把光标移到战场中下部
         # 的空白处（x 0.4~0.6、y 0.75~0.85），别停在刚点过的按钮/英雄上，
         # 免得悬浮提示、按钮高亮影响下一帧识别。拖拽不移动：装备拖到英雄
@@ -1199,6 +1163,8 @@ def _mouse(*arguments: Any) -> str:
                 else ACTION_CAPTURE_GAP_SECONDS
             )
             _CLICK_GAP_OVERRIDE = None
+        if frame_guard.backend_authorized() and verb == "drag":
+            _LAST_ACTION_GAP = max(_LAST_ACTION_GAP, .38)
         _LAST_ACTION_AT = monotonic_shared()
     if verb in ("click", "drag", "keychar"):
         _LAST_INPUT_AT = monotonic_shared()
@@ -1677,70 +1643,13 @@ def game_view(
     return box, box_rect(box, scale)
 
 
-def normalized_point(
-    rect: tuple[float, float, float, float], x: float, y: float
-) -> tuple[float, float]:
-    left, top, width, height = rect
-    return left + x * width, top + y * height
-
-
-def region_center(region: dict[str, Any]) -> tuple[float, float]:
-    x, y, width, height = region["xywh"]
-    return x + width / 2, y + height / 2
-
-
-def viewport_rect(
-    viewport: str, size: tuple[int, int], scale: float
-) -> tuple[float, float, float, float]:
-    """``--viewport`` fractions as a rect in screen points (offline runs)."""
-    try:
-        x, y, width, height = (float(value) for value in viewport.split(","))
-    except ValueError as exc:
-        raise ValueError("--viewport 格式应为 x,y,width,height 四个比例。") from exc
-    return (
-        x * size[0] / scale,
-        y * size[1] / scale,
-        width * size[0] / scale,
-        height * size[1] / scale,
-    )
-
-
-def parse_point(text: str) -> tuple[float, float]:
-    try:
-        x, y = (float(value.strip()) for value in text.split(","))
-    except ValueError as exc:
-        raise ValueError("坐标格式应为 x,y（游戏画面内的比例）。") from exc
-    if not (0 <= x <= 1 and 0 <= y <= 1):
-        raise ValueError("坐标应为游戏画面内的比例，例如 0.5,0.62。")
-    return x, y
-
-
-def parse_cell(text: str) -> tuple[int, int]:
-    """``--cell 行,列`` → one-based row and column numbers."""
-    try:
-        row, column = (int(value.strip()) for value in text.split(","))
-    except ValueError as exc:
-        raise ValueError("席位格式应为 行,列，例如 2,5。") from exc
-    return row, column
-
-
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
 
 
 def load_config(path: Path = COORDINATES) -> dict[str, Any]:
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise RuntimeError(f"无法读取坐标配置 {path}: {exc}") from exc
-
-
-def _region(config: dict[str, Any], *keys: str) -> dict[str, Any]:
-    value: Any = config["regions"]
-    for key in keys:
-        value = value[key]
-    return value
+    return read_json(path, "坐标配置")
 
 
 def shop_center(config: dict[str, Any], slot: int) -> tuple[float, float]:
@@ -1879,7 +1788,7 @@ NARROW_AUCTION_NAME_HEIGHT = 0.08
 NARROW_AUCTION_CLICK_Y = 0.24
 # 窄画面的“升级”药丸整体偏低（旧 16:9 在 y≈0.705~0.785，应用在 0.77~0.85）。
 NARROW_UPGRADE_REGION = (0.015, 0.752, 0.085, 0.075)
-NARROW_UPGRADE_BUTTON = (0.012, 0.752, 0.092, 0.075)
+NARROW_UPGRADE_BUTTON = (0.030, 0.754, 0.078, 0.071)
 # 王者万象棋应用的出售区在画面左右中下部（红色“出售”标签，实测
 # x≈0.09/0.91、y≈0.71）；旧 16:9 的 0.033/0.966、0.842 在应用画面上
 # 落在出售标签下面，拖过去不卖（2026-11-28 02:52 校准出售失败）。
@@ -2052,7 +1961,7 @@ def cell_center(config: dict[str, Any], row: int, column: int) -> tuple[float, f
     rects = cells.get("rects")
     if isinstance(rects, list) and len(rects) > row_index:
         x, y, width, height = (float(value) for value in rects[row_index][column_index])
-        return x + width / 2, y + height / 2
+        return region_center({"xywh": (x, y, width, height)})
     x, y = cells["centers"][row_index][column_index]
     return x, y
 
@@ -2080,10 +1989,11 @@ def cell_random_point(
     x, y, width, height = cell_rect(config, row, column)
     side = math.sqrt(CELL_RANDOM_AREA)
     generator = rng or random
-    return (
+    point = (
         x + width / 2 + generator.uniform(-width * side / 2, width * side / 2),
         y + height / 2 + generator.uniform(-height * side / 2, height * side / 2),
     )
+    return frame_guard.LocatedPoint(point, frame_guard.from_xywh((x, y, width, height)))
 
 
 # ---------------------------------------------------------------------------
@@ -2145,6 +2055,8 @@ def unified_hero_priority() -> tuple[str, ...]:
     这里统一读固定站位；文件坏了/为空才退到 必拿英雄.json 的 No1→No4；
     两个都读不到返回空元组（调用方按“没有优先度”处理，不猜第三套顺序）。
     """
+    from wanxiangqi_lineups import roster
+    promoted = roster()
     entries: list[tuple[int, str]] = []
     try:
         raw = json.loads(FIXED_POSITION_PATH.read_text(encoding="utf-8-sig"))
@@ -2171,22 +2083,23 @@ def unified_hero_priority() -> tuple[str, ...]:
                 continue
             seen.add(name)
             result.append(name)
-        return tuple(result)
+        return tuple(dict.fromkeys((*promoted, *result)))
     try:
         data = json.loads(MUST_HEROES_PATH.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError):
-        return ()
+        return promoted
     if not isinstance(data, dict):
-        return ()
+        return promoted
     keys = sorted(
         (key for key in data if re.fullmatch(r"No\d+", str(key))),
         key=lambda key: int(str(key)[2:]),
     )
-    return tuple(
+    primary = tuple(
         str(data[key]).strip()
         for key in keys
         if isinstance(data.get(key), str) and str(data[key]).strip()
     )
+    return tuple(dict.fromkeys((*promoted, *primary)))
 
 
 def hero_priority(config: dict[str, Any]) -> list[str]:
@@ -2838,6 +2751,31 @@ def _option_rank(option: dict[str, Any]) -> tuple[int, float, int, int]:
 SELECTION_MAX_NAME_CHARS = 8
 
 
+def _read_five_hero_choices(image, catalogs, layout):
+    """Read each true title separately; an empty, already-picked slot stays empty."""
+    heroes = {normalize(str(item.get("name",""))):item for item in catalogs.get("英雄",[])}
+    centres = action_regions.choice_card_centres(layout)
+    crops = {}
+    for slot,x in centres.items():
+        strip = image.crop((round((x-.066)*image.width), round(.242*image.height),
+                            round((x+.066)*image.width), round(.296*image.height)))
+        scale=max(1.,112/strip.height)
+        crops[str(slot)] = strip.resize((round(strip.width*scale),round(strip.height*scale)),
+                                        Image.Resampling.LANCZOS)
+    readings=read_visible_texts(crops,cjk_only=False,dedupe=False)
+    options=[]
+    for slot,x in centres.items():
+        names={name for text,_,_ in readings.get(str(slot),[])
+               if (name:=normalize(text)) in heroes}
+        if len(names)!=1:
+            continue
+        name=next(iter(names))
+        options.append({"text":name,"centre":x*image.width,"choice_slot":slot,
+                        "match":{"category":"英雄","item":heroes[name],"score":1.0}})
+    action_regions.option_boxes(options,image.width,lane="choice",view=image)
+    return options
+
+
 def read_selection_options(
     image: Image.Image,
     band: tuple[float, float, float, float],
@@ -2850,7 +2788,12 @@ def read_selection_options(
     centre of its name so the caller can click the card; readings that belong
     to the same card are merged, keeping the best catalog match.
     """
+    import wanxiangqi_special_cards as special
+
     x, y, width, height = band
+    choice_layout = action_regions.choice_card_layout(image) if y < .38 else None
+    if choice_layout and choice_layout[0]==5:
+        return _read_five_hero_choices(image,catalogs,choice_layout)
     left, top = round(x * image.width), round(y * image.height)
     right, bottom = round((x + width) * image.width), round((y + height) * image.height)
     crop = image.crop((left, top, right, bottom))
@@ -2862,7 +2805,8 @@ def read_selection_options(
         cleaned = normalize(text)
         if len(cleaned) < 2 or width_fraction <= 0:
             continue
-        if len(cleaned) > SELECTION_MAX_NAME_CHARS:
+        extra = special.exact(text, "candidate")
+        if extra is None and len(cleaned) > SELECTION_MAX_NAME_CHARS:
             continue
         # 加宽后的名称行会带到卡面上的装饰字样（如“+02+=”）：英雄名都是汉字，
         # 一个汉字都没有的读数直接丢掉。
@@ -2873,11 +2817,18 @@ def read_selection_options(
         # leaderboard and other side-panel text.
         if not 0.12 * image.width <= centre <= 0.90 * image.width:
             continue
+        match = _option_match(text, catalogs)
+        if extra and extra["kind"] != "effect" and match:
+            matched = str((match.get("item") or {}).get("name") or "")
+            if match.get("category") == "英雄" or special.clean(matched) != special.clean(text):
+                match = None
         candidates.append(
             {
                 "text": text.strip(),
                 "centre": centre,
-                "match": _option_match(text, catalogs),
+                "match": match,
+                # Expose the exact S2 candidate independently of action eligibility.
+                "special_card": special.public_meta(extra) if extra else None,
             }
         )
     candidates.sort(key=lambda candidate: candidate["centre"])
@@ -2890,7 +2841,13 @@ def read_selection_options(
             clusters[-1].append(candidate)
         else:
             clusters.append([candidate])
-    return [max(cluster, key=_option_rank) for cluster in clusters]
+    result = [max(cluster, key=_option_rank) for cluster in clusters]
+    x,y,w,h=band
+    if y < .38:
+        action_regions.option_boxes(result,image.width,lane="choice",view=image)
+    else:
+        action_regions.talent_card_boxes(image,result)
+    return result
 
 
 def shop_prices_readable(
@@ -3464,6 +3421,7 @@ def read_talent_options(
             ),
         )
         options.append(best)
+    action_regions.talent_card_boxes(image,options)
     return options
 
 
@@ -3888,6 +3846,9 @@ def _capture(
         _LAST_CAPTURE_TIME = capture_after(path, after)
         cropped = False
     else:
+        # 拖拽后背景动画会提前触发画面变化，等手牌重新排布再识别。
+        if use_change and _LAST_ACTION_GAP >= .38:
+            use_change = False
         floor = _LAST_ACTION_AT + ACTION_CAPTURE_FLOOR if use_change else after
         _LAST_CAPTURE_TIME, cropped = capture_view(
             path,
@@ -4092,15 +4053,19 @@ def _timed_action(label_index: int, execute_index: int):
                 )
             if execute and _LAST_INPUT_AT > 0:
                 gap = max(0.0, monotonic_shared() - _LAST_INPUT_AT)
-                print(f"动作间隔(上次输入结束→本次开始):{gap:.3f}秒", flush=True)
+                log_timing(f"动作间隔(上次输入结束→本次开始):{gap:.3f}秒")
             try:
                 return function(*args, **kwargs)
             finally:
                 elapsed = time.perf_counter() - started
                 mode = "执行" if execute else "演练"
-                print(f"动作执行耗时[{mode}]:{label} {elapsed:.3f}秒", flush=True)
+                log_timing(f"动作执行耗时[{mode}]:{label} {elapsed:.3f}秒")
         return wrapped
     return decorate
+
+
+class GameWindowBlocked(RuntimeError):
+    """The input target is covered by another application."""
 
 
 def _require_on_game(
@@ -4121,7 +4086,7 @@ def _require_on_game(
     # 点击事件仍然转给游戏；只要游戏（或它的宿主）在最前面，就放行。
     if _same_window_owner(frontmost_app(), owner):
         return
-    raise RuntimeError(
+    raise GameWindowBlocked(
         f"{action}的目标 ({point[0]:.0f}, {point[1]:.0f}) 上方是"
         f"“{covered or '桌面'}”，不是 {owner}；"
         "请把游戏窗口切到前面，或加 --focus activate。"
@@ -4251,6 +4216,22 @@ def press_key(
             _mouse("keychar", ch)
 
 
+def dismiss_overlay(frame, owner):
+    """仅原生前台游戏可执行 ESC、空格。两键之间失焦立即停止。"""
+    rect = getattr(frame, "rect", None)
+    if not owner or not rect or globals().get("_ADB_YIELD_ACTIONS"):
+        return False
+
+    def send_keys():
+        for key in KEY_SHORTCUTS["blank_esc_first"]:
+            if not _same_window_owner(frontmost_app(), owner):
+                raise frame_guard.ActionCancelled("游戏已失去焦点，取消关闭操作")
+            _mouse_unchecked("keychar", key)
+        return True
+
+    return frame_guard.dismiss_overlay(frame.view, rect, _native_target_bytes, send_keys)
+
+
 def _require_on_game_center(owner: str | None, label: str) -> None:
     """快捷键不需要坐标，只检查游戏窗口是否在前台。"""
     if owner is None:
@@ -4282,9 +4263,9 @@ def buy_by_name(
     slots = _region(config, "shop", "card_slots")
     matches = recognize_shop_names(image, slots, load_catalogs())
     slot, item = match_shop_slot(matches, name)
-    click_action(
-        rect,
-        shop_center(config, slot),
+    target = shop_center(config, slot)
+    click_observed(
+        image, target.bbox, rect, target,
         f"购买商店牌位 {slot}",
         execute,
         owner,
@@ -4318,15 +4299,22 @@ def upgrade_action(
             "确认要点击时加 --force。"
         )
     detail = f"费用 {cost} 能量" if cost != "未识别" else "费用未识别"
-    click_action(
-        rect,
-        region_center(player_region(config, "upgrade_button", image)),
+    target = region_center(player_region(config, "upgrade_button", image))
+    click_observed(
+        image, target.bbox, rect, target,
         "升级",
         execute,
         owner,
         detail=detail,
     )
     return cost
+
+
+def click_observed(view, box, rect, point, label, execute, owner=None, **kwargs):
+    """Send a single click with the full object range from the supplied view."""
+    action_regions.register_dispatch(view,label,point,box)
+    with frame_guard.bind(view,(box,),(point,),geometry=rect):
+        return click_action(rect,point,label,execute,owner,**kwargs)
 
 
 def selection_action(
@@ -4345,6 +4333,9 @@ def selection_action(
     equipment: dict[str, Any] | None = None,
     heroes_on_board: Sequence[str] = (),
     hero_equip_types: dict[str, str] | None = None,
+    defer_single_pick: bool = False,
+    source_view: Image.Image | None = None,
+    source_card: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Click one card in an effect card's follow-up selection dialog.
 
@@ -4382,11 +4373,11 @@ def selection_action(
             return []
         return selection_dialog_options(view, config)
 
-    image = open_view(screenshot, box)
+    image = source_view if source_view is not None else open_view(screenshot, box)
     options = current_options(image)
     used = None
     if len(options) < 2 and use is not None:
-        card = match_hand_card(
+        card = source_card if source_card is not None else match_hand_card(
             read_hand_cards(image, hand_band(config), load_catalogs()), use
         )
         used = card.get("requested") or card["text"]
@@ -4410,14 +4401,26 @@ def selection_action(
             f"拖拽 {used} ({start[0]:.0f},{start[1]:.0f}) → "
             f"({end[0]:.0f},{end[1]:.0f}) 使用"
         )
-        _mouse(
-            "drag",
-            round(start[0]),
-            round(start[1]),
-            round(end[0]),
-            round(end[1]),
-            f"{DRAG_SECONDS:.2f}",
-        )
+        start_norm=(card["centre"]/image.width,hand_click_y(config))
+        end_norm=target or drop_center(config)
+        drop_box=(action_regions.board_cell(config,end_norm) if target else
+                  action_regions.configured(config,"regions","battlefield","drop_point"))
+        with frame_guard.bind(image,(action_regions.card_bounds(card),drop_box),
+                              (start_norm,end_norm),geometry=rect,
+                              # 自由释放只校验手牌，指定英雄时同时核验落点。
+                              verify_destination=target is not None):
+            _mouse(
+                "drag",
+                round(start[0]),
+                round(start[1]),
+                round(end[0]),
+                round(end[1]),
+                f"{DRAG_SECONDS:.2f}",
+            )
+        if defer_single_pick and picks == 1:
+            # Leave the drag result to the normal capture loop. In particular,
+            # don't fall through to a blind click or synchronously re-capture.
+            return {"use": card, "deferred": True}
         # 拖完按判据轮询，不再死等：每截一帧看“选择框出现了吗/牌离开备战席
         # 了吗”，命中立刻继续；总时长用 hand_use_delay（默认 1.5s）兜底。
         # 实测画面收敛中位约 1.0s，但多数锦囊 0.4～0.7s 就出选择框；旧代码
@@ -4507,14 +4510,11 @@ def selection_action(
     )
     position = options.index(choice) + 1
     detail = f"{_option_label(choice)}（第{position}张；{reason}）"
-    click_action(
-        rect,
-        (choice["centre"] / image.width, selection_click_y(config)),
-        "选择卡牌",
-        execute,
-        owner,
-        detail=detail,
-    )
+    from types import SimpleNamespace
+    from wanxiangqi_action_api import select_effect_option
+
+    select_effect_option(SimpleNamespace(view=image, rect=rect), choice, config,
+                         execute=execute, owner=owner, detail=detail)
     # 五选二这类要多选：点完第一张对话框不会关，重新截图后去掉已经点过的
     # 牌再选下一张。数目由 策略/锦囊牌性质.json 的“选取”给出；只有选完
     # 最后一张才算这张锦囊用完（调用方返回后再看备战席）。
@@ -4544,14 +4544,8 @@ def selection_action(
         )
         position = remaining.index(choice) + 1
         detail = f"{_option_label(choice)}（第{position}张；{reason}）"
-        click_action(
-            rect,
-            (choice["centre"] / image.width, selection_click_y(config)),
-            "选择卡牌",
-            execute,
-            owner,
-            detail=detail,
-        )
+        select_effect_option(SimpleNamespace(view=image, rect=rect), choice, config,
+                             execute=execute, owner=owner, detail=detail)
         chosen.append(choice)
     return chosen[0]
 
@@ -4564,6 +4558,8 @@ def talent_action(
     execute: bool,
     owner: str | None = None,
     name: str | None = None,
+    *,
+    source_view: Image.Image | None = None,
 ) -> dict[str, Any]:
     """Click one of the three talents offered after a level-up.
 
@@ -4571,7 +4567,7 @@ def talent_action(
     catalog; the pick follows the order of ``策略/天赋牌排序_按优先度.json``.
     Nothing is clicked when the screen cannot be recognized.
     """
-    image = open_view(screenshot, box)
+    image = source_view if source_view is not None else open_view(screenshot, box)
     options = read_talent_options(image, talent_band(config), load_catalogs())
     if len(options) < 2:
         seen = "、".join(_talent_label(option) for option in options) or "无"
@@ -4589,8 +4585,8 @@ def talent_action(
     choice, reason = choose_talent(options, talent_priority(config), name)
     position = options.index(choice) + 1
     detail = f"{_talent_label(choice)}（第{position}张；{reason}）"
-    click_action(
-        rect,
+    click_observed(
+        image, action_regions.card_bounds(choice), rect,
         (choice["centre"] / image.width, talent_click_y(config)),
         "选择天赋",
         execute,
@@ -4736,6 +4732,7 @@ def read_auction_cards(
                 "name": catalog_name,
             }
         )
+    action_regions.option_boxes(cards,image.width,lane="auction",view=image)
     return cards
 
 
@@ -4859,6 +4856,9 @@ def read_bid_price(image: Image.Image, config: dict[str, Any]) -> int | None:
         for text, _, _ in readings:
             cleaned = text.strip()
             if cleaned.isdigit() and len(cleaned) <= 2:
+                x,y,w,h=auction_bid_button(config,image)
+                action_regions.publish(image,"auction.bid",
+                    frame_guard.from_xywh((x,y,w,h)),label="出价",point=(x+w/2,y+h/2))
                 return int(cleaned)
     return None
 
@@ -5024,14 +5024,22 @@ def auction_action(
     # In the card pick phase 出价 is not on screen yet: the card must be
     # clicked first, and that is what lets the bid button appear.  So click
     # the card even while the price is still unknown.
-    click_action(
-        rect,
+    click_observed(
+        image,action_regions.card_bounds(card),rect,
         card["centre"],
         "选择拍卖卡牌",
         execute,
         owner,
         detail=f"{label}（第{card['slot']}张；{category or '类型未识别'}，上限 {cap}）",
     )
+    if execute and recapture is not None:
+        # Selecting the card changes the frame. Never re-use the old price,
+        # even when the old button was already visible.
+        image = open_view(recapture(), box)
+        note_frame_view(image)
+        price = read_bid_price(image, config)
+        bid_x,bid_y,bid_width,bid_height=auction_bid_button(config,image)
+        bid_norm=(bid_x+bid_width/2,bid_y+bid_height/2)
     if price is None:
         if recapture is None:
             print(
@@ -5069,8 +5077,8 @@ def auction_action(
     if decision == "stop":
         raise RuntimeError(f"{reason}；只点选了卡牌，未出价。")
     if decision == "bid":
-        click_action(
-            rect,
+        click_observed(
+            image,frame_guard.from_xywh(auction_bid_button(config,image)),rect,
             bid_norm,
             "出价",
             execute,
@@ -5123,10 +5131,12 @@ def auction_action(
             low = price_now is not None and last_bid is not None and price_now <= last_bid
             repeats = repeats + 1 if low else 0
             continue
-        click_action(rect, card["centre"], "选择拍卖卡牌", True, owner, detail=label)
-        click_action(
-            rect,
-            bid_norm,
+        # A new capture with a visible (and compared) bid button is the action
+        # object; never click again on the already selected auction card.
+        bx,by,bw,bh=auction_bid_button(config,fresh)
+        click_observed(
+            fresh,frame_guard.from_xywh((bx,by,bw,bh)),rect,
+            (bx+bw/2,by+bh/2),
             "出价",
             True,
             owner,
@@ -5436,6 +5446,8 @@ def equip_action(
     default_type: str | None = None,
     start: tuple[float, float] | None = None,
     hero_equip_types: dict[str, str] | None = None,
+    source_view: Image.Image | None = None,
+    source_bbox=None,
 ) -> dict[str, Any]:
     """Drag a base equipment card onto a hero, then cast it into one item.
 
@@ -5596,14 +5608,18 @@ def equip_action(
             f"拖拽装备 {component_name} ({start[0]:.0f},{start[1]:.0f}) → "
             f"{target}，计划选成装 {recipe['name']}"
         )
-        _mouse(
-            "drag",
-            round(start[0]),
-            round(start[1]),
-            round(hero_point[0]),
-            round(hero_point[1]),
-            f"{EQUIP_DRAG_SECONDS:.2f}",
-        )
+        start_norm=((start[0]-rect[0])/rect[2],(start[1]-rect[1])/rect[3])
+        with frame_guard.bind(source_view if source_view is not None else view,
+                              (source_bbox,action_regions.board_cell(config,destination)),
+                              (start_norm,destination),geometry=rect):
+            _mouse(
+                "drag",
+                round(start[0]),
+                round(start[1]),
+                round(hero_point[0]),
+                round(hero_point[1]),
+                f"{EQUIP_DRAG_SECONDS:.2f}",
+            )
         # 扇形弹没弹、四件各是什么，都按缩略图认：以前按固定偏移点位置，
         # 游戏把扇形画高/画低一点就会点在棋盘上。给两帧的机会（截图助手
         # 偶尔递来一张刚松开、还没画完扇形的帧）。2026-11-30 时延优化：
@@ -5611,8 +5627,9 @@ def equip_action(
         # 大概率就能认出，省 0.05~0.2s。
         options: list[dict[str, Any]] = []
         for _attempt in range(2):
+            option_view = fresh_game_view()
             options = equipment_fan_options(
-                fresh_game_view(),
+                option_view,
                 destination,
                 offsets,
                 threshold=strategy["threshold"],
@@ -5653,7 +5670,9 @@ def equip_action(
         global _LAST_VIEW_RECT, _CLICK_GAP_OVERRIDE
         _LAST_VIEW_RECT = rect
         _CLICK_GAP_OVERRIDE = CLICK_WAIT_SECONDS["medium"]
-        _mouse("click", round(click_point[0]), round(click_point[1]))
+        with frame_guard.bind(option_view,(action_regions.card_bounds(detected),),
+                              (detected["point"],),geometry=rect):
+            _mouse("click", round(click_point[0]), round(click_point[1]))
         # 2026-11-30 时延优化：从固定 sleep(0.35) 改用 wait_change 截帧，
         # 等画面真正变化再继续（装备落定/成装弹回）；没变化时兑底 0.35s。
         try:
@@ -6456,10 +6475,9 @@ def main(argv: list[str] | None = None) -> int:
                 temporary = Path(tempfile.mkdtemp()) / "click.png"
                 screenshot = capture_screen(temporary)
             try:
-                _, rect = view_rect(screenshot)
-                click_action(
-                    rect,
-                    normalized,
+                box, rect = view_rect(screenshot)
+                click_observed(
+                    open_view(screenshot, box), normalized.bbox, rect, normalized,
                     label,
                     args.execute,
                     None if offline else args.owner,

@@ -1,0 +1,107 @@
+"""Offline scene vote adapter for the actual automation screenshot path."""
+from __future__ import annotations
+
+from functools import lru_cache
+
+import cv2
+import numpy as np
+from scene_votes_shared import SceneVotes, classify_votes, BOARD_FEATURES
+
+from wanxiangqi.paths import ROOT
+BOARD_WAIT = "局内-棋盘阶段待确认"
+AUCTION_WAIT = "拍卖-阶段待确认"
+AUCTION_CURTAIN = "拍卖-切入动画"
+SCENE_WAIT = "局内-识别冲突"
+SELECTION = "局内-锦囊选择"
+WAIT_STATES = frozenset({BOARD_WAIT, AUCTION_WAIT, AUCTION_CURTAIN, SCENE_WAIT})
+
+
+@lru_cache(maxsize=1)
+def _detector():
+    bank = SceneVotes(ROOT / "config")
+    if not BOARD_FEATURES.issubset(bank.bank):
+        raise ValueError("缺少 Vision 棋盘裁切模板，请运行 tools/sync_scene_votes.py")
+    return bank
+
+
+def read_votes(view):
+    if view.width < 320 or view.height < 180:
+        return {}
+    image = cv2.cvtColor(np.asarray(view.convert("RGB")), cv2.COLOR_RGB2BGR)
+    work = _detector().score(image)
+    result = classify_votes(work)
+    result["scores"] = {key: round(value, 4) for key, value in work.items()}
+    return result
+
+
+def prep_vote_clear(vote):
+    """A visible phase button can remain behind an overlay. Require the lower HUD too."""
+    context = vote.get("board_context", {})
+    if vote.get("prep_controls_verified"):
+        return True
+    return (vote.get("family") == "preparation"
+            and vote.get("screen_id") in {"board_folded_start", "board_folded_ready"}
+            and context.get("confirmed")
+            and {"board_energy", "board_level"} <= set(context.get("matched", ())))
+
+
+def select_state(state, screen, rule, vote, *, ready_visible, auction_open_text, prep_exact_text=None):
+    """Return routing only. Never generate click coordinates or authorization."""
+    label = str(getattr(rule, "label", "") or "")
+    family = vote.get("family")
+    vetoes = set(vote.get("vetoes", ()))
+    if (screen is not None or state == "当前回合确认"
+            or (state.startswith("局内-") and state not in WAIT_STATES)
+            or state in {"局外","对局准备","结束"}
+            or label.startswith(("局外","对局准备","战斗结束"))):
+        return state, screen
+    if vote.get("reason") == "auction_preparation_conflict":
+        return SCENE_WAIT, None
+    if getattr(rule, "selection_kind", None) and family != "auction":
+        return SELECTION, None
+    if family == "auction" or state == "拍卖":
+        if (vote.get("transition") or label in {"拍卖完成","拍卖等待"}
+                or family in {"board","preparation"}):
+            return AUCTION_WAIT, None
+        if family == "auction" and vote.get("screen_id") == "auction_active":
+            return "拍卖", None
+        if family == "auction" and vote.get("layout") == "auction_theatre":
+            # Only localized phase-specific evidence can authorize dispatch;
+            # legacy templates, generic logos and card rows alone cannot.
+            if auction_open_text():
+                return "拍卖", None
+        elif not family and label == "拍卖-开启" and auction_open_text():
+            # OCR can confirm the legacy phase when the stage itself is obscured.
+            return "拍卖", None
+        return AUCTION_WAIT, None
+    if state == "强化选择":
+        return state, screen
+    if "spectator" in vetoes or "wait" in vetoes:
+        return BOARD_WAIT, None
+    if vetoes & {"battle_warning", "battle_stats"} and state != "战斗":
+        return BOARD_WAIT, None
+    if state == "战斗":
+        return state, screen
+    if family == "preparation":
+        # 单靠旧按钮模板不够。允许棋盘纹理和头像都失配的帧，但只在两个
+        # 底栏 HUD 同时在、无覆盖/战斗否决、且按钮 OCR 一致时确认。
+        hud=set(vote.get("board_context", {}).get("matched", ()))
+        if (not vetoes and prep_exact_text is not None
+                and {"board_energy", "board_level"} <= hud and prep_exact_text()):
+            vote["prep_controls_verified"]=True
+        return ("备战" if prep_vote_clear(vote) else BOARD_WAIT), None
+    if family == "board":
+        context = vote.get("board_context", {})
+        hud = set(context.get("matched", ()))
+        # A template miss does not erase a button we can read on this frame.
+        # Both lower HUD anchors and the board quorum are independent of its text.
+        if (not vetoes and context.get("confirmed")
+                and {"board_energy", "board_level"} <= hud
+                and prep_exact_text is not None and prep_exact_text()):
+            vote["prep_controls_verified"] = True
+            return "备战", None
+        if state == "备战" and not vetoes and ready_visible():
+            return state, screen
+        return BOARD_WAIT, None
+    return state, screen
+

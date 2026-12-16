@@ -6,6 +6,12 @@
 import os
 import threading
 import time
+from pathlib import Path
+
+try:
+    from wanxiangqi_timing import log_timing
+except ModuleNotFoundError:
+    log_timing = None
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOG = os.path.join(ROOT, "日志", "识别耗时.log")
@@ -15,6 +21,9 @@ _ENABLED = os.environ.get("WZXQ_RECOG_LOG", "1") != "0"
 
 def log(tag, seconds, note=""):
     if not _ENABLED:
+        return
+    if log_timing is not None:
+        log_timing(f"{tag} {seconds:.3f}s {note}".rstrip(), path=Path(LOG))
         return
     line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {tag} {seconds:.3f}s {note}".rstrip() + "\n"
     with _LOCK:

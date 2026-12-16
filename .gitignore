@@ -13,11 +13,17 @@ captures/
 # 日志、截图、训练/标注素材（仓库只保留能跑起来的最小部分）
 日志/
 新画面/
+logs/
+已识别画面_*/
+手标复核分类_*/
+相似分组_*/
 主要画面截图/
 画面当前状态确认/
 TestPic/
 自动化优化点/
-tests/
+tests/*
+!tests/test_shared_modules.py
+!tests/test_native_match_guard.py
 
 # 配置文件的本地备份
 config/*.bak-*

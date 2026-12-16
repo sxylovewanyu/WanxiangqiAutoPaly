@@ -61,6 +61,10 @@ def classify(view, allow_auction=True, auction_title=None):
     
     # ============ 判断优先级 ============
     
+    # 【优先级0】真正展开的右上伤害统计直接判为战斗
+    if battle_stats_visible(view):
+        return STATE_BATTLE
+
     # 【优先级1】强化选择（暗区大 + 三列卡牌）
     if not shop_page and (dark >= 0.28 and saturation >= 110 or _talent_columns(hsv)):
         # 排除拍卖
@@ -78,19 +82,8 @@ def classify(view, allow_auction=True, auction_title=None):
             if _auction_evidence(view, hsv, hint):
                 return STATE_AUCTION
     
-    # 【优先级3】战斗（备战席顶边下沉）
-    top = _bench_top(hsv)
-    if top is not None and top >= BENCH_BATTLE_TOP:
-        # 检查准备按钮（有按钮就是备战）
-        if _prep_button_visible(view):
-            return STATE_PREP
-        # 备战席空 → 备战
-        if _bench_cards_empty(hsv):
-            return STATE_PREP
-        return STATE_BATTLE
-    
-    # 【默认】备战
-    return STATE_PREP
+    # 已确认备战控件才判备战，否则等待。
+    return STATE_PREP if _prep_button_visible(view) else BOARD_WAIT
 ```
 
 ---
@@ -148,8 +141,8 @@ def _talent_names_readable(view) -> bool:
 
 ### 4. 战斗检测
 ```python
-def _bench_top(hsv) -> float | None:
-    # 备战席顶边位置（战斗时下沉到 0.845 以上）
+def battle_stats_visible(view) -> bool:
+    # 匹配右上展开面板的「战斗统计」标题，不看备战席卡牌大小。
     pass
 
 def _prep_button_visible(view) -> bool:
@@ -264,3 +257,13 @@ if result.data["is_match"]:
 | 强化选择检测 | ~120ms | 90% |
 | 战斗检测 | ~60ms | 94% |
 | **总耗时** | **~400ms** | **~94%** |
+
+### 执行动作前的目标区域验证
+
+动作以原始识别帧和该帧的归一化 XYXY 为依据。按钮用匹配或校准的完整按钮框，购买用实际商店槽位，备战席拖拽用该张卡的完整槽位，棋盘落点再校验目标格；装备图标用匹配框，竞价用读价所在新帧的完整出价按钮。不用标题文字框冒充整张牌，遮挡稳定缓存借来的旧牌名不作输入依据。
+
+真实鼠标或 ADB 输入只允许使用一次验证凭据。先冻结原图目标像素，再由独立截图工作者请求一张新帧；只取/比目标区域，不重跑 OCR、模板匹配或全图比较。桌面截图先请求目标包围框；ADB 装置获取画面后在内存裁目标，不为验证写 PNG。允许实机测得的小幅逐像素渲染波动，同时限制局部最大差和整体偏差；超限就取消。无对象框、坐标不在框内、新图超时、冲突、验证失败、已经用过的原帧一律不输入，交给常规循环重新识别。不允许用盲点空白或原始快捷键绕过。ADB 固定向下出售属于不指向第二个画面对象的手势，只校验被拖走的牌/棋子并限制释放轨迹；桌面不发无法验证的视口外出售。
+
+这项检查会增加一次取新画面的成本。ROI 比对本身很轻，但不得把截图传输耗时当成零，也不能声称已消除输入发送过程中外部画面的变化风险。
+
+对外接口：`verify_frames(old_frame, new_frame) -> bool`，只接收两个裁片；相似度为 0～100，严格 `> 60` 才通过。可用 `similarity_score(old_frame, new_frame)` 排查误拒绝。尺寸不同、空裁片返回不通过。评分同时约束目标局部最大像素变化及平均变化，避免大片相同背景掩盖换牌或价格变动。

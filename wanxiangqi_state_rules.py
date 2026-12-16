@@ -20,14 +20,15 @@ import re
 from functools import lru_cache
 from hashlib import sha256
 from dataclasses import dataclass, field
-from pathlib import Path
 
 import cv2
 import numpy as np
 from PIL import Image
+from wanxiangqi.geometry import LocatedPoint
 from wanxiangqi_timing import timed
 
-ROOT = Path(__file__).resolve().parent
+from wanxiangqi import login
+from wanxiangqi.paths import ROOT
 TEMPLATE_DIR = ROOT / "config" / "state_templates"
 AUCTION_RULE = ROOT / "config" / "auction_high.npz"
 MATCH_W, MATCH_H = 552, 345
@@ -74,6 +75,7 @@ class StateRuleResult:
     start_point: tuple[float, float] | None = None
     reward_next_point: tuple[float, float] | None = None
     exit_point: tuple[float, float] | None = None
+    watch_point: tuple[float, float] | None = None
     replay_point: tuple[float, float] | None = None
     match_start_point: tuple[float, float] | None = None
     match_confirm_point: tuple[float, float] | None = None
@@ -82,9 +84,15 @@ class StateRuleResult:
     high_scores: dict[str, float] = field(default_factory=dict)
     scores: dict[str, float] = field(default_factory=dict)
 
+    @property
+    def action_boxes(self):
+        return {name: point.bbox for name, point in vars(self).items()
+                if name.endswith("_point") and getattr(point,"bbox",None) is not None}
+
     def as_dict(self) -> dict[str, object]:
         return {
             "label": self.label,
+            "action_boxes": self.action_boxes,
             **({"match_start_point": self.match_start_point} if self.match_start_point is not None else {}),
             **({"match_confirm_point": self.match_confirm_point} if self.match_confirm_point is not None else {}),
             **({"reward_next_point": self.reward_next_point} if self.reward_next_point is not None else {}),
@@ -233,11 +241,10 @@ def _client_start_button_point(gray: np.ndarray) -> tuple[float, tuple[float, fl
     box_left = left + max_point[0]
     box_top = top + max_point[1]
     box_width, box_height = template.shape[1], template.shape[0]
-    center = (
-        (box_left + box_width / 2) / MATCH_W,
-        (box_top + box_height / 2) / MATCH_H,
+    return float(max_score), LocatedPoint.from_pixels(
+        (MATCH_W, MATCH_H),
+        (box_left, box_top, box_left + box_width, box_top + box_height),
     )
-    return float(max_score), center
 
 
 def _has_single_talent_preview(view: Image.Image) -> bool:
@@ -291,6 +298,14 @@ def _battle_panel_visible(view: Image.Image, panel: np.ndarray) -> bool:
     edges = _title_edges(np.asarray(region))
     similarity = cv2.matchTemplate(edges, panel, cv2.TM_CCOEFF_NORMED).max()
     return bool(similarity >= BATTLE_PANEL_THRESHOLD)
+
+
+def battle_stats_visible(view: Image.Image) -> bool:
+    """右上展开的「战斗统计」标题，不包括常驻顶栏图标。"""
+    if not (view.width >= 320 and view.height >= 180):
+        return False
+    panel = _load_panel()
+    return panel is not None and _battle_panel_visible(view, panel)
 
 
 # 备战/战斗的“稳定 UI”区域：顶栏、店牌区、锁/刷新、概率面板、准备/开战。
@@ -431,7 +446,7 @@ def _load_scene_anchors() -> dict[str, tuple[np.ndarray, tuple[int, int, int, in
                 key: (data[key], tuple(map(int, data[f"{key}_box"])))
                 for key in (
                     *(name for name, _ in _SCENE_ANCHORS.values()),
-                    "pregame_choice_title", "pregame_choice_icon", "pregame_choice_cancel", "choice_hero_1_foil", "choice_hero_2_foil", *_EQUIPMENT_TALENT_ANCHORS, *_RANK_BUTTON_KEYS, "reward_choose_title", "reward_next_button",
+                    "pregame_choice_title", "pregame_choice_icon", "pregame_choice_cancel", "choice_hero_1_foil", "choice_hero_2_foil", *_EQUIPMENT_TALENT_ANCHORS, *_RANK_BUTTON_KEYS, "reward_choose_title", "reward_next_button", "reward_next_alt_1", "reward_next_alt_2",
                     _MATCH_START_BUTTON, _MATCH_WAIT_TEXT, *_MATCH_CONFIRM_BUTTONS,
                     *_SETTLEMENT_KEYS, *_TOP_THREE_ANCHORS, *_SHOW_TIME_ANCHORS, *_POPUP_ANCHORS, "loading_bans", "home_controls", "home_start", *_RANKED_START_ANCHORS, *_ROUND_ANCHORS, *_PREP_CONFIRM_ANCHORS, *_SHOP_CARD_LOCKS, *_JINN_EFFECT_ANCHORS, *_JINN_TYPE_ANCHORS, *_HERO_FOOTERS, *(f"{key}_silver" for key in _HERO_FOOTERS), *_HERO_FOUR_FOOTERS, *_EFFECT_FOOTERS_ALT, *_EQUIPMENT_DETAILS, *_EQUIPMENT_FOOTERS, *(f"{key}_alt" for key in (*_EQUIPMENT_FOOTERS, *_HERO_FOOTERS)),
                 )
@@ -747,23 +762,13 @@ def _loading_lineup_score(gray: np.ndarray) -> float:
 
 
 def _popup_result(gray: np.ndarray) -> StateRuleResult | None:
-    anchors = _load_scene_anchors()
     for kind, label in _POPUP_LABELS.items():
         page_score, _ = _settlement_anchor(gray, f"{kind}_page")
-        close = anchors.get(f"{kind}_close")
-        if page_score < 0.80 or close is None:
+        if page_score < .80:
             continue
-        ref, (left, top, right, bottom) = close
-        x0, y0 = left - 5, top - 5
-        region = _title_edges(gray[y0:bottom + 5, x0:right + 5])
-        _, score, _, (x, y) = cv2.minMaxLoc(
-            cv2.matchTemplate(region, ref, cv2.TM_CCOEFF_NORMED)
-        )
-        if score >= 0.80:
-            width = right - left
-            height = bottom - top
-            point = ((x0 + x + width / 2) / MATCH_W,
-                     (y0 + y + height / 2) / MATCH_H)
+        match = _match_button(gray, f"{kind}_close", .80, pad_x=5, pad_y=5)
+        if match:
+            score, point = match
             return StateRuleResult(
                 label=label, score=round(min(page_score, score) * 100, 1),
                 close_point=point,
@@ -773,25 +778,17 @@ def _popup_result(gray: np.ndarray) -> StateRuleResult | None:
 
 def _ranked_start_result(view: Image.Image, gray: np.ndarray) -> StateRuleResult | None:
     tab, _ = _settlement_anchor(gray, "ranked_tab")
-    anchor = _load_scene_anchors().get("ranked_start")
-    if tab < 0.80 or anchor is None:
+    if tab < .80:
         return None
-    ref, (left, top, right, bottom) = anchor
-    x0, y0 = left - 8, top - 8
-    region = _title_edges(gray[y0:bottom + 8, x0:right + 8])
-    _, score, _, (x, y) = cv2.minMaxLoc(
-        cv2.matchTemplate(region, ref, cv2.TM_CCOEFF_NORMED)
-    )
-    if score < 0.80:
+    match = _start_control(gray, "ranked_start", "home_start")
+    if match is None:
         return None
-
+    score, point = match
     gold_v, _ = _settlement_anchor(gray, "ranked_gold_v")
     text = _band_text(view, (0.70, 0.607, 0.175, 0.04)).replace(" ", "").upper()
     rank_text = re.search(r"([一-龥]{2,8}[IVXⅠⅡⅢⅣⅤ]+)", text)
     progress = re.search(r"(\d+)[/／](\d+)", text)
     rank = "荣耀黄金V" if gold_v >= 0.90 else rank_text.group(1) if rank_text else None
-    point = ((x0 + x + ref.shape[1] / 2) / MATCH_W,
-             (y0 + y + ref.shape[0] / 2) / MATCH_H)
     return StateRuleResult(
         label=RANKED_START, score=round(min(tab, score) * 100, 1),
         start_point=point, rank=rank,
@@ -799,21 +796,21 @@ def _ranked_start_result(view: Image.Image, gray: np.ndarray) -> StateRuleResult
     )
 
 
+def _start_control(gray, primary, alternate):
+    """大厅和排位页均会出现两种开始按钮，页面身份由各自的独立控件确认。"""
+    return (_match_button(gray, primary, .80, pad_y=8)
+            or _match_button(gray, alternate, .80, pad_y=8))
+
+
 def _home_result(gray: np.ndarray) -> StateRuleResult | None:
     controls, _ = _settlement_anchor(gray, "home_controls")
-    anchor = _load_scene_anchors().get("home_start")
-    if controls < 0.75 or anchor is None:
+    if controls < .75:
         return None
-    ref, (left, top, right, bottom) = anchor
-    x0, y0 = left - 8, top - 8
-    region = _title_edges(gray[y0:bottom + 8, x0:right + 8])
-    _, score, _, (x, y) = cv2.minMaxLoc(
-        cv2.matchTemplate(region, ref, cv2.TM_CCOEFF_NORMED)
-    )
-    if score < 0.80:
+    # 两种大厅复用同一文案。只有大厅控件已确认，才在右下角匹配第二种字形。
+    match = _start_control(gray, "home_start", "ranked_start")
+    if match is None:
         return None
-    point = ((x0 + x + ref.shape[1] / 2) / MATCH_W,
-             (y0 + y + ref.shape[0] / 2) / MATCH_H)
+    score, point = match
     return StateRuleResult(label="局外-大厅-开始游戏",
                            score=round(min(controls, score) * 100, 1),
                            start_point=point)
@@ -822,23 +819,71 @@ def _home_result(gray: np.ndarray) -> StateRuleResult | None:
 def _scene_button_point(
     gray: np.ndarray, key: str, threshold: float, x_offset: float = 0.0
 ) -> tuple[float, float] | None:
+    match = _match_button(gray, key, threshold, x_offset=x_offset)
+    return match[1] if match else None
+
+
+def _match_button(gray, key, threshold, *, x_offset=0.0, pad_y=12, pad_x=8):
+    """在预期位置附近寻找完整模板，保留本帧得分和实际命中边界。"""
     anchor = _load_scene_anchors().get(key)
     if anchor is None:
         return None
     ref, (left, top, right, bottom) = anchor
-    x0, y0 = max(0, left - 8), max(0, top - 12)
-    region = _title_edges(gray[y0:bottom + 12, x0:right + 8])
+    x0, y0 = max(0, left - pad_x), max(0, top - pad_y)
+    region = _title_edges(gray[y0:bottom + pad_y, x0:right + pad_x])
     _, score, _, (x, y) = cv2.minMaxLoc(
         cv2.matchTemplate(region, ref, cv2.TM_CCOEFF_NORMED)
     )
     if score < threshold:
         return None
-    return ((x0 + x + ref.shape[1] / 2 + x_offset) / MATCH_W,
-            (y0 + y + ref.shape[0] / 2) / MATCH_H)
+    l,t=x0+x,y0+y
+    r,b=l+ref.shape[1],t+ref.shape[0]
+    return score, LocatedPoint.from_pixels((MATCH_W, MATCH_H), (l, t, r, b), x_offset=x_offset)
+
+
+@lru_cache(maxsize=1)
+def _paired_settlement_templates():
+    path = ROOT / "config/state_templates/settlement_controls.npz"
+    try:
+        with np.load(path, allow_pickle=False) as archive:
+            return {name:(archive[name],tuple(map(int,archive[name+"_bounds"])))
+                    for name in archive.files if not name.endswith("_bounds")}
+    except (OSError,KeyError,ValueError):
+        return {}
+
+
+def _paired_settlement_controls(view):
+    """Report two independently matched full buttons on the same visual row."""
+    templates = _paired_settlement_templates()
+    if not templates:
+        return None,None
+    gray=np.asarray(view.convert("L").resize((720,450),Image.Resampling.BOX))
+    matches={}
+    for name,(ref,(l,t,r,b)) in templates.items():
+        x0,y0=l-6,t-14
+        search=gray[y0:b+14,x0:r+6]
+        _,score,_,(x,y)=cv2.minMaxLoc(cv2.matchTemplate(search,ref,cv2.TM_CCOEFF_NORMED))
+        l,t=x+x0,y+y0
+        r,b=l+ref.shape[1],t+ref.shape[0]
+        box=(l/720,t/450,r/720,b/450)
+        matches[name]=(score,LocatedPoint(((l+r)/1440,(t+b)/900),box))
+    watch_score,watch=matches["watch"]
+    score,leave=max((match for key,match in matches.items() if key != "watch"),
+                    key=lambda item:item[0])
+    if watch_score>=.86 and score>=.78 and abs(watch[1]-leave[1]) <= .012:
+        return leave,watch
+    return None,None
 
 
 def judge(view: Image.Image) -> StateRuleResult:
     result = _judge(view)
+    if result.label == "局外-翻奖励卡" and result.reward_next_point is None:
+        gray = np.asarray(view.convert("L").resize((MATCH_W, MATCH_H), Image.BOX), dtype=np.int16)
+        for key in ("reward_next_button", "reward_next_alt_1", "reward_next_alt_2"):
+            point = _scene_button_point(gray, key, 0.78)
+            if point is not None:
+                result.reward_next_point = point
+                break
     if result.label == "未识别":
         gray = np.asarray(view.convert("L").resize((MATCH_W, MATCH_H), Image.BOX), dtype=np.int16)
         title = _settlement_anchor(gray, "pregame_choice_title")[0]
@@ -848,13 +893,24 @@ def judge(view: Image.Image) -> StateRuleResult:
         if evidence >= 0.83:
             result.label = PREGAME_CHARACTER_CHOICE
             result.score = round(100 * evidence, 1)
-    if result.label in (TOP_THREE_SETTLEMENT, _RANKING_LABEL, *_MATCH_ROOM_LABELS, _MATCH_SUCCESS):
+    settlement_labels = (TOP_THREE_SETTLEMENT, "局外-结算选择",
+                         "战斗结束-显示排名", "战斗结束-等其他玩家")
+    if result.label in (*settlement_labels, _RANKING_LABEL, *_MATCH_ROOM_LABELS, _MATCH_SUCCESS):
         gray = np.asarray(view.convert("L").resize((MATCH_W, MATCH_H), Image.BOX), dtype=np.int16)
-        if result.label == TOP_THREE_SETTLEMENT:
-            result.exit_point = (
-                _scene_button_point(gray, "top_three_exit", 0.78, x_offset=2.5)
-                or _scene_button_point(gray, "top_three_exit_single", 0.82)
-            )
+        if result.label in settlement_labels:
+            paired_exit,paired_watch = _paired_settlement_controls(view)
+            if paired_exit is not None:
+                result.exit_point,result.watch_point=paired_exit,paired_watch
+                return result
+            result.watch_point = _scene_button_point(gray, "top_three_watch", 0.82)
+            paired_exit = _scene_button_point(gray, "top_three_exit", 0.78, x_offset=2.5)
+            # In generic settlement layouts, confirm the matched left button
+            # with the independent watch button at the same height.
+            if (result.label == TOP_THREE_SETTLEMENT or
+                (paired_exit and result.watch_point and abs(paired_exit[1]-result.watch_point[1])<.025)):
+                result.exit_point = paired_exit
+            if result.exit_point is None and result.watch_point is None:
+                result.exit_point = _scene_button_point(gray,"top_three_exit_single",0.84)
         elif result.label == _RANKING_LABEL:
             result.replay_point = _scene_button_point(gray, "ranking_again", 0.75)
         elif result.label in _MATCH_ROOM_LABELS:
@@ -949,6 +1005,15 @@ def _judge(view: Image.Image) -> StateRuleResult:
         if special_effect is not None
         else 0.0
     )
+    if login.loading(view):
+        return StateRuleResult(label=login.LOADING, score=100.0)
+    entry = login.locate(gray)
+    if entry is not None:
+        score, (l, t, r, b) = entry
+        return StateRuleResult(
+            label=login.LABEL, score=round(score * 100, 1),
+            start_point=LocatedPoint.from_pixels((MATCH_W, MATCH_H), (l, t, r, b)),
+        )
     if float(gray.mean()) < 40.0 and modal_score < SPECIAL_EFFECT_MODAL_THRESHOLD:
         # 游戏启动/匹配/结算转场常是暗色动态背景。原特殊效果模板覆盖整屏，
         # 仅凭背景会误认；没有中央弹窗时按开局加载等待，不触发局外点击。

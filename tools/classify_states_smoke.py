@@ -1,13 +1,30 @@
-import glob, os, sys, time
-from PIL import Image
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import wanxiangqi_state_rules as wsr
+"""从动作截图中每隔 300 帧抽取一张，检查页面分类结果与耗时。"""
+import sys
+from pathlib import Path
+from time import perf_counter
 
-fs = sorted(glob.glob('/Users/sun/workspace/AotolayWanxiangqi/日志/动作截图/2026-12-12/*.jpg'))[::300][:10]
-t0 = time.time()
-for f in fs:
-    im = Image.open(f).convert('RGB')
-    t1 = time.time()
-    r = wsr.judge(im)
-    print(f'{os.path.basename(f)} -> {r.label} (score={r.score:.1f}, state={r.state}, shop={r.shop_open}) {time.time()-t1:.3f}s')
-print(f'avg {(time.time()-t0)/len(fs):.3f}s/帧')
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from wanxiangqi.samples import input_frames
+from wanxiangqi_env import ensure_dependencies
+
+
+def main() -> None:
+    _, frames = input_frames(())
+    ensure_dependencies()
+    from PIL import Image
+    from wanxiangqi_state_rules import judge
+
+    sample = frames[::300][:10]
+    start = perf_counter()
+    for path in sample:
+        with Image.open(path) as source:
+            image = source.convert("RGB")
+        before = perf_counter()
+        result = judge(image)
+        print(f"{path.name} -> {result.label} (score={result.score:.1f}, "
+              f"state={result.state}, shop={result.shop_open}) {perf_counter()-before:.3f}s")
+    print(f"avg {(perf_counter()-start)/len(sample):.3f}s/帧")
+
+
+if __name__ == "__main__":
+    main()

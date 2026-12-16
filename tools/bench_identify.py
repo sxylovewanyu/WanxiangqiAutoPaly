@@ -5,7 +5,7 @@
   2) 按布局规则裁切每张卡牌（秘技盒151+间隙33+等宽148+右卡155；n>=10 折叠压缩）
   3) 每卡固定位置切名字区域：卡内固定盒 x[12,143] y[0.82h,0.98h]；若卡宽<盒终点(折叠)，终点钳到卡宽
   4) 名字模板拟合（top>=0.75 且 边距>=0.03 采信）
-  5) 低分回落卡牌拟合（秘技模板 → 备战席卡面模板 → 兼容识别）
+  5) 低分走专项实拍名条 + 卡图、精确 OCR，再回落原卡面识别
 输出：识别出的卡牌数组 [{index, name, score, method, bbox_xyxy_normalized, bbox_xywh_normalized, name_bbox_xyxy_normalized}]
 用法：python3 tools/bench_identify.py <图片> [--out out.json]
 """
@@ -30,6 +30,7 @@ except ImportError:
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT))
+import wanxiangqi_special_cards as special
 
 W, H = 2048, 1281
 SKILL_BOX, SKILL_GAP, PEEK, FULL = 151, 33, 148, 155
@@ -39,7 +40,6 @@ YBAND = {'skill': (1137, 1281), 'plain': (1140, 1279)}
 
 SHOP_DIR = PROJECT / '图鉴' / '拟合用' / '商店拟合用'
 TEMPLATE_DIR = PROJECT / '图鉴' / '识别模板'
-SKILL_TPL_DIR = SHOP_DIR / '技能卡模板'
 
 # ---------- 布局：卡牌盒 ----------
 def boxes_for(skill, n, *, crop_left=None):
@@ -166,6 +166,12 @@ def name_mat():
         if canvas is not None:
             rows.append(abin_vec(canvas))
             names.append(name)
+    # 实机复印机的名条与安琪拉近似，旧图鉴只有超级复印机。
+    copier = PROJECT / "config/state_templates/bench_copier.png"
+    if copier.is_file():
+        with Image.open(copier) as image:
+            rows.append(abin_vec(text_canvas(image)))
+            names.append("复印机")
     return np.stack(rows).astype(np.float32), names
 
 
@@ -197,6 +203,61 @@ def name_fit_many(strips):
     return matches
 
 
+@lru_cache(maxsize=1)
+def _special_bench_bank():
+    return special.bench_bank(text_canvas, abin_vec)
+
+
+def _special_bench_match(im, boxes, y0, y1, strips, name_matches, skill):
+    """Supplement weak legacy slots; keep strong unrelated cards unchanged."""
+    needed = {}
+    strong = {}
+    name_hints = {}
+    collision = {"古币", "破损古币", "精致古币", "古币多多", "镜像", "无穷镜像", "万镜"}
+    for i, ((x0,x1), strip, match) in enumerate(zip(boxes,strips,name_matches)):
+        is_special_slot = skill and i == 0
+        legacy_name,legacy_score,_ = match
+        # The dedicated skill slot is not proof of any particular chessmaster.
+        if not is_special_slot and _confident_name(match) and legacy_name not in collision:
+            continue
+        if strip.width < 53:
+            continue
+        card=im.crop((x0,y0,x1,y1))
+        a0 = y0+round((y1-y0)*.79)
+        a1 = min(im.height,y1+2)
+        alt=im.crop((x0+5,a0,x1-3,a1))
+        if alt.width<=0 or alt.height<=0:continue
+        picks=special.bench_scores(card,(strip,alt),_special_bench_bank(),text_canvas,abin_vec)
+        if not picks:
+            if is_special_slot or not _confident_name(match):
+                needed[i]=alt
+                name_hints[i]={}
+            continue
+        r, score, art_score, method=picks[0]
+        if method=="实机名条+卡图" and (r["name"]!="无穷镜像" or is_special_slot):
+            strong[i]=(r,score,method)
+            continue
+        if is_special_slot or (not _confident_name(match) and score>=.62) or (
+            legacy_name in collision and r["name"]!=legacy_name and score>=max(.72,legacy_score+.035)
+        ):
+            needed[i]=alt
+            name_hints[i]={q[0]["key"]:q[1] for q in picks}
+    if needed:
+        import wanxiangqi_actions as wa
+        try:
+            verified=special.localized_ocr(dict(list(needed.items())[:5]),wa.read_visible_texts)
+        except (OSError,ValueError,KeyError,RuntimeError):
+            verified={}
+        for i,row in verified.items():
+            has_real_reference = bool(row["bench"])
+            if (row["key"] in name_hints[i] or has_real_reference
+                    or (skill and i==0 and row.get("player_id"))):
+                if row["name"] == "无穷镜像" and not (skill and i==0):
+                    continue
+                strong[i]=(row, max(.80,name_hints[i].get(row["key"],0)), "专项精确OCR")
+    return strong
+
+
 def name_fit(strip):
     return name_fit_many([strip])[0]
 
@@ -216,16 +277,6 @@ def rec():
         spec.loader.exec_module(mod)
         _RECOG = mod.ShopCardRecognizer()
     return _RECOG
-
-_SKILL = None
-def skill_tpls():
-    global _SKILL
-    if _SKILL is None:
-        _SKILL = []
-        for p in sorted(SKILL_TPL_DIR.glob('*.png')):
-            a = np.asarray(Image.open(p).convert('L').resize((32, 48)), dtype=np.float64)
-            _SKILL.append((a - a.mean()) / (a.std() + 1e-6))
-    return _SKILL
 
 def _art_vec(image):
     rgb = image.convert('RGB')
@@ -261,6 +312,33 @@ _CARD_MATCHES_LOCK = Lock()
 _FALLBACK_WORKERS = ThreadPoolExecutor(max_workers=4)
 
 
+
+def warm_reference_data(shared_recognizer=None):
+    """Warm stable template banks off the round's critical path."""
+    global _RECOG
+    if shared_recognizer is not None:
+        with _SIFT_LOCK:
+            if _RECOG is None:
+                _RECOG = shared_recognizer
+    judge_mod()
+    name_mat()
+    _special_bench_bank()
+    from tools import bench_dense_names
+    widths = {name_box(r-l, 139)[2]-NAME_X0
+              for skill in (False,True) for count in (13,14)
+              for l,r in boxes_for(skill,count)}
+    bench_dense_names.warm(bench_templates, widths)
+    for width in (FULL, PEEK, SKILL_BOX):
+        _art_mat(width)
+    import wanxiangqi_art as art
+    # 模板匹配失败才会走图鉴和装备回退，却最容易把首张帧卡住。
+    art._atlas(include_talent=True)
+    art._awakened_atlas()
+    art._equipment_icons()
+    with _SIFT_LOCK:
+        # 后台等待同一个 SIFT 实例加载完；不让备战线程首次重建。
+        rec()._ensure_sift()
+
 def card_fit_many(cards):
     matches = [None] * len(cards)
     pending = {}
@@ -276,16 +354,9 @@ def card_fit_many(cards):
             matches[i] = cached
 
     by_width = {}
-    skill = skill_tpls()
     for key, indices in pending.items():
         i = indices[0]
         card = cards[i]
-        if skill:
-            gray = np.asarray(card.convert('L').resize((32, 48)), dtype=np.float64)
-            normalized = (gray - gray.mean()) / (gray.std() + 1e-6)
-            if max(float((normalized * tpl).mean()) for tpl in skill) > 0.5:
-                matches[i] = ('无穷镜像', 1.0, '秘技模板')
-                continue
         by_width.setdefault(card.width, []).append((i, _art_vec(card)))
     for width, queries in by_width.items():
         matrix, names = _art_mat(width)
@@ -365,6 +436,18 @@ def judge_mod():
 _LAST_BENCH = None
 
 
+def _disabled_mirror(image, box):
+    """禁用镜像的插图黑白，左上保留红色禁用标记，不能按英雄卡图回退。"""
+    x,y,r,b = box
+    if r-x < 60 or b-y < 100:
+        return False
+    card = np.asarray(image.crop(box), dtype=np.int16)
+    art = card[38:100,9:-8]
+    badge = card[:36,:40]
+    red = (badge[:,:,0] - badge[:,:,1] > 35) & (badge[:,:,0] - badge[:,:,2] > 25)
+    return np.mean(np.ptp(art,axis=2) < 12) > .94 and red.sum() > 35
+
+
 def identify_pil(im, image_name='', *, action_epoch=None):
     """直接吃 PIL 图片的常驻入口（不走临时文件）。"""
     _t0 = time.perf_counter()
@@ -391,32 +474,76 @@ def identify_pil(im, image_name='', *, action_epoch=None):
         im.crop((x0 + nx0, y0 + ny0, min(x0 + nx1, x1), y0 + ny1))
         for (x0, x1), (nx0, ny0, nx1, ny1) in zip(boxes, name_boxes)
     ]
-    name_matches = name_fit_many(strips)
+    dense = n > 12
+    if dense:
+        from tools import bench_dense_names
+        dense_strips = strips
+        if skill:
+            # With a secret slot, live normal-card captions sit ~3 reference pixels higher.
+            dense_strips = [im.crop((x0+nx0, y0+ny0-3, min(x0+nx1,x1), y0+ny1-3))
+                           if i else strips[0]
+                           for i,((x0,x1),(nx0,ny0,nx1,ny1)) in enumerate(zip(boxes,name_boxes))]
+        dense_matches = [bench_dense_names.match(strip, bench_templates, skill_layout=skill)
+                         if not (skill and i==0) else (None,0.0,"无")
+                         for i,strip in enumerate(dense_strips)]
+        # Confirmed normal names need no legacy art fallback. Preserve the dedicated
+        # secret slot and the existing special-card name+art / exact-OCR paths.
+        name_matches = [(name,max(score,.75),0.0) if name else (None,0.0,0.0)
+                        for name,score,_ in dense_matches]
+    else:
+        name_matches = name_fit_many(strips)
+    specialized = _special_bench_match(im, boxes, y0, y1, strips, name_matches, skill)
     fallback = {}
     out = []
     for i, ((x0, x1), (nx0, ny0, nx1, ny1), (name, score, score2)) in enumerate(
         zip(boxes, name_boxes, name_matches), 1
     ):
-        confident = _confident_name((name, score, score2))
+        special_match = specialized.get(i-1)
+        confirmed_skill = skill and i == 1
+        if dense:
+            name, score, dense_method = dense_matches[i-1]
+            if special_match and name and special_match[0]["name"] != name:
+                # Independent strong disagreement is not enough evidence for a live action.
+                special_match = None
+                name = None
+            confident = bool(special_match or name)
+        else:
+            confident = bool(special_match) or (not confirmed_skill and _confident_name((name, score, score2)))
+        if special_match:
+            row, score, special_method = special_match
+            name = row['name']
         if crop_archive is not None or not confident:
             card = im.crop((x0, y0, x1, y1))
             if crop_archive is not None:
                 crop_archive.save(card, 'b', name)
-            if not confident:
+            if not confident and not confirmed_skill and not dense:
                 fallback[i - 1] = card
-        method = '名条' if confident else '无'
+        if not confident:
+            name = '未识别'
+        method = special_method if special_match else (dense_method if dense else '名条') if confident else '无'
+        row = special_match[0] if special_match else special.exact(name, 'bench')
+        name_shift = -3 if dense and skill and not confirmed_skill and not special_match else 0
         out.append({
             'index': i,
             'name': name,
             'score': round(score, 3),
             'method': method,
+            'special_card': special.public_meta(row) if row else None,
             'bbox_xyxy_normalized': [round(x0 / W, 6), round(y0 / H, 6), round(x1 / W, 6), round(y1 / H, 6)],
             'bbox_xywh_normalized': [round(x0 / W, 6), round(y0 / H, 6), round((x1 - x0) / W, 6), round((y1 - y0) / H, 6)],
-            'name_bbox_xyxy_normalized': [round((x0 + nx0) / W, 6), round((y0 + ny0) / H, 6),
-                                          round(min(x0 + nx1, x1) / W, 6), round((y0 + ny1) / H, 6)],
+            'name_bbox_xyxy_normalized': [round((x0 + nx0) / W, 6), round((y0 + ny0 + name_shift) / H, 6),
+                                          round(min(x0 + nx1, x1) / W, 6), round((y0 + ny1 + name_shift) / H, 6)],
         })
-    for index, (name, score, method) in zip(fallback, card_fit_many(list(fallback.values()))):
-        out[index].update(name=name, score=round(score, 3), method=method)
+    fallback_matches = card_fit_many(list(fallback.values())) if fallback else ()
+    for index, (name, score, method) in zip(fallback, fallback_matches):
+        row = special.exact(name,'bench')
+        out[index].update(name=name, score=round(score, 3), method=method,
+                          special_card=special.public_meta(row) if row else None)
+    for item,(left,right) in zip(out,boxes):
+        if _disabled_mirror(im,(left,y0,right,y1)):
+            row = special.exact("镜像","bench")
+            item.update(name="镜像", method="禁用镜像", disabled=True,
+                        special_card=special.public_meta(row) if row else None)
     meta = {'image': str(image_name), 'slot_count': n, 'skill_present': skill, 'cards': out}
     if recog_log is not None:
         recog_log.log('bench_identify', time.perf_counter() - _t0,

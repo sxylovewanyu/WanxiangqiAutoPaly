@@ -1,0 +1,149 @@
+[
+  {
+    "crop": "实机备战席/085022_备战席.png",
+    "source": "日志/动作截图/2026-12-16/085022_0095_前_拖拽-古币-950-765-558-465-使用.jpg",
+    "source_sha256": "45d941099e4e9ca587673bc89be6e77fef790c19529364e5389a4a5fb2cfc24b",
+    "image_wh": [
+      2206,
+      1380
+    ],
+    "roi_xyxy": [
+      0.135,
+      0.87,
+      0.91,
+      1
+    ],
+    "label_hints": [
+      {
+        "name": "镜像",
+        "relative_label_left": 0.2442,
+        "relative_label_width": 0.0233
+      },
+      {
+        "name": "镜像",
+        "relative_label_left": 0.3372,
+        "relative_label_width": 0.0233
+      },
+      {
+        "name": "镜像",
+        "relative_label_left": 0.4317,
+        "relative_label_width": 0.0233
+      },
+      {
+        "name": "古币",
+        "relative_label_left": 0.7108,
+        "relative_label_width": 0.0233
+      }
+    ],
+    "verification": "OCR标题实测；未标单牌边界，未确认游戏内部ID"
+  },
+  {
+    "crop": "实机备战席/085226_备战席.png",
+    "source": "日志/动作截图/2026-12-16/085226_0123_前_拖拽-古币-1111-765-558-465-使用.jpg",
+    "source_sha256": "c14d9ef78497d6a7a9436183b0e55aa9fe25b3e455677f9c0c79f171fd373f08",
+    "image_wh": [
+      2206,
+      1380
+    ],
+    "roi_xyxy": [
+      0.135,
+      0.87,
+      0.91,
+      1
+    ],
+    "label_hints": [
+      {
+        "name": "镜像",
+        "relative_label_left": 0.1831,
+        "relative_label_width": 0.0233
+      },
+      {
+        "name": "镜像",
+        "relative_label_left": 0.2733,
+        "relative_label_width": 0.0233
+      },
+      {
+        "name": "镜像",
+        "relative_label_left": 0.3648,
+        "relative_label_width": 0.0203
+      },
+      {
+        "name": "镜像",
+        "relative_label_left": 0.452,
+        "relative_label_width": 0.0233
+      },
+      {
+        "name": "古币",
+        "relative_label_left": 0.8997,
+        "relative_label_width": 0.0218
+      }
+    ],
+    "verification": "OCR标题实测；未标单牌边界，未确认游戏内部ID"
+  },
+  {
+    "crop": "实机备战席/012923_备战席.png",
+    "source": "日志/动作截图/2026-12-16/012923_0005_前_拖拽-无穷镜像-972-1297-1103-904-使用.jpg",
+    "source_sha256": "4f7669ebfd582576b14faa29fcd34e9c850569b83f8e41a9b528396718e95d2f",
+    "image_wh": [
+      2206,
+      1380
+    ],
+    "roi_xyxy": [
+      0.135,
+      0.87,
+      0.91,
+      1
+    ],
+    "label_hints": [
+      {
+        "name": "无穷镜像",
+        "relative_label_left": 0.343,
+        "relative_label_width": 0.0466
+      },
+      {
+        "name": "镜像",
+        "relative_label_left": 0.4695,
+        "relative_label_width": 0.0218
+      }
+    ],
+    "verification": "OCR标题实测；未标单牌边界，未确认游戏内部ID"
+  },
+  {
+    "crop": "实机备战席/013146_备战席.png",
+    "source": "日志/动作截图/2026-12-16/013146_0066_前_拖拽-无穷镜像-653-1297-1103-904-使用.jpg",
+    "source_sha256": "30947a49bbfc645ae0c024e9a08c88cb4e09f53aed6633c2548d4b5d289ebb2c",
+    "image_wh": [
+      2206,
+      1380
+    ],
+    "roi_xyxy": [
+      0.135,
+      0.87,
+      0.91,
+      1
+    ],
+    "label_hints": [
+      {
+        "name": "无穷镜像",
+        "relative_label_left": 0.157,
+        "relative_label_width": 0.0451
+      },
+      {
+        "name": "镜像",
+        "relative_label_left": 0.2834,
+        "relative_label_width": 0.0218
+      },
+      {
+        "name": "镜像",
+        "relative_label_left": 0.3765,
+        "relative_label_width": 0.0218
+      },
+      {
+        "name": "镜像",
+        "relative_label_left": 0.4695,
+        "relative_label_width": 0.0218
+      }
+    ],
+    "verification": "OCR标题实测；未标单牌边界，未确认游戏内部ID"
+  }
+]

@@ -20,6 +20,11 @@ class PageState(Enum):
     PREP = "备战"
     BATTLE = "战斗"
     AUCTION = "拍卖"
+    AUCTION_WAIT = "拍卖-阶段待确认"
+    AUCTION_CURTAIN = "拍卖-切入动画"
+    BOARD_WAIT = "局内-棋盘阶段待确认"
+    SCENE_WAIT = "局内-识别冲突"
+    SELECTION = "局内-锦囊选择"
     TALENT = "强化选择"
     SHOP_OPEN = "商店展开"
     SHOP_CLOSED = "商店折叠"
@@ -191,7 +196,6 @@ class StateDetector:
         "shop_refresh_circle": 0.3,  # 圆形刷新按钮检测阈值
         "auction_saturation": 120,    # 拍卖饱和度阈值
         "talent_dark_ratio": 0.28,    # 强化选择暗区占比阈值
-        "battle_bench_top": 0.845,    # 战斗备战席顶边阈值
         "confidence_threshold": 0.7,  # 置信度阈值
     }
 
@@ -269,7 +273,7 @@ class StateDetector:
         ]
         features["dark_ratio"] = float((cards_roi < 30).mean())
 
-        # 4. 备战席顶边(战斗检测)
+        # 4. 备战席顶边（仅记录）
         features["bench_top"] = self._detect_bench_top(hsv)
 
         # 5. 备战席是否为空
@@ -319,22 +323,7 @@ class StateDetector:
         if auction_score > 0:
             scores[PageState.AUCTION] = min(0.95, auction_score)
 
-        # ============ 战斗 ============
-        battle_score = 0.0
-        if features["bench_top"] is not None:
-            if features["bench_top"] >= self.THRESHOLDS["battle_bench_top"]:
-                battle_score += 0.5
-                # 检查准备按钮(有按钮就是备战)
-                if features["prep_button"]:
-                    battle_score = 0.0
-                    scores[PageState.PREP] = 0.9
-                # 备战席空 → 备战
-                elif features["bench_empty"]:
-                    battle_score = 0.0
-                    scores[PageState.PREP] = 0.85
-        if battle_score > 0:
-            scores[PageState.BATTLE] = battle_score
-
+        # 不用备战席高度/空席判断开战；实际诊断走 read_frame_state。
         # ============ 备战(默认) ============
         if PageState.PREP not in scores:
             scores[PageState.PREP] = 0.7
@@ -443,36 +432,32 @@ class StateDetector:
         Returns:
             StateResult: 状态识别结果(包含游戏数据)
         """
-        # 优先使用现有的 detect_state 逻辑(更准确)
+        # 使用与自动化循环相同的逐帧判断，避免局内阶段待确认时
+        # API 的历史状态把它又报成可操作的备战/拍卖。
         try:
-            from wanxiangqi_strategy import classify, read_round, _outside_readings
+            from wanxiangqi_strategy import read_frame_state
+            import wanxiangqi_scene_bridge as scene_bridge
+            import wanxiangqi_state_rules as state_rules
 
-            rounds = read_round(view)
-
-            if rounds is not None:
-                # 局内状态
-                state_str = classify(view, allow_auction=False)
-                state_type = "ingame"
-                confidence = 0.95
-                features = {"round_number": rounds}
-            else:
-                # 局外状态
-                screen, readings = _outside_readings(view)
-                if screen is not None:
-                    # 使用 screen["name"] 而不是 screen["state"]
-                    # screen["state"] 只是 "局外",screen["name"] 才是具体状态
-                    state_str = str(screen.get("name", screen.get("state", "未知")))
-                    state_type = "outside"
-                    confidence = 0.95
-                    features = {"screen": screen}
-                else:
-                    state_str = "未知"
-                    state_type = "unknown"
-                    confidence = 0.5
-                    features = {}
-
-            # 映射到 PageState
+            vote = scene_bridge.read_votes(view)
+            rule = state_rules.judge(view)
+            rounds, route, screen = read_frame_state(view, rule, vote=vote)
+            state_str = str(screen.get("name", route)) if screen else route
             state = self._map_to_page_state(state_str)
+            if screen and state is PageState.UNKNOWN:
+                state = self._map_to_page_state(route)
+            confidence = min(1.0, max(0.0, float(rule.score) / 100))
+            features = {
+                "round_number": rounds,
+                "route": route,
+                "visual_family": vote.get("family"),
+                "visual_transition": vote.get("transition"),
+                "board_context": vote.get("board_context", {}),
+                "battle_stats_verified": bool(vote.get("battle_stats_verified")),
+                "wait_only": route in scene_bridge.WAIT_STATES,
+            }
+            if screen is not None:
+                features["screen"] = screen
 
             # 提取游戏数据
             data = {}
@@ -489,9 +474,9 @@ class StateDetector:
             )
 
         except Exception as e:
-            # 降级到特征检测
-            features = self._extract_features(view)
-            state, confidence = self._classify(features, view)
+            # 缺模板或读图异常时，API 不返回可能被误用的可操作阶段。
+            features = {"wait_only": True, "recognition_error": type(e).__name__}
+            state, confidence = PageState.UNKNOWN, 0.0
 
             result = StateResult(
                 state=state,
@@ -502,7 +487,7 @@ class StateDetector:
             )
 
         # 多帧验证
-        if use_history:
+        if use_history and not result.features.get("wait_only"):
             result = self._verify_with_history(result)
 
         # 记录历史
@@ -519,6 +504,11 @@ class StateDetector:
             "备战": PageState.PREP,
             "战斗": PageState.BATTLE,
             "拍卖": PageState.AUCTION,
+            "拍卖-阶段待确认": PageState.AUCTION_WAIT,
+            "拍卖-切入动画": PageState.AUCTION_CURTAIN,
+            "局内-棋盘阶段待确认": PageState.BOARD_WAIT,
+            "局内-识别冲突": PageState.SCENE_WAIT,
+            "局内-锦囊选择": PageState.SELECTION,
             "强化选择": PageState.TALENT,
             "商店展开": PageState.SHOP_OPEN,
             "商店折叠": PageState.SHOP_CLOSED,

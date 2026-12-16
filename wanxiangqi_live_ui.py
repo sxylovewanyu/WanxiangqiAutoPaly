@@ -1,0 +1,149 @@
+
+"""Slot-local foreground recognizers validated on the in-game practice drawer."""
+from functools import lru_cache
+from wanxiangqi.paths import ROOT as PROJECT_ROOT
+import cv2
+import numpy as np
+from wanxiangqi.geometry import LocatedPoint
+
+# Canonical 720x450; exclude changing portraits, game timer, and player data.
+BOXES = {"close": (18,4,66,28), "tabs": (15,35,48,166), "title": (154,7,198,26)}
+AUCTION_BOXES = {"left": (6,211,110,237), "right": (607,211,718,237),
+                 "crest": (315,173,405,240)}
+UPGRADE_PANEL_BOXES = {"icon": (184,127,252,197), "title": (181,195,250,216),
+                       "track": (14,122,35,350)}
+TALENT_DETAIL_BOXES = {"track": (16,118,33,350), "icon": (172,120,263,192),
+                       "title": (196,209,246,234)}
+BATTERY_DETAIL_BOXES = {'track': (16, 118, 33, 350), 'icon': (178, 127, 251, 195), 'title': (190, 215, 247, 237)}
+PROTECTION_BOXES = {"body":(207,196,509,225), "x":(499,122,535,151),
+                     "buttons":(194,268,525,302)}
+ROOT = PROJECT_ROOT / "config/live_ui"
+
+def gray_scene(view):
+    src = np.asarray(view.convert("L"))
+    return cv2.resize(src,(720,450),interpolation=cv2.INTER_AREA)
+
+GROUPS = {"lineup": BOXES, "auction": AUCTION_BOXES, "upgrade_panel": UPGRADE_PANEL_BOXES, "protection": PROTECTION_BOXES, "talent_detail": TALENT_DETAIL_BOXES, "battery_detail": BATTERY_DETAIL_BOXES}
+
+GROUPS.update({'gem_detail': {'track': (16, 118, 33, 350), 'icon': (178, 131, 255, 199), 'title': (188, 212, 248, 235)}, 'large_battery_detail': {'track': (16, 118, 33, 350), 'icon': (174, 130, 257, 196), 'title': (185, 214, 255, 237)}, 'mystery_detail': {'track': (16, 118, 33, 350), 'icon': (175, 129, 259, 195), 'title': (190, 214, 248, 237)}})
+
+GROUPS["left_card_shell"] = {'rail': (16, 118, 33, 350), 'corner': (145, 104, 166, 125), 'base': (146, 293, 288, 309), 'right_edge': (276, 113, 294, 306), 'footer': (209, 286, 229, 304)}
+
+GROUPS["left_equipment_shell"] = {'rail': (16, 118, 33, 350), 'badge': (153, 114, 180, 143), 'footer': (151, 290, 285, 307), 'corner': (146, 106, 168, 132)}
+
+GROUPS["upper_five_cards"] = {'bl': (9, 188, 27, 207), 'br': (695, 190, 712, 209), 'seam1': (147, 5, 157, 38), 'seam2': (286, 5, 295, 24), 'seam3': (424, 5, 435, 27), 'seam4': (560, 5, 575, 26), 'hud': (656, 342, 682, 367)}
+
+GROUPS["hero_inspect_prep"] = {'follow': (67, 317, 157, 343), 'card_bottom': (26, 185, 165, 205), 'bars': (30, 213, 129, 235), 'rank_strip': (28, 229, 161, 252)}
+
+GROUPS["hero_inspect_battle"] = {'follow': (67, 317, 157, 343), 'card_bottom': (26, 185, 165, 205), 'bars': (30, 213, 129, 235), 'rank_strip': (28, 229, 161, 252)}
+
+@lru_cache(maxsize=len(GROUPS))
+def templates(group):
+    boxes = GROUPS[group]
+    return {name:cv2.imread(str(ROOT / f"{group}_{name}.png"),cv2.IMREAD_GRAYSCALE)
+            for name in boxes}
+
+def _score(view, group, work=None):
+    if view.width < 320 or view.height < 180 or not 1.5 <= view.width/view.height <= 1.72:
+        return {},{}
+    if work is None:
+        work = gray_scene(view)
+    scores,points = {},{}
+    boxes = GROUPS[group]
+    for name,(x,y,X,Y) in boxes.items():
+        templ=templates(group)[name]
+        if templ is None:
+            return {},{}
+        u,v=max(0,x-5),max(0,y-5)
+        values=cv2.matchTemplate(work[v:Y+5,u:X+5],templ,cv2.TM_CCOEFF_NORMED)
+        _,score,_,(a,b)=cv2.minMaxLoc(values)
+        scores[name] = score
+        points[name] = ((u+a+(X-x)/2)/720,(v+b+(Y-y)/2)/450)
+    return scores,points
+
+def _matched_control(point,box):
+    x,y=point
+    l,t,r,b=box
+    u=(r-l)/1440
+    v=(b-t)/900
+    return LocatedPoint(point,(x-u,y-v,x+u,y+v))
+
+
+def lineup_close_point(view, work=None):
+    scores,points=_score(view,"lineup",work)
+    # X alone occurs on many pages. Require all three independent regions.
+    if scores.get("close",0)>=.86 and scores.get("tabs",0)>=.78 and scores.get("title",0)>=.84:
+        return _matched_control(points["close"],BOXES["close"])
+    return None
+
+def auction_curtain(view,work=None):
+    scores,_=_score(view,"auction",work)
+    sides = min(scores.get("left",0), scores.get("right",0))
+    crest = scores.get("crest",0)
+    # 幕布移动时两侧 AUCTION 会被裁掉一部分，要求中央徽记更清晰。
+    return (sides >= .80 and crest >= .73) or (sides >= .57 and crest >= .92)
+
+# 已校准的详情面板关闭区域。仅在对应面板的多处特征同时匹配后使用。
+DETAIL_DISMISS = (.494, .094, .530, .121)
+PREVIEW_DISMISS = (.501, .793, .539, .815)
+
+
+def _upgrade_detail_point(view,work):
+    upgrade,_ = _score(view,"upgrade_panel",work)
+    if (upgrade.get("icon",0)>=.82 and upgrade.get("title",0)>=.86
+            and upgrade.get("track",0)>=.80):
+        return LocatedPoint((.512, .106), DETAIL_DISMISS)  # 实跑中确认此处空白可清除详情
+    return None
+
+def live_foreground(view,previous=None):
+    if view.width<320 or view.height<180 or not 1.5<=view.width/view.height<=1.72:
+        return None,None
+    work=gray_scene(view)
+    if auction_curtain(view,work):
+        return "auction_curtain",None
+    # 实跑路径：开局/载入后先拟合阵容，局内先拟合人口详情。若不命中则照常
+    # 核对另一层。两者均保留原本三个独立裁切的硬性证据。
+    lineup=("lineup",lineup_close_point)
+    upgrade=("upgrade_detail",_upgrade_detail_point)
+    order=(lineup,upgrade) if str(previous or "").startswith(("对局准备","局内·阵容预选")) else (upgrade,lineup)
+    for name,find in order:
+        point=find(view,work)
+        if point is not None:
+            return name,point
+    # 识别卡框结构而非卡名：栏目轨道、左上角、下边、右边和页脚
+    # 同时吻合才允许关闭。保留有不同边框的独立模板（如学识宝石）。
+    shell,_ = _score(view,"left_card_shell",work)
+    if all(shell.get(name,0) >= threshold for name,threshold in
+           (("rail",.81),("corner",.91),("base",.79),("right_edge",.84),("footer",.88))):
+        return "talent_detail", LocatedPoint((.512, .106), DETAIL_DISMISS)
+    equipment,_ = _score(view,"left_equipment_shell",work)
+    if all(equipment.get(name,0)>=floor for name,floor in
+           (("rail",.91),("badge",.90),("footer",.91),("corner",.92))):
+        return "talent_detail", LocatedPoint((.512, .106), DETAIL_DISMISS)
+    for group in ("talent_detail", "battery_detail", "gem_detail",
+                  "large_battery_detail", "mystery_detail"):
+        scores,_ = _score(view,group,work)
+        if (scores.get("track",0)>=.86 and scores.get("icon",0)>=.86
+                and scores.get("title",0)>=.87):
+            return "talent_detail", LocatedPoint((.512, .106), DETAIL_DISMISS)
+    # 英雄资料栏：独立验证关注按钮、左侧卡底、生命/法力条、属性行。
+    # 目标装备选择弹在相同棋子周围时先关整块资料，以免误点装备。
+    for group in ("hero_inspect_prep","hero_inspect_battle"):
+        inspect,_ = _score(view,group,work)
+        if all(inspect.get(name,0)>=floor for name,floor in
+               (("follow",.84),("card_bottom",.84),("bars",.85),("rank_strip",.85))):
+            return "hero_inspect", LocatedPoint((.52, .108), DETAIL_DISMISS)
+    # 只认牌列几何和底栏，不依赖卡名；排除进行中的拍卖和卡牌翻转。
+    five,_ = _score(view,"upper_five_cards",work)
+    if (all(five.get(name,0)>=.88 for name in ("bl","br","hud"))
+            and sum(five.get(name,0)>=floor for name,floor in
+                    (("seam1",.60),("seam2",.59),("seam3",.52),("seam4",.60))) >= 3):
+        return "upper_five_cards", LocatedPoint((.52, .804), PREVIEW_DISMISS)
+    return None,None
+
+def protection_close_point(view):
+    scores,points=_score(view,"protection")
+    if (scores.get("body",0)>=.77 and scores.get("x",0)>=.79
+            and scores.get("buttons",0)>=.75):
+        return _matched_control(points["x"],PROTECTION_BOXES["x"])
+    return None

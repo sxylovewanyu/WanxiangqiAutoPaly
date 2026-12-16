@@ -46,10 +46,13 @@ from typing import Any, Iterable
 from PIL import Image, ImageDraw
 
 import wanxiangqi_action_api as act
+from wanxiangqi.config import region_at
+from wanxiangqi.geometry import normalized_point, region_center
+from wanxiangqi.text import normalize
 import wanxiangqi_actions as wa
 import wanxiangqi_strategy as ws
 
-ROOT = Path(__file__).resolve().parent
+from wanxiangqi.paths import ROOT
 VERIFY_DIR = ROOT / "日志" / "校准截图"
 REPORT_PATH = ROOT / "config" / "cells_calibration.json"
 
@@ -115,7 +118,7 @@ def cluster_points(
 
 def cell_centers(config: dict[str, Any]) -> list[list[tuple[float, float]]]:
     """4×7 席位中心，``centers[row][column]``（下标 0 起）。"""
-    cells = wa._region(config, "battlefield", "cells")
+    cells = region_at(config, "battlefield", "cells")
     rows, columns = int(cells["rows"]), int(cells["columns"])
     centres = cells["centers"]
     if len(centres) != rows or any(len(row) != columns for row in centres):
@@ -261,20 +264,18 @@ class Calibration:
 
     # -- 基础 -------------------------------------------------------------
     def shape(self) -> tuple[int, int]:
-        cells = wa._region(self.config, "battlefield", "cells")
+        cells = region_at(self.config, "battlefield", "cells")
         return int(cells["rows"]), int(cells["columns"])
 
     def say(self, text: str) -> None:
         print(text, flush=True)
 
     def capture(self) -> ws.Frame:
-        """截一帧游戏画面（不读整体状态，验证只需要血条/备战席高度）。"""
+        """截一帧游戏画面（不读整体状态，按需要使用共用画面判定）。"""
         return ws.Frame(self.execute, read_state=False)
 
     def state_of(self, view: Image.Image) -> tuple[int | None, str, dict[str, Any] | None]:
-        rounds = ws.read_round(view)
-        state, screen = ws.detect_state(view, rounds)
-        return rounds, state, screen
+        return ws.read_frame_state(view, None)
 
     def aspect(self, view: Image.Image) -> float:
         return aspect_ratio(view.size)
@@ -317,8 +318,8 @@ class Calibration:
                 f"({end[0]:.3f},{end[1]:.3f})"
             )
             return
-        start_point = wa.normalized_point(rect, *start)
-        end_point = wa.normalized_point(rect, *end)
+        start_point = normalized_point(rect, *start)
+        end_point = normalized_point(rect, *end)
         suffix = f"（{detail}）" if detail else ""
         act.drag(
             rect,
@@ -354,18 +355,9 @@ class Calibration:
         )
         return cluster_points(points, self.aspect(view))
 
-    def battle_started(self, view: Image.Image) -> tuple[bool, float | None]:
-        """备战席卡牌是否已经缩小下沉（战斗开始）。
-
-        校准只能在备战阶段做：战斗里拖不动英雄。用和主程序一样的
-        ``_bench_top`` 判据（大卡 ≈0.785，小卡 ≈0.87）。
-        """
-        import cv2
-        import numpy as np
-
-        hsv = cv2.cvtColor(np.asarray(view), cv2.COLOR_RGB2HSV)
-        top = ws._bench_top(hsv)
-        return (top is not None and top >= ws.BENCH_BATTLE_TOP), top
+    def battle_started(self, view: Image.Image) -> bool:
+        """使用和自动化脚本相同的逐帧判定，不看备战席卡牌尺寸。"""
+        return self.state_of(view)[1] == ws.STATE_BATTLE
 
     # -- 第 0 步：等到安静的备战画面 --------------------------------------
     def wait_for_prep(self) -> ws.Frame:
@@ -374,16 +366,13 @@ class Calibration:
         while True:
             frame = self.capture()
             rounds, state, _screen = self.state_of(frame.view)
-            battle, bench_top = self.battle_started(frame.view)
-            if state == ws.STATE_PREP and not battle and rounds is not None:
+            if state == ws.STATE_PREP and rounds is not None:
                 # 战斗回放/特效会盖在备战画面上：连拍两帧，血条数量一致才动手。
                 again = self.capture()
                 again_rounds, again_state, _ = self.state_of(again.view)
-                again_battle, _ = self.battle_started(again.view)
                 if (
                     again_rounds == rounds
                     and again_state == ws.STATE_PREP
-                    and not again_battle
                     and len(self.hero_clusters(again.view))
                     == len(self.hero_clusters(frame.view))
                 ):
@@ -410,7 +399,7 @@ class Calibration:
         frame = self.capture()
         if self.shop_open(frame):
             return frame
-        point = wa.region_center(wa._region(self.config, "shop", "expand_button"))
+        point = region_center(region_at(self.config, "shop", "expand_button"))
         self.click(point, "展开商店")
         deadline = time.time() + 6.0
         while time.time() < deadline:
@@ -448,7 +437,7 @@ class Calibration:
     def find_bench_hero(
         self, frame: ws.Frame, name: str
     ) -> dict[str, Any] | None:
-        alias = wa.normalize(name)
+        alias = normalize(name)
         for card in ws.bench_cards(frame, self.config):
             match = card.get("match") or {}
             if str(match.get("category") or "") != "英雄":
@@ -456,8 +445,8 @@ class Calibration:
             item = match.get("item") or {}
             card_name = str(item.get("name") or "")
             if card_name and (
-                wa.normalize(card_name) == alias
-                or wa.normalize(str(card.get("text") or "")) == alias
+                normalize(card_name) == alias
+                or normalize(str(card.get("text") or "")) == alias
             ):
                 return card
         return None
@@ -500,7 +489,7 @@ class Calibration:
     def close_shop(self, frame: ws.Frame) -> ws.Frame:
         if not self.shop_open(frame):
             return frame
-        expand = wa.region_center(wa._region(self.config, "shop", "expand_button"))
+        expand = region_center(region_at(self.config, "shop", "expand_button"))
         # 点空白会把天赋预览/阵容面板连同商店一起收起（见自动化流程.md），
         # 但先试能量按钮：它才是商店的开关。
         for attempt, point in enumerate((expand, (0.50, 0.75), expand), start=1):
@@ -542,7 +531,7 @@ class Calibration:
                     sold = True
                     break
                 after = self.capture()
-                if self.battle_started(after.view)[0]:
+                if self.battle_started(after.view):
                     raise RuntimeError("出售场上英雄时战斗开始了，校准中止。")
                 if len(self.field_heroes(after.view)) < before:
                     self.say(f"已出售一名场上英雄（拖到{side}侧出售区）")
@@ -663,7 +652,7 @@ class Calibration:
                 )
                 return observation, frame
             frame = self.capture()
-            if self.battle_started(frame.view)[0]:
+            if self.battle_started(frame.view):
                 shot = self.save_verification(
                     frame.view, row, column, attempt_target, None, False, attempt
                 )

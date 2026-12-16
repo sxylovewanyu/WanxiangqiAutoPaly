@@ -46,7 +46,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-ROOT = Path(__file__).resolve().parent
+from wanxiangqi.paths import ROOT
 DEFAULT_SOURCE = ROOT / "主要画面截图" / "备战"
 DEFAULT_OUTPUT = DEFAULT_SOURCE / "标注"
 
@@ -796,7 +796,10 @@ class _VisionServer:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("vision helper timed out")
-            line = self.lines.get(timeout=remaining)
+            try:
+                line = self.lines.get(timeout=remaining)
+            except queue.Empty as exc:
+                raise TimeoutError("vision helper timed out") from exc
             if line is None:
                 raise OSError("vision helper exited")
             if line == "__end__":

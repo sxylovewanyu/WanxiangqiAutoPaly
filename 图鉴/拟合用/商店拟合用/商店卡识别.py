@@ -36,6 +36,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE_DIR = Path(HERE).parent.parent / '识别模板'
 sys.path.insert(0, str(Path(HERE).parent.parent.parent))   # 项目 OCR
 
+import wanxiangqi_special_cards as special
+
 CARD_W, CARD_H = 262, 364
 NAME_TH = 0.7          # 名条拟合可靠阈值
 SIFT_VOTES = 3         # 全图特征核验票数
@@ -125,6 +127,7 @@ class ShopCardRecognizer:
         self._sift_workers = None
 
     def _ensure_sift(self):
+        special.shop_bank()  # share the existing background warm-up
         if self.flann is not None:
             return
         self.sift = cv2.SIFT_create(nfeatures=400)
@@ -304,6 +307,10 @@ class ShopCardRecognizer:
 
     def _match(self, card, name_match, sift_match=None):
         cat, name, score = name_match
+        scoped = special.shop(card, name, score)
+        if scoped is not None:
+            row, name_score, _art_score = scoped
+            return '效果牌', row['name'], name_score, '专项名条+卡图', 0
         if score > NAME_TH:
             return cat, name, score, 'name', 0
         entry, votes = self._sift_verify(card) if sift_match is None else sift_match
@@ -320,13 +327,17 @@ class ShopCardRecognizer:
             return '未识别', {'来源': '无', '名条分': round(score, 3), 'SIFT票': votes}
         prefix = CAT_MAP.get(cat, cat)
         price = self._price(card, cat, name) if with_price else None
-        tier = self._tier(card, cat, name)
+        row = special.exact(name, 'shop') if prefix == 'effect' else None
+        tier = row.get('tier') if row and src == '专项名条+卡图' else self._tier(card, cat, name)
         line = f'{prefix}:{name}'
         line += f'  price:{price}能量' if price else '  price:?'
         line += f' {tier}阶' if tier else ' ?阶'
         if _recog_log is not None and started is not None:
             _recog_log.log('shop_recognize', _time.perf_counter() - started, f'{line} 来源={src}')
-        return line, {'来源': src, '名条分': round(score, 3)}
+        meta = {'来源': src, '名条分': round(score, 3)}
+        if row:
+            meta['专项牌面'] = special.public_meta(row)
+        return line, meta
 
 
 def main():

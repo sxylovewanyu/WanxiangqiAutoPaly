@@ -11,6 +11,7 @@ import os
 import re
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CATALOGS = os.getenv("WANXIANQI_CATALOGS") or os.path.join(ROOT, "data")
 LOGS = [os.path.join(ROOT, "日志", "运行输出.log"), os.path.join(ROOT, "日志", "自动执行记录.log")]
 
 BENCH_RE = re.compile(r"\d{2}:\d{2}:\d{2}\s+备战席[:：](.+)$")
@@ -21,7 +22,7 @@ BUY_RE = re.compile(r"购买记录[:：](\S+)\s+售价\s+(\d+)")
 def catalog_names():
     cat = {}
     for fn, c in (("hero", "英雄"), ("equipment", "装备"), ("effect", "效果"), ("talent", "天赋")):
-        p = "/Users/sun/.openclaw/workspace/wzwxq_mirror/site/explorer-catalogs/%s.json" % fn
+        p = os.path.join(CATALOGS, fn + ".json")
         try:
             d = json.load(open(p, encoding="utf-8"))
             for it in d.get("items", []):
