@@ -375,3 +375,53 @@ def test_folded_hud_allows_prep_without_texture_votes_but_keeps_veto(veto, expec
     assert bridge.select_state("未识别", None, None, vote, ready_visible=lambda: False,
                                folded_board_visible=lambda: True) == (expected, None)
     assert vote.get("prep_fallback_evidence") == (None if veto else "folded_board_hud")
+
+
+@pytest.mark.parametrize("left,right,expected", [
+    ("激光模式", "炮击模式", "激光模式"),
+    ("炮击模式", "激光模式", "炮击模式"),
+    ("战术·蓄势", "大号弹头", "战术·蓄势"),
+    ("", "炮击模式", None),
+    ("炮击模式", "炮击模式", None),
+    ("武器改造", "炮击模式", None),
+    ("三十而达", "积极整备", None),
+])
+def test_xiangxiang_overlay_chooses_first_visible_position(monkeypatch, left, right, expected):
+    from types import SimpleNamespace
+    from PIL import Image, ImageDraw
+    import wanxiangqi_actions as wa
+    from wanxiangqi_strategy import Player
+
+    view = Image.new("RGB", (960, 600))
+    draw = ImageDraw.Draw(view)
+    for x in (310, 680):
+        draw.ellipse((x - 25, 112, x + 25, 170), fill=(53, 232, 120))
+    reads = {"left": [(left, .1, .5)], "right": [(right, .1, .5)]}
+    monkeypatch.setattr(wa, "read_visible_texts", lambda *args, **kwargs: reads)
+    calls = []
+    bot = SimpleNamespace(click=lambda *args, **kw: calls.append((args, kw)) or True)
+    frame = SimpleNamespace(view=view)
+    assert Player.xiangxiang_choice_step(bot, frame) is bool(expected)
+    assert Player.xiangxiang_choice_step(bot, frame) is bool(expected)
+    if not expected:
+        assert calls == []
+        return
+    assert len(calls) == 1
+    args, kwargs = calls[0]
+    assert args[2] == f"香香强化·第1项 {expected}"
+    assert args[1][0] < .5
+    x0, y0, x1, y1 = kwargs["target_bbox"]
+    assert x0 < args[1][0] < x1 and y0 < args[1][1] < y1
+    assert not Player.xiangxiang_choice_step(bot, SimpleNamespace(view=Image.new("RGB", view.size)))
+    assert Player.xiangxiang_choice_step(bot, frame)
+    assert len(calls) == 2
+
+
+def test_xiangxiang_overlay_without_green_icons_skips_ocr(monkeypatch):
+    from PIL import Image
+    import wanxiangqi_actions as wa
+
+    def unexpected_ocr(*args, **kwargs):
+        pytest.fail("non-overlay frames must not trigger the dedicated OCR")
+    monkeypatch.setattr(wa, "read_visible_texts", unexpected_ocr)
+    assert wa.read_xiangxiang_overlay(Image.new("RGB", (960, 600))) == []

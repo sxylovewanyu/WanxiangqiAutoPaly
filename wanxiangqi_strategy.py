@@ -9647,6 +9647,20 @@ class Player:
             self.talk(f"天赋后空格未确认：{exc}")
         return True
 
+    def xiangxiang_choice_step(self, frame: Frame) -> bool:
+        options = wa.read_xiangxiang_overlay(frame.view)
+        if not options:
+            self._last_xiangxiang_row = None
+            return False
+        row = tuple(option["text"] for option in options)
+        if row != getattr(self, "_last_xiangxiang_row", None):
+            first = options[0]
+            name = first["text"]
+            if self.click(frame, first["point"], f"香香强化·第1项 {name}",
+                          target_bbox=first["bbox"]):
+                self._last_xiangxiang_row = row
+        return True
+
     def talent_step(self, frame: Frame) -> None:
         now = time.time()
         rule_label = str(getattr(getattr(frame, "rule", None), "label", "") or "")
@@ -10358,6 +10372,18 @@ def main(argv: list[str] | None = None) -> int:
                 round_id=max(player.rounds,getattr(frame,"round",None) or 0)
                 scope=("outside",stage) if frame.state in (STATE_LOBBY,STATE_PREGAME) else ("match",round_id)
                 frame_guard.set_rejection_scope(scope)
+            # This foreground overlay is translucent and can otherwise fall
+            # through as battle, board-wait, or an unrecognized scene.
+            try:
+                if player.xiangxiang_choice_step(frame):
+                    if args.once:
+                        break
+                    continue
+            except (RuntimeError, ValueError, KeyError, OSError) as exc:
+                player.talk(f"香香强化本帧未处理：{exc}")
+                if args.once:
+                    break
+                continue
             if player._apply_action_recovery(frame):
                 if args.once:
                     break

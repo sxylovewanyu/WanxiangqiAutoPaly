@@ -2856,6 +2856,44 @@ def read_selection_options(
     return result
 
 
+
+# The Xiangxiang overlay has standalone luminous icons, not rectangular
+# talent cards. These are viewport-relative icon and title regions.
+_XIANGXIANG_CHOICE_ZONES = {
+    "left": ((.275, .155, .375, .311), (.205, .303, .422, .411)),
+    "right": ((.657, .155, .757, .322), (.615, .309, .827, .419)),
+}
+
+
+def read_xiangxiang_overlay(view):
+    """Return verified options in screen order; an incomplete row is not actionable."""
+    import numpy as np
+    from wanxiangqi_special_cards import exact
+
+    def crop(box):
+        return view.crop(tuple(round(v * n) for v, n in
+                               zip(box, (view.width, view.height) * 2)))
+
+    for icon_box, _ in _XIANGXIANG_CHOICE_ZONES.values():
+        rgb = np.asarray(crop(icon_box).convert("RGB").resize((36, 36)), dtype=np.int16)
+        r, g, b = rgb.transpose(2, 0, 1)
+        if ((g > 150) & (g - r > 32) & (g - b > 15)).mean() < .07:
+            return []
+    titles = read_visible_texts({side: crop(title) for side, (_, title)
+                                 in _XIANGXIANG_CHOICE_ZONES.items()},
+                                cjk_only=False, dedupe=True)
+    options = []
+    for side, (bbox, _) in _XIANGXIANG_CHOICE_ZONES.items():
+        hits = {item["name"] for text, _, _ in titles.get(side, ())
+                if (item := exact(text, "xiangxiang_weapon_choice")) is not None}
+        if len(hits) != 1:
+            return []
+        x0, y0, x1, y1 = bbox
+        options.append({"text": hits.pop(), "bbox": bbox,
+                        "point": ((x0 + x1) / 2, (y0 + y1) / 2)})
+    return options if options[0]["text"] != options[1]["text"] else []
+
+
 def shop_prices_readable(
     image: Image.Image, config: dict[str, Any], minimum: int = 2
 ) -> bool:
