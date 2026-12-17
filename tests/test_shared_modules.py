@@ -238,3 +238,37 @@ def test_loading_grid_needs_both_ban_cue_and_two_complete_rows(monkeypatch):
     assert rules._loading_lineup_score(gray) == 0
     score = .6
     assert rules._loading_lineup_score(gray) == 0
+
+
+def test_opening_shot_is_main_lineup_with_measured_board_seats(monkeypatch):
+    import wanxiangqi_lineups as lineups
+    import wanxiangqi_actions as actions
+    import wanxiangqi_strategy as strategy
+    import wanxiangqi_shop_verify as shop_verify
+    from PIL import Image
+
+    monkeypatch.delenv("WXQ_TEST_CHESSMASTER", raising=False)
+    monkeypatch.setattr(lineups, "_active", False)
+    expected = {
+        "公孙离": (3, 1), "虞姬": (4, 2), "鬼谷子": (2, 2), "瑶": (2, 1),
+        "张良": (3, 3), "少司缘": (4, 1), "云中君": (3, 2),
+    }
+    assert strategy._must_data()["阵容码"] == "86187182345348200"
+    assert strategy.must_heroes() == list(expected)
+    assert strategy.deploy_cells() == expected
+    assert {hero: strategy.fixed_cells()[hero] for hero in expected} == expected
+    assert actions.unified_hero_priority()[:7] == tuple(expected)
+    assert not strategy.extra_heroes()
+    assert lineups.wanted_chessmaster() == "香香"
+    assert lineups.chessmaster_point(
+        Image.new("RGB",(1600,1000)), "香香",
+        lambda *args, **kwargs: {"chessmasters":[("孙尚香", .4, .05)]},
+    ) is not None
+    for hero, place in expected.items():
+        assert shop_verify.template_for(hero) is not None
+        assert len(actions.cell_center(actions.load_config(), *place)) == 2
+    assert not lineups.apply(("三分之地",))
+    assert lineups.apply(("大河流域",))
+    assert lineups.apply(())  # Same match keeps its chosen backup.
+    assert lineups.wanted_chessmaster() == "瑶"
+    assert strategy.must_heroes()[0] == "苏烈"

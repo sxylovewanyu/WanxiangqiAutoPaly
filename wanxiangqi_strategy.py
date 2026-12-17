@@ -219,7 +219,8 @@ def _must_data() -> dict[str, Any]:
 def must_heroes() -> list[str]:
     """策略/必拿英雄.json 里的英雄名(按 No1 → No4)。"""
     data = _must_data()
-    ordered = [data[key] for key in sorted(data) if isinstance(data.get(key), str)]
+    keys = sorted((key for key in data if re.fullmatch(r"No\d+", key)), key=lambda key: int(key[2:]))
+    ordered = [data[key] for key in keys if isinstance(data.get(key), str) and data[key].strip()]
     return ordered
 
 
@@ -429,8 +430,7 @@ def fixed_cells() -> dict[str, tuple[int, int]]:
         for entry in fixed_hero_entries()
         if entry.get("cell")
     }
-    if lineups.active():
-        positions.update(deploy_cells())
+    positions.update(deploy_cells())
     return positions
 
 
@@ -5863,7 +5863,8 @@ class Player:
             if factions and pregame:
                 self._lineup_bans_confirmed = True
             if lineups.apply(factions):
-                self.talk(f"本局禁用三分之地，切换到「{lineups.configuration()['名称']}」："
+                backup = lineups.configuration()
+                self.talk(f"本局禁用{backup['触发禁用']}，切换到「{backup['名称']}」："
                           + "、".join(must_heroes()))
         except (OSError, ValueError, KeyError, RuntimeError) as exc:
             self.talk(f"本局禁用阵容读取失败，保留主阵容：{exc}")

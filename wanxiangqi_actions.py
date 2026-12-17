@@ -2047,16 +2047,31 @@ MUST_HEROES_PATH = ROOT / "策略" / "必拿英雄.json"
 
 
 def unified_hero_priority() -> tuple[str, ...]:
-    """英雄优先度的**唯一来源**：策略/固定站位的序号顺序。
+    """当前阵容优先，其余英雄按策略/固定站位的序号顺序。
 
     README 声明过“序号统一收敛到 策略/固定站位”，但以前代码里还留着
     选择框（阿轲→明世隐→猪八戒→裴擒虎）和拍卖（明世隐→猪八戒→阿轲→
     裴擒虎）两套互不相同的硬编码兜底。表为空/加载失败时行为会静默改变。
-    这里统一读固定站位；文件坏了/为空才退到 必拿英雄.json 的 No1→No4；
-    两个都读不到返回空元组（调用方按“没有优先度”处理，不猜第三套顺序）。
+    先按阵容顺序提到前面，旧固定站位表为其他英雄保留原优先级。
     """
     from wanxiangqi_lineups import roster
     promoted = roster()
+    try:
+        data = json.loads(MUST_HEROES_PATH.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    keys = sorted(
+        (key for key in data if re.fullmatch(r"No\d+", str(key))),
+        key=lambda key: int(str(key)[2:]),
+    )
+    primary = tuple(
+        str(data[key]).strip()
+        for key in keys
+        if isinstance(data.get(key), str) and str(data[key]).strip()
+    )
+    promoted = promoted or primary
     entries: list[tuple[int, str]] = []
     try:
         raw = json.loads(FIXED_POSITION_PATH.read_text(encoding="utf-8-sig"))
@@ -2084,22 +2099,7 @@ def unified_hero_priority() -> tuple[str, ...]:
             seen.add(name)
             result.append(name)
         return tuple(dict.fromkeys((*promoted, *result)))
-    try:
-        data = json.loads(MUST_HEROES_PATH.read_text(encoding="utf-8-sig"))
-    except (OSError, json.JSONDecodeError):
-        return promoted
-    if not isinstance(data, dict):
-        return promoted
-    keys = sorted(
-        (key for key in data if re.fullmatch(r"No\d+", str(key))),
-        key=lambda key: int(str(key)[2:]),
-    )
-    primary = tuple(
-        str(data[key]).strip()
-        for key in keys
-        if isinstance(data.get(key), str) and str(data[key]).strip()
-    )
-    return tuple(dict.fromkeys((*promoted, *primary)))
+    return promoted
 
 
 def hero_priority(config: dict[str, Any]) -> list[str]:

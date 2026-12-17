@@ -8,7 +8,8 @@ import re
 
 PATH = PROJECT_ROOT / "策略" / "备选阵容.json"
 FACTIONS = ("三分之地", "日落海", "大河流域", "河洛", "逐鹿", "玄雍", "建木")
-CHESSMASTER_LABELS = {"瑶": {"瑶", "瑶妹"}, "瑶妹": {"瑶", "瑶妹"}}
+CHESSMASTER_LABELS = {"瑶": {"瑶", "瑶妹"}, "瑶妹": {"瑶", "瑶妹"},
+                       "香香": {"香香", "孙尚香"}}
 ALIASES = {"三分": "三分之地", "三分登场": "三分之地", "大河": "大河流域"}
 BANS = re.compile("|".join(sorted((*FACTIONS, *ALIASES), key=len, reverse=True)))
 HEADER = re.compile(r"本局禁(?:用)?|禁用|禁[:：]?")
@@ -24,10 +25,11 @@ def reset():
     _active = False
 
 def apply(factions):
-    """只有核对到三分之地被禁才切；同局不会被后续 OCR 漏读切回。"""
+    """仅当已配置的主阵营被禁才切；同局不会因后续 OCR 漏读切回。"""
     global _active
-    if not _active and "三分之地" in factions:
-        _active = configuration()["触发禁用"] == "三分之地"
+    if not _active:
+        trigger = configuration().get("触发禁用")
+        _active = bool(trigger and trigger in factions)
     return _active
 
 def active():
@@ -40,7 +42,7 @@ def wanted_chessmaster():
     """每套阵容单独指定；名称为空则只保留手动操作。"""
     # Only a deliberately started test process receives this variable.
     # It does not rewrite either lineup's saved default.
-    if os.getenv("WXQ_TEST_CHESSMASTER", "").strip() in CHESSMASTER_LABELS:
+    if os.getenv("WXQ_TEST_CHESSMASTER", "").strip() in {"瑶", "瑶妹"}:
         return "瑶"
     cfg = json.loads(PATH.with_name("棋手选择.json").read_text(encoding="utf-8"))
     profile = configuration()["名称"] if active() else "主阵容"
