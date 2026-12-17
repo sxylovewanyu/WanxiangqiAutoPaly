@@ -209,3 +209,32 @@ def test_empty_dark_frame_is_loading_not_match_success():
     result = rules.judge(Image.new("RGB", (rules.MATCH_W, rules.MATCH_H)))
     assert result.label == "对局准备-加载中"
     assert result.match_confirm_point is None
+
+
+def test_dark_interface_not_mistaken_for_blank_loading(monkeypatch):
+    from PIL import Image, ImageDraw
+    import wanxiangqi_state_rules as rules
+
+    frame = Image.new("RGB", (rules.MATCH_W, rules.MATCH_H), (16, 16, 16))
+    ImageDraw.Draw(frame).rectangle((225, 217, 320, 240), fill="white")
+    monkeypatch.setattr(rules, "_judge_non_loading", lambda *args: rules.StateRuleResult())
+    monkeypatch.setattr(rules, "_loading_lineup_score", lambda gray: 0)
+    result = rules.judge(frame)
+    assert result.label == "未识别" and result.loading_evidence is None
+
+
+def test_loading_grid_needs_both_ban_cue_and_two_complete_rows(monkeypatch):
+    import numpy as np
+    import wanxiangqi_state_rules as rules
+
+    score = .70
+    monkeypatch.setattr(rules, "_settlement_anchor", lambda *args: (score, 0))
+    gray = np.zeros((rules.MATCH_H, rules.MATCH_W), dtype=np.int16)
+    for left, right in ((265, 338), (356, 431), (449, 522)):
+        gray[43:165, left:right] = 100
+        gray[172:293, left:right] = 100
+    assert rules._loading_lineup_score(gray) == 70
+    gray[172:, 448:] = 0
+    assert rules._loading_lineup_score(gray) == 0
+    score = .6
+    assert rules._loading_lineup_score(gray) == 0

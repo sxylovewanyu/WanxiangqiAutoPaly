@@ -83,6 +83,7 @@ class StateRuleResult:
     rank_progress: str | None = None
     high_scores: dict[str, float] = field(default_factory=dict)
     scores: dict[str, float] = field(default_factory=dict)
+    loading_evidence: str | None = None
 
     @property
     def action_boxes(self):
@@ -93,6 +94,7 @@ class StateRuleResult:
         return {
             "label": self.label,
             "action_boxes": self.action_boxes,
+            **({"loading_evidence": self.loading_evidence} if self.loading_evidence else {}),
             **({"match_start_point": self.match_start_point} if self.match_start_point is not None else {}),
             **({"match_confirm_point": self.match_confirm_point} if self.match_confirm_point is not None else {}),
             **({"reward_next_point": self.reward_next_point} if self.reward_next_point is not None else {}),
@@ -746,21 +748,30 @@ def _jinn_choice_layouts(view: Image.Image, gray: np.ndarray) -> tuple[bool, boo
 
 def _loading_lineup_score(gray: np.ndarray) -> float:
     bans, _ = _settlement_anchor(gray, "loading_bans")
-    if bans < 0.72:
+    if bans < .68:
         return 0.0
 
     edges = np.abs(gray[2:] - gray[:-2])
     slots = ((265, 338), (356, 431), (449, 522))
-    # 卡面和名字会变化，核对两排卡片在三个卡槽的水平边缘。
-    matched_rows = 0
-    for y in (58, 166, 174, 282):
-        votes = np.stack([
-            (edges[y - 4:y + 4, left:right] >= 18).mean(axis=1)
-            for left, right in slots
-        ])
-        if ((votes >= 0.60).sum(axis=0) >= 2).any():
-            matched_rows += 1
-    return round(bans * 100, 1) if matched_rows >= 3 else 0.0
+    votes = np.stack([(edges[:, left:right] >= 18).mean(axis=1)
+                      for left, right in slots])
+    # The current skin needs both rows plus the ban icon/text. The older screen
+    # may place the outer edges farther apart; there all three columns must
+    # corroborate every one of the four edges before using the softer ban score.
+    hits = [(votes[:, y-4:y+4] >= .60).sum(axis=0).max()
+            for y in (58, 166, 174, 282)]
+    if bans >= .72 and min(hits) >= 2 and max(hits) == 3:
+        return round(bans * 100, 1)
+    aligned = votes.min(axis=0)
+    if all(aligned[lo:hi].max() >= .78
+           for lo, hi in ((35, 66), (152, 169), (170, 192), (272, 306))):
+        return round(bans * 100, 1)
+    return 0.0
+
+
+def _blank_loading_transition(gray: np.ndarray) -> bool:
+    """A near-empty black transition, not merely a dark UI or card overlay."""
+    return bool(gray.mean() <= 24 and gray.std() <= 9 and gray.max() <= 58)
 
 
 def _popup_result(gray: np.ndarray) -> StateRuleResult | None:
@@ -1008,22 +1019,30 @@ def _judge(view: Image.Image) -> StateRuleResult:
         else 0.0
     )
     result = _judge_non_loading(view, normalized, gray, rules, modal_score)
+    # A whole-frame guess of the entry screen without its entry control
+    # is not positive evidence and must not suppress a real loading frame.
+    if result.label == login.LABEL and result.start_point is None:
+        result = StateRuleResult(score=result.score, scores=result.scores)
     if result.label != "未识别":
         return result
 
     # Loading is a fallback, never an early return that can hide an actual
     # confirmation, talent choice, or other recognized foreground.
     if login.loading(view):
-        return StateRuleResult(label=login.LOADING, score=100.0)
+        return StateRuleResult(label=login.LOADING, score=100.0,
+                               loading_evidence="进度条与百分号")
     reviewed, _, _ = _load_reviewed_scenes()
     known_loading = reviewed.get(sha256(normalized.tobytes()).hexdigest())
     if known_loading in _LOADING_FALLBACKS:
-        return StateRuleResult(label=known_loading, score=100.0)
+        return StateRuleResult(label=known_loading, score=100.0,
+                               loading_evidence="已核验的加载页样图")
     loading = _loading_lineup_score(gray)
     if loading:
-        return StateRuleResult(label=_PREGAME_LOADING, score=loading)
-    if float(gray.mean()) < 40.0 and modal_score < SPECIAL_EFFECT_MODAL_THRESHOLD:
-        return StateRuleResult(label=_PREGAME_LOADING, score=100.0)
+        return StateRuleResult(label=_PREGAME_LOADING, score=loading,
+                               loading_evidence="禁用提示与两排阵容卡边缘")
+    if modal_score < SPECIAL_EFFECT_MODAL_THRESHOLD and _blank_loading_transition(gray):
+        return StateRuleResult(label=_PREGAME_LOADING, score=100.0,
+                               loading_evidence="接近纯黑的转场")
     return result
 
 

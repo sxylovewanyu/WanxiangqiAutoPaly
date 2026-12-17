@@ -10622,6 +10622,9 @@ def main(argv: list[str] | None = None) -> int:
             wa.set_action_context(f"第{max(1, player.rounds)}回合 {label}")
             if label != last_state:
                 print(f"状态:{label}", flush=True)
+                loading_evidence = getattr(getattr(frame, "rule", None), "loading_evidence", None)
+                if loading_evidence:
+                    print(f"加载判据:{loading_evidence}", flush=True)
                 # 离开强化选择就重新计时:下一轮再进来算新的停留。
                 player.talent_screen_since = 0.0
                 if last_state == STATE_AUCTION and frame.state != STATE_AUCTION:
