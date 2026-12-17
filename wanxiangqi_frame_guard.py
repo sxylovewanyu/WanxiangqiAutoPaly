@@ -7,16 +7,19 @@ from dataclasses import dataclass
 from datetime import datetime
 from queue import Queue, Empty
 from threading import Thread, Lock, Event
-from time import monotonic
+from time import monotonic, time
 from typing import Callable
 import math
 import random
+import re
+from collections import OrderedDict
 
 from PIL import Image
 import cv2
 import numpy as np
 
 from wanxiangqi.login import verify_entry
+from wanxiangqi.roi_similarity import CHANGED_PERCENT_CUTOFF, compare as compare_aligned_roi
 import wanxiangqi_roi_archive as archive
 from wanxiangqi_shop_verify import score_fresh, template_for
 
@@ -25,6 +28,134 @@ from wanxiangqi.geometry import Box, Point, LocatedPoint, xyxy, from_xywh
 
 class ActionCancelled(RuntimeError):
     """The proposed input was not sent."""
+
+
+class TargetChanged(ActionCancelled):
+    """A structurally valid fresh capture failed target similarity."""
+
+
+class MatchActionDisabled(ActionCancelled):
+    """This specific action is suspended for the remainder of the match."""
+
+
+_rejection_scope = None
+_rejected = OrderedDict()
+ACTION_FAILURE_LIMIT = 3
+_match_failures = {}
+_match_disabled = set()
+_recovery_pending = OrderedDict()
+_observed_effect_keys = set()
+
+
+def reset_match_failures():
+    _match_failures.clear()
+    _match_disabled.clear()
+    _recovery_pending.clear()
+    _observed_effect_keys.clear()
+
+
+def _match_action_key(label):
+    raw=str(label or "").strip()
+    normalized=_action_label(raw)
+    if normalized == "选择天赋":
+        # Coordinate jitter is not a new action; the card name is.
+        tail=re.search(r"\(\s*-?\d+\s*,\s*-?\d+\s*\)\s*([^（(]+)",raw)
+        if tail:
+            return f"选择天赋 {tail.group(1).strip()}"
+    return normalized
+
+
+def _in_match():
+    return bool(_rejection_scope and _rejection_scope[0]=="match")
+
+
+def _note_action_failure(key, *, wall=None):
+    if not _in_match() or not key or key in _match_disabled:
+        return
+    count=_match_failures.get(key,0)+1
+    _match_failures[key]=count
+    if count >= ACTION_FAILURE_LIMIT:
+        _match_disabled.add(key)
+        _recovery_pending[key]=time() if wall is None else wall
+        print(f"动作停用：{key} 连续失败 {count} 次，本局不再执行，等待新帧按一次空格",flush=True)
+
+
+def note_deploy_outcome(hero, success):
+    """Board population confirmed this deploy or showed it did not take effect."""
+    if not _in_match() or not hero:
+        return
+    key=f"拖拽 {hero}"
+    _observed_effect_keys.add(key)
+    if success:
+        _match_failures.pop(key,None)
+    else:
+        _note_action_failure(key)
+
+
+def next_recovery(captured_at):
+    """Claim once after a newer in-game frame, never another attempt on uncertainty."""
+    if not _in_match() or not _recovery_pending:
+        return None
+    key,failed_at=next(iter(_recovery_pending.items()))
+    if captured_at <= failed_at:
+        return None
+    del _recovery_pending[key]
+    return key
+
+
+def set_rejection_scope(scope):
+    global _rejection_scope
+    if scope != _rejection_scope:
+        _rejected.clear()
+    _rejection_scope=scope
+
+
+def clear_rejection_history():
+    _rejected.clear()
+    set_rejection_scope(None)
+
+
+def _action_label(label):
+    label=re.sub(r"^(?:点击|按键)\s+","",str(label or "")).strip()
+    return re.split(r":\s*(?:drag|swipe)|\s*[（(][+-]?\d",label,maxsplit=1)[0].strip()
+
+
+def _near_box(a,b):
+    x=max(a[0],b[0]);y=max(a[1],b[1]);r=min(a[2],b[2]);t=min(a[3],b[3])
+    common=max(0.,r-x)*max(0.,t-y)
+    union=(a[2]-a[0])*(a[3]-a[1])+(b[2]-b[0])*(b[3]-b[1])-common
+    return union>0 and common/union>=.58
+
+
+def _retry_target(label, boxes):
+    name=_action_label(label)
+    if _rejection_scope is None or not name or not boxes:
+        return None, None
+    key=(_rejection_scope,name)
+    match=next((prior for prior in _rejected.get(key,())
+                if len(prior)==len(boxes) and all(_near_box(a,b)
+                       for a,b in zip(prior,boxes))),None)
+    return key,match
+
+
+def _remember_rejection(label, boxes):
+    key,match=_retry_target(label,boxes)
+    if key is None or match is not None:
+        return
+    _rejected.setdefault(key, []).append(boxes)
+    _rejected.move_to_end(key)
+    if len(_rejected)>192:
+        _rejected.popitem(last=False)
+
+
+def _consume_retry(label, boxes):
+    key,match=_retry_target(label,boxes)
+    if match is None:
+        return False
+    _rejected[key].remove(match)
+    if not _rejected[key]:
+        del _rejected[key]
+    return True
 
 
 def contains(box: Box, point: Point, *, epsilon=.001) -> bool:
@@ -44,6 +175,8 @@ def _crop(im:Image.Image,box:Box)->bytes:
     return im.crop(pixel_box(im.size, box)).convert("RGB").tobytes()
 
 
+# Temporary global switch for secondary (pre-input) screenshot verification.
+SECONDARY_VERIFICATION = False
 SIMILARITY_THRESHOLD = 60.0
 
 
@@ -67,13 +200,10 @@ def similarity_score(old_frame, new_frame) -> float:
         left,right=old_frame.ravel(),new_frame.ravel()
     else:
         return 0.0
-    # One C/OpenCV difference, no downsampling, OCR, or template search.
-    # Bound both peak and mean so a changed digit cannot be diluted by a
-    # large static part of the same target rectangle.
+    # Legacy-shaped/flat readers use the mean over the whole supplied patch.
+    # An isolated peak is diagnostic only and cannot cancel input.
     delta=cv2.absdiff(left,right)
-    _,peak,_,_=cv2.minMaxLoc(delta)
-    mean=cv2.mean(delta)[0]
-    return max(0.,100.-max(peak*(100./60.),mean*(100./6.75)))
+    return max(0.,100.-cv2.mean(delta)[0]*(100./6.75))
 
 
 def _button_similarity(old: bytes, new: bytes, bounds: tuple[int, ...]) -> float:
@@ -84,7 +214,7 @@ def _button_similarity(old: bytes, new: bytes, bounds: tuple[int, ...]) -> float
         return 0.0
     a, b = (np.frombuffer(raw, np.uint8).reshape(h, w, 3) for raw in (old, new))
     delta = cv2.absdiff(a, b)
-    if delta.max() > 64 or delta.mean() > 7:
+    if delta.mean() > 7:
         return 0.0
 
     def edges(rgb):
@@ -143,25 +273,40 @@ def _hero_cell_similarity(old, new, bounds):
 def _dynamic_control(intent):
     """只对当前帧已登记、范围完全相同的可操作控件复核轮廓。"""
     controls = {"round.ready", "round.fight", "shop.expand", "shop.collapse",
-                "shop.refresh", "shop.lock", "shop.unlock", "player.upgrade"}
+                "shop.refresh", "shop.lock", "shop.unlock", "player.upgrade",
+                "match.replay", "screen.next"}
     return any(item.get("actionable") and item.get("bbox") == intent.boxes[0]
                and (key in controls or key.startswith("bench."))
                for key, item in getattr(intent.frame, "_wxq_targets", {}).items())
 
 
 def verify_frames(old_frame, new_frame) -> bool:
-    """True iff the two supplied target images score strictly above 60."""
+    """Use shaped inputs for aligned SSIM; keep the flat-buffer API compatible."""
+    if not SECONDARY_VERIFICATION:
+        return True
+    if isinstance(old_frame,Image.Image) and isinstance(new_frame,Image.Image):
+        return old_frame.size==new_frame.size and compare_aligned_roi(
+            old_frame.convert("RGB").tobytes(),new_frame.convert("RGB").tobytes(),
+            old_frame.size).passed
+    if (isinstance(old_frame,np.ndarray) and isinstance(new_frame,np.ndarray)
+            and old_frame.ndim==3 and old_frame.shape==new_frame.shape
+            and old_frame.shape[2]==3 and old_frame.dtype==new_frame.dtype==np.uint8):
+        h,w=old_frame.shape[:2]
+        return compare_aligned_roi(old_frame.tobytes(),new_frame.tobytes(),(w,h)).passed
     return similarity_score(old_frame,new_frame) > SIMILARITY_THRESHOLD
 
 
 def verify_roi(old_frame, new_frame, bbox) -> bool:
     """Compare only the same normalized XYXY region in equal-sized screenshots."""
+    if not SECONDARY_VERIFICATION:
+        return True
     box = xyxy(bbox)
     if box is None:
         return False
     if isinstance(old_frame, Image.Image) and isinstance(new_frame, Image.Image):
         return old_frame.size == new_frame.size and verify_frames(
-            _crop(old_frame, box), _crop(new_frame, box))
+            old_frame.crop(pixel_box(old_frame.size,box)),
+            new_frame.crop(pixel_box(new_frame.size,box)))
     if (isinstance(old_frame, np.ndarray) and isinstance(new_frame, np.ndarray)
             and old_frame.shape == new_frame.shape and old_frame.ndim in (2, 3)):
         height, width = old_frame.shape[:2]
@@ -195,16 +340,8 @@ def _ink_similarity(a, b):
 
 def _same_description(a, b):
     score = _ink_similarity(a,b)
-    if score < .96:
-        return 0.0
-    # A changed digit or short word must not be hidden by a long identical
-    # paragraph. Inspect localized strong stroke changes, not background noise.
-    ra, rb = a >= 22, b >= 22
-    strong_diff = (ra & (b < 11)) | (rb & (a < 11))
-    local = cv2.boxFilter(strong_diff.astype(np.float32), -1, (12,12), normalize=False)
-    if float(local.max()) >= 23:
-        return 0.0
-    return score
+    # Compare the description as a whole, not a worst local block.
+    return score if score >= .985 else 0.0
 
 
 def _talent_similarity(old, new, pixel_bounds, strict_score):
@@ -243,6 +380,7 @@ class Intent:
     verify_destination: bool = True
     animated_button: bool = False
     login_entry: bool = False
+    scoped_shortcut: bool = False
 
 
 _intent:ContextVar[Intent|None]=ContextVar("wxq_action_intent", default=None)
@@ -296,6 +434,19 @@ def dismiss_overlay(frame, geometry, latest, action):
         _intent.reset(token)
 
 
+def send_scoped_shortcut(frame, box, geometry, latest, action):
+    """Keyboard action with its own fresh, explicitly located overlay proof."""
+    region=xyxy(box)
+    if frame is None or region is None:
+        raise ActionCancelled("快捷键取消：缺少当前帧的天赋预览边界")
+    plan=Intent(frame,(region,),(),geometry,expected=(_crop(frame,region),),scoped_shortcut=True)
+    token=_intent.set(plan)
+    try:
+        return send((),latest,action)
+    finally:
+        _intent.reset(token)
+
+
 def backend_authorized() -> bool:
     return _sent.get()
 
@@ -311,8 +462,43 @@ def invalidate() -> None:
         setattr(intent.frame,"_wxq_consumed_frame",True)
 
 
+def send_recovery_space(frame, action):
+    """Authorize only the fixed emergency shortcut on an unused recognition frame."""
+    if frame is None or getattr(frame,"_wxq_consumed_frame",False):
+        raise ActionCancelled("恢复空格取消：没有新的识别帧")
+    setattr(frame,"_wxq_consumed_frame",True)
+    token=_sent.set(True)
+    try:
+        return action()
+    finally:
+        _sent.reset(token)
+
+
 def send(points, latest:Callable[[Intent, tuple[tuple[int,int,int,int],...]], tuple[bytes,...]],
          action:Callable[[],object], *, audit=None):
+    """Track real attempts at the common entry for both input backends."""
+    intent=active()
+    key=_match_action_key((audit or {}).get("label")) if _in_match() else ""
+    if key and key in _match_disabled:
+        # Leave this frame available for other actions. Do not log another attempt.
+        raise MatchActionDisabled(f"本局已停用：{key}")
+    countable=bool(key and intent is not None and not intent.used
+                   and not getattr(intent.frame,"_wxq_consumed_frame",False))
+    try:
+        result=_send_once(points,latest,action,audit=audit)
+    except (RuntimeError,OSError,ValueError):
+        if countable:
+            _note_action_failure(key)
+        raise
+    if countable:
+        if result is False:
+            _note_action_failure(key)
+        elif key not in _observed_effect_keys:
+            _match_failures.pop(key,None)
+    return result
+
+
+def _send_once(points, latest, action, *, audit=None):
     """Acquire fresh target bytes out of band; authorize exactly one send."""
     intent=active()
     if intent is None or intent.used or getattr(intent.frame,"_wxq_consumed_frame",False):
@@ -326,8 +512,27 @@ def send(points, latest:Callable[[Intent, tuple[tuple[int,int,int,int],...]], tu
     ) or any(not contains(box,point) for point,box in zip(points,intent.boxes)):
         invalidate()
         raise ActionCancelled("帧验证取消：动作坐标不在原识别目标内")
+    action_label=(audit or {}).get("label") or ("选好天赋后按空格" if intent.scoped_shortcut else "")
     invalidate()  # changed or sent, this origin cannot authorize a second action
     log_success=audit is not None and archive.enabled()
+    if not SECONDARY_VERIFICATION:
+        token=_sent.set(True)
+        try:
+            result=action()
+        finally:
+            _sent.reset(token)
+        if log_success and result is not False:
+            archive.save_success({
+                **audit, "time":datetime.now().astimezone().isoformat(timespec="milliseconds"),
+                "result":"input_sent", "secondary_verification":False,
+                "frame_size":intent.frame.size, "recognition_points":intent.points,
+                "regions":[{"role":"context" if i>=len(points) else (
+                            "target" if len(points)==1 else ("source" if i==0 else "destination")),
+                            "bbox_xyxy_normalized":box, "bbox_px":pixel_box(intent.frame.size,box),
+                            "similarity":None, "profile":"verification_disabled"}
+                           for i,box in enumerate(intent.boxes)],
+            },intent.expected,(None,)*len(intent.boxes))
+        return result
     # The deploy destination still has coordinates and a debug crop, but never votes.
     capture_indices=tuple(i for i in range(len(intent.boxes))
                           if i!=1 or intent.verify_destination or log_success)
@@ -341,6 +546,15 @@ def send(points, latest:Callable[[Intent, tuple[tuple[int,int,int,int],...]], tu
         actual=tuple(latest(intent,pixel_boxes))
     except (RuntimeError,ValueError,OSError,TimeoutError) as exc:
         raise ActionCancelled(f"帧验证取消：未取到可用新帧（{exc}）") from exc
+    if len(actual)!=len(expected) or any(
+        not isinstance(patch,bytes) or not patch or len(patch)!=len(old)
+        for old,patch in zip(expected,actual)
+    ):
+        raise ActionCancelled("帧验证取消：新裁片不完整或尺寸不符")
+    # A normal first rejection earns one retry on a newly recognized origin.
+    # Prefer the fresh geometry and confirm capture integrity; do not score
+    # similarity again for this one attempt. A capture failure consumes no retry.
+    retry_override=_consume_retry(action_label,intent.boxes)
     scores=None
     talent_boxes=_talent_boxes(intent)
     dynamic = _dynamic_control(intent)
@@ -351,38 +565,48 @@ def send(points, latest:Callable[[Intent, tuple[tuple[int,int,int,int],...]], tu
         and item.get("label") in ("无穷镜像","万镜") and item.get("bbox")==intent.boxes[0]
         for key,item in intent.frame._wxq_targets.items())
     shop_detail = None
-    if len(actual)==len(expected):
+    roi_metrics = {}
+    if retry_override:
+        scores=(None,)*len(expected)
+        passed=True
+        print(f"帧验证重试：同一动作重新识别后放行一次（{action_label}）",flush=True)
+    else:
         if intent.shop_purchase:
             variant, cutoff = template
             score = score_fresh(actual[0], pixel_boxes[0], variant)
             shop_detail = {"name":score, "threshold":cutoff}
             scores = (score,)
             passed = score > cutoff
-        elif dynamic or log_success or talent_boxes or intent.animated_button or intent.login_entry:
+        else:
             def score_roi(i,a,b,box,pixels):
                 if i==1 and not intent.verify_destination:
                     return None
                 if i == 0 and intent.login_entry:
                     return verify_entry(a, b, pixels)
                 if i == 0 and intent.animated_button:
-                    return _button_similarity(a, b, pixels)
-                score=similarity_score(a,b)
-                if i == 1 and hero_cell and score <= SIMILARITY_THRESHOLD:
-                    return _hero_cell_similarity(a,b,pixels)
-                if i == 0 and dynamic and score <= SIMILARITY_THRESHOLD:
-                    if mirror:
-                        return _mirror_similarity(a,b,pixels)
                     return _button_similarity(a,b,pixels)
-                return _talent_similarity(a,b,pixels,score) if box in talent_boxes else score
+                if box in talent_boxes:
+                    return _talent_similarity(a,b,pixels,similarity_score(a,b))
+                # Escape/dismiss without a defined control keeps the stricter
+                # full-view comparison, never an alignment across the whole screen.
+                if not intent.scoped_shortcut and (not points or i>=len(points)):
+                    return similarity_score(a,b)
+                l,t,r,bottom=pixels
+                result=compare_aligned_roi(a,b,(r-l,bottom-t))
+                roi_metrics[i]=result
+                if result.changed >= CHANGED_PERCENT_CUTOFF/100:
+                    return 0.0
+                if not result.passed:
+                    if i == 1 and hero_cell:
+                        return _hero_cell_similarity(a,b,pixels)
+                    if i == 0 and dynamic:
+                        return _mirror_similarity(a,b,pixels) if mirror else _button_similarity(a,b,pixels)
+                return result.similarity
             scores=tuple(score_roi(i,a,b,box,pixels) for i,a,b,box,pixels in
                          zip(capture_indices,expected,actual,capture_boxes,pixel_boxes))
             passed=all(score>SIMILARITY_THRESHOLD for score in scores if score is not None)
-        else:
-            passed=all(verify_frames(a,b) for i,a,b in zip(capture_indices,expected,actual)
-                       if i!=1 or intent.verify_destination)
-    else:
-        passed=False
     if not passed:
+        _remember_rejection(action_label,intent.boxes)
         detail = ""
         if shop_detail is not None:
             detail = "（牌名模板 %.1f / 门槛 %.1f）" % (shop_detail["name"],shop_detail["threshold"])
@@ -391,7 +615,7 @@ def send(points, latest:Callable[[Intent, tuple[tuple[int,int,int,int],...]], tu
                       if score is not None and score <= SIMILARITY_THRESHOLD]
             if failed:
                 detail = "（" + "、".join(failed) + "）"
-        raise ActionCancelled("帧验证取消：目标区域已变化，等待重新识别"+detail)
+        raise TargetChanged("帧验证取消：目标区域已变化，等待重新识别"+detail)
     token=_sent.set(True)
     try:
         result=action()
@@ -400,21 +624,30 @@ def send(points, latest:Callable[[Intent, tuple[tuple[int,int,int,int],...]], tu
     if log_success and result is not False:
         archive.save_success({
             **audit, "time":datetime.now().astimezone().isoformat(timespec="milliseconds"),
-            "result":"input_sent",
+            "result":"input_sent", "retry_override":retry_override,
             "similarity_threshold":shop_detail["threshold"] if shop_detail else SIMILARITY_THRESHOLD,
             "frame_size":intent.frame.size, "recognition_points":intent.points,
             "regions":[{"role":"context" if i>=len(points) else (
                             "target" if len(points)==1 else ("source" if i==0 else "destination")),
                         "bbox_xyxy_normalized":box,"bbox_px":pixels,
                         "similarity":round(score,4) if score is not None else None,
-                        "profile":("not_verified" if score is None else
+                        "profile":("retry_after_rejection" if retry_override else
+                                   "not_verified" if score is None else
                                    "shop_name_template" if intent.shop_purchase else
                                    "login_entry" if i == 0 and intent.login_entry else
                                    "animated_button" if i == 0 and intent.animated_button else
                                    "hero_cell" if i == 1 and hero_cell else
                                    "mirror_card" if i == 0 and mirror else
                                    "dynamic_control" if i == 0 and dynamic else
-                                   "talent_title_icon_description" if box in talent_boxes else "strict_pixels"),
+                                   "talent_title_icon_description" if box in talent_boxes else
+                                   "gray_ssim_diff" if i in roi_metrics and roi_metrics[i].ssim < 1 else "strict_pixels"),
+                        **({"gray_ssim_diff":{"ssim":round(roi_metrics[i].ssim,4),
+                            "changed_fraction":round(roi_metrics[i].changed,5),
+                            "changed_fraction_cutoff":CHANGED_PERCENT_CUTOFF/100,
+                            "mean_difference":round(roi_metrics[i].mean_diff,3),
+                            "local_changes":roi_metrics[i].local_changes,
+                            "shift_px":roi_metrics[i].shift,"gray_bias":roi_metrics[i].gray_bias,
+                            "passed":roi_metrics[i].passed}} if i in roi_metrics else {}),
                         **({"shop_scores": {k:round(v,4) for k,v in shop_detail.items()}}
                            if shop_detail is not None else {})}
                        for i,(box,pixels,score) in zip(capture_indices,zip(capture_boxes,pixel_boxes,scores))]

@@ -22,6 +22,7 @@ import numpy as np
 import cv2
 import wanxiangqi_reader as wr
 from wanxiangqi.geometry import region_center
+from wanxiangqi.latest_frame import Captured, FramePending, LatestFramePump
 import wanxiangqi_actions as wa
 import wanxiangqi_frame_guard as guard
 from PIL import Image
@@ -98,24 +99,49 @@ def _adb_shot(output, after=None, *a, **k):
     return wr.monotonic_shared()
 
 
-from threading import Lock
+from threading import Event, Lock
 _SCREEN_CHANNEL = Lock()
+_ADB_GUARD_PENDING = Event()
 _guard_worker = None
 _mac_capture = None
+_live_pump = None
+
+
+def _poll_adb():
+    if _ADB_GUARD_PENDING.is_set() or not _SCREEN_CHANNEL.acquire(blocking=False):
+        return None
+    try:
+        if _ADB_GUARD_PENDING.is_set():
+            return None
+        # Timestamp at request start: a slow transport cannot smuggle a
+        # pre-action screen in as a post-action frame.
+        stamp = wr.monotonic_shared()
+        bgr = _grab_main_view()
+    finally:
+        _SCREEN_CHANNEL.release()
+    return Captured(Image.fromarray(cv2.cvtColor(bgr,cv2.COLOR_BGR2RGB)),stamp)
 
 
 @timed("操作前截图与裁片", threshold=.0)
 def _fresh_targets(intent, boxes):
     if _mac_capture is not None:
-        return _guard_worker.request(lambda _: _mac_capture.target_bytes(intent, boxes))
+        return _guard_worker.request(lambda _: _mac_capture.target_bytes(
+            intent, boxes, wait_for_producer=.24 if _live_pump is not None else 0.))
     def target_operation(grab):
-        # No second capture may compete with the normal screenshot path.
-        if not _SCREEN_CHANNEL.acquire(blocking=False):
-            raise TimeoutError("常规截图正在进行")
+        # Prioritize verification without running two ADB captures at once.
+        # A busy or timed-out transport still cancels the action.
+        _ADB_GUARD_PENDING.set()
+        locked = False
         try:
-            bgr=grab(.70)
+            locked = (_SCREEN_CHANNEL.acquire(timeout=.15) if _live_pump is not None
+                      else _SCREEN_CHANNEL.acquire(blocking=False))
+            if not locked:
+                raise TimeoutError("常规截图正在进行")
+            bgr=grab(.62 if _live_pump is not None else .70)
         finally:
-            _SCREEN_CHANNEL.release()
+            if locked:
+                _SCREEN_CHANNEL.release()
+            _ADB_GUARD_PENDING.clear()
         if (bgr.shape[1],bgr.shape[0])!=intent.frame.size:
             raise ValueError("截图视口尺寸变化")
         # Convert the chosen patches only. No image file or second OCR.
@@ -191,6 +217,35 @@ def _input(label, *command):
     return executed
 
 
+def _talent_space(frame, proof, owner=None):
+    label="选好天赋后按空格"
+    def dispatch():
+        _adb("shell","input","-d",DISPLAY,"keyevent",62,timeout=2)
+        return True
+    result=guard.send_scoped_shortcut(frame.view,proof,frame.rect,_fresh_targets,dispatch)
+    if result:
+        wa.flush_pending_after_shot(allow_capture=False)
+        wa.save_action_shot("前",label,allow_capture=False,view=frame.view)
+        wa._LAST_ACTION_AT=wa.monotonic_shared()
+        wa._LAST_ACTION_GAP=.10
+        wa._PENDING_AFTER=(label,time.monotonic())
+        wa._LAST_VIEW=None
+        wa._LAST_CAPTURE=None
+        print(f"{label}: ADB空格已发送",flush=True)
+    return result
+
+
+def _recovery_space(frame, owner=None):
+    if _mac_capture is not None and not _mac_capture.owns_view(frame.view):
+        return False
+
+    def dispatch():
+        _adb("shell","input","-d",DISPLAY,"keyevent",62,timeout=2)
+        return True
+
+    return guard.send_recovery_space(frame.view,dispatch)
+
+
 def _click_action(rect, point, label, execute=True, owner=None, detail='', wait=None, *a, **k):
     if not execute:
         return True
@@ -243,7 +298,7 @@ def _mouse(*arguments):
 
 
 def _install():
-    global _guard_worker, _mac_capture
+    global _guard_worker, _mac_capture, _live_pump
     backend=os.environ.get("WANXIANQI_CAPTURE","mac").strip().lower()
     if backend == "mac":
         from wanxiangqi.mac_capture import MacGameCapture
@@ -251,7 +306,8 @@ def _install():
         atexit.register(_mac_capture.close)
         previous_note=wa.note_frame_view
         def note_view(view):
-            _mac_capture.tag_view(view,wa.last_capture_time())
+            if getattr(view,'_wxq_mac_origin',None) is None:
+                _mac_capture.tag_view(view,wa.last_capture_time())
             previous_note(view)
         wa.note_frame_view=note_view
         _guard_worker=guard.CaptureWorker(lambda: None, timeout=1.35)
@@ -265,6 +321,8 @@ def _install():
     wr.capture_after = wa.capture_after = _capture_after
     wr.capture_view = wa.capture_view = _capture_view
     wa.click_action = _click_action
+    wa.press_talent_space = _talent_space
+    wa.press_recovery_space = _recovery_space
     wa._mouse = _mouse
     wa.display_scale = lambda *a, **k: 1.0
     wa.window_bounds = lambda *a, **k: (0.0, 0.0, float(GW), float(GH))
@@ -278,6 +336,23 @@ def _install():
     wa.wait_frontmost = lambda *a, **k: True
 
     import wanxiangqi_strategy as ws
+    if os.environ.get("WXQ_CAPTURE_QUEUE","1") != "0":
+        _live_pump = LatestFramePump(_mac_capture.poll_latest if _mac_capture is not None
+                                    else _poll_adb, clock=wr.monotonic_shared,
+                                    max_age=1.2 if _mac_capture is not None else 2.1,
+                                    logger=lambda text: print(text,flush=True))
+        pump, backend_capture = _live_pump, _mac_capture
+        def take_frame(not_before=0.):
+            pump.start()
+            shot = pump.take(not_before)
+            if backend_capture is not None and not backend_capture.owns_view(shot.view):
+                raise FramePending("截图助手已换代，旧队列帧不可识别")
+            return shot
+        ws._take_live_frame=take_frame
+        atexit.register(pump.close)
+    else:
+        _live_pump=None
+        ws._take_live_frame=None
     original_key = ws.Player.key
 
     def key(self, frame, action, label, detail="", *, verify=False):

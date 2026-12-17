@@ -64,18 +64,20 @@ class Archive:
         for i,(region,old,fresh) in enumerate(zip(record["regions"],before,latest),1):
             l,t,r,b=region["bbox_px"]
             for key,raw in (("recognition_png",old),("verified_png",fresh)):
+                if raw is None:
+                    continue
                 name=f"{i:02d}_"+("识别帧" if key=="recognition_png" else "执行前帧")+".png"
                 patch=Image.frombytes("RGB",(r-l,b-t),raw)
                 patch.save(folder/name,compress_level=1)
                 region[key]=name
-                if key=="verified_png":
+                if key=="verified_png" or (key=="recognition_png" and fresh is None):
                     mark=_crop_input_point(record,i-1,region["bbox_px"])
                     if mark is not None:
                         x,y=mark
                         radius=max(2,min(6,min(patch.size)//16))
                         ImageDraw.Draw(patch).ellipse((x-radius,y-radius,x+radius,y+radius),
                                                       fill=(255,0,0))
-                        annotated=f"{i:02d}_执行前帧_标点.png"
+                        annotated=f"{i:02d}_"+("执行前帧" if key=="verified_png" else "识别帧")+"_标点.png"
                         patch.save(folder/annotated,compress_level=1)
                         region["annotated_png"]=annotated
                         region["input_point_in_crop_px"]=mark

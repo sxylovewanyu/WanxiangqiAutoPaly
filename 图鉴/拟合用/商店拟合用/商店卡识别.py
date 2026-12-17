@@ -37,6 +37,7 @@ TEMPLATE_DIR = Path(HERE).parent.parent / '识别模板'
 sys.path.insert(0, str(Path(HERE).parent.parent.parent))   # 项目 OCR
 
 import wanxiangqi_special_cards as special
+import wanxiangqi_card_hash as card_hash
 
 CARD_W, CARD_H = 262, 364
 NAME_TH = 0.7          # 名条拟合可靠阈值
@@ -128,6 +129,7 @@ class ShopCardRecognizer:
 
     def _ensure_sift(self):
         special.shop_bank()  # share the existing background warm-up
+        card_hash.warm()
         if self.flann is not None:
             return
         self.sift = cv2.SIFT_create(nfeatures=400)
@@ -244,7 +246,8 @@ class ShopCardRecognizer:
         _t0 = _time.perf_counter() if _recog_log is not None else 0
         if _crop_archive is not None:
             _crop_archive.save(card, 's')
-        return self._finish(card, self._match(card, self._name_fit(card)), with_price, _t0)
+        match = self._match(card, self._name_fit(card))
+        return self._finish(card, self._hash_unknown(card, match), with_price, _t0)
 
     def recognize_many(self, cards, with_price=True):
         """按槽位顺序批量识别，复用相同像素的卡片匹配结果。"""
@@ -288,6 +291,7 @@ class ShopCardRecognizer:
                 sift_matches = {key: self._sift_votes(job.result()) for key, job in futures.items()}
             for key, card in pending.items():
                 match = self._match(card, name_matches[key], sift_matches.get(key))
+                match = self._hash_unknown(card, match)
                 matches[key] = match
                 self._match_cache[key] = match
                 if len(self._match_cache) > 256:
@@ -304,6 +308,14 @@ class ShopCardRecognizer:
                 f'槽位={len(cards)} 新匹配={len(pending)}',
             )
         return results
+
+    def _hash_unknown(self, card, match):
+        if match[1] is not None:
+            return match
+        hit = card_hash.lookup(card, 'shop')
+        if hit is None:
+            return match
+        return hit.category, hit.name, hit.title_score, '双区哈希', 0
 
     def _match(self, card, name_match, sift_match=None):
         cat, name, score = name_match

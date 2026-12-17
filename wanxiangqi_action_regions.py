@@ -90,7 +90,7 @@ _BUTTON_IDS = {"展开商店":"shop.expand","收起商店":"shop.collapse","刷�
     "现在退出":"match.exit","立即结算":"match.exit","立即结算/现在退出":"match.exit",
     "现在退出/立即结算":"match.exit","退出游戏":"game.exit","提前退出":"match.team_exit",
     "继续观战":"match.spectate","再来一局":"match.replay","下一步":"screen.next",
-    "关闭阵容预选面板":"popup.close_lineup","关闭积分保护卡弹窗":"popup.close_protection"}
+    "关闭阵容预选面板":"popup.close_lineup","取消使用积分保护卡":"popup.close_protection"}
 
 
 def button_id(label):
@@ -280,7 +280,6 @@ _SCREEN_BUTTONS={
     "局外·翻牌完成":(.845,.855,.995,.98),
     "局外·翻牌已达上限":(.845,.855,.995,.98),
     "局外·翻牌（选择奖励）":(.169,.284,.351,.771),
-    "局外·积分保护卡弹窗":(.692,.271,.744,.336),
 }
 
 

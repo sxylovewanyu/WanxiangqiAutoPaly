@@ -145,7 +145,7 @@ import wanxiangqi_art as art
 import wanxiangqi_state_rules as state_rules
 import wanxiangqi_scene_bridge as scene_bridge
 import wanxiangqi_lineups as lineups
-from wanxiangqi_live_ui import live_foreground, protection_close_point
+from wanxiangqi_live_ui import live_foreground, protection_cancel_point
 from wanxiangqi_action_api import find_text_button
 
 from wanxiangqi.config import read_json, region_at
@@ -177,6 +177,7 @@ STATE_LOBBY = "局外"
 # 不在里面,任何阶段都不用。万镜是棋手镜的秘技牌:用 4 张镜像后获得,
 # 拖到战场会随机复制场上 4 张不同的英雄牌,和无穷镜像一样拖下去就生效。
 MIRROR_USE_CARDS = ("无穷镜像", "万镜")
+from wanxiangqi_special_cards import YAO_DEER_HAND, exact as special_card_exact
 
 # 先上阵再出售的英雄:场上出售失败(没找到英雄/拖到出售区又退回备战席)时,
 # 下一帧再试;连试这么多次还不成,才记为不可出售,免得同一只英雄卡住整个
@@ -2829,11 +2830,10 @@ OUTSIDE_SCREENS: list[dict[str, Any]] = [
         "name": "局外·积分保护卡弹窗",
         "state": STATE_LOBBY,
         # 被淘汰/结算后会弹"检测到您有未使用的积分保护卡,是否使用?",
-        # 压在翻牌页上面。只点右上角 X 关掉,不使用也不点"取消"。
+        # 压在翻牌页上面。必须由保护卡弹窗模板定位左侧取消。
         "probes": {"dialog": ("积分保护卡",)},
-        "click": (0.719, 0.279),
-        "label": "关闭积分保护卡弹窗",
-        "detail": "弹窗右上角 X(不使用保护卡)",
+        "label": "取消使用积分保护卡",
+        "detail": "弹窗左侧取消",
     },
     {
         "name": "局外·登录公告",
@@ -4069,15 +4069,15 @@ def read_frame_state(
         }
     if vote is None:
         vote = scene_bridge.read_votes(view)
-    if getattr(rule,"label",None) == "局外-积分保护卡使用":
-        actual_close = protection_close_point(view)
-        if actual_close is None:
+    actual_cancel = protection_cancel_point(view)
+    if actual_cancel is not None or getattr(rule,"label",None) == "局外-积分保护卡使用":
+        if actual_cancel is None:
             return None, (scene_bridge.AUCTION_WAIT if vote.get("family") == "auction"
                           else scene_bridge.SCENE_WAIT), None
         return None, STATE_LOBBY, {
             "name":"局外·积分保护卡弹窗", "state":STATE_LOBBY,
-            "click":actual_close, "label":"关闭积分保护卡弹窗",
-            "action_bbox":getattr(actual_close, "bbox", None),
+            "click":actual_cancel, "label":"取消使用积分保护卡",
+            "action_bbox":getattr(actual_cancel, "bbox", None),
         }
     state, screen = detect_state(view, rule=rule)
     if vote:
@@ -4122,6 +4122,13 @@ def read_frame_state(
     return read_round(view), state, screen
 
 
+from wanxiangqi.latest_frame import FramePending
+
+
+# Only the live launcher installs this; offline and explicit capture stay compatible.
+_take_live_frame = None
+
+
 class Frame:
     _last_fit_scene = None
     _last_fit_at = 0.0
@@ -4131,94 +4138,120 @@ class Frame:
         """Normalized XYXY targets from this screenshot and its scoped readers."""
         return action_regions.targets(self)
 
+    @property
+    def path(self):
+        # Most consumers use in-memory view. Only legacy path-based readers
+        # materialize this exact frame, never a later producer capture.
+        if self._path is None:
+            self._path = wa.new_capture_path()
+            self.view.save(self._path)
+        return self._path
+
+    @path.setter
+    def path(self, value):
+        self._path = value
+
     def __init__(self, execute: bool = False, read_state: bool = True) -> None:
         """截一帧游戏画面。
 
         ``read_state=False`` 只截画面、不读"第N回合"和画面状态:动作之后
         单纯为了核对备战席/商店而截的帧用这个,省掉一次全屏状态识别。
         """
-        if not wa._same_window_owner(wa.frontmost_app(), wa.WINDOW_OWNER):
-            wa._focus_window(wa.WINDOW_OWNER, "activate", required=False)
-            # 切过去就立刻截,不再固定睡 0.35 秒(前台应用被反复抢走时,
-            # 每帧白等的时间比截图本身还长)。
-            wa.wait_frontmost(wa.WINDOW_OWNER)
-        # 窗口位置/缩放 2 秒内复用一份:每帧各查一次助手进程要 ~0.09 秒。
-        self.bounds, self.scale = wa.cached_window_geometry()
-        self.path = wa.new_capture_path()
-        # 动作刚做完时画面还没渲染完:等够 0.5 秒再截,否则这一帧还是动作前
-        # 那一幕(刷新商店后"分析的还是旧画面"就是这么来的)。截图助手会直接
-        # 等到那个时刻之后的那一帧,等待和截图是一步;退回 screencapture 时
-        # 才会先睡再截。只让助手编码游戏画面那一块(box),Python 不用再解
-        # 一张整屏 png;助手不可用时退回整屏截图,这里自己裁。
-        #
-        # 游戏画面那一块不是拿固定边距算的:窗口动过/缩放过的第一帧先截整屏,
-        # 在窗口里量出标题栏和工具栏的内侧(``detect_game_box``),之后一直
-        # 用这个框,窗口位置一变(缓存的 bounds 变了)就重新量。
-        box = wa.cached_game_box(self.bounds, self.scale)
-        cache_box_after_validation = box is None
-        if box is None:
-            cropped = wa._capture(self.path, after=wa.capture_deadline(), box=None)
-            image = Image.open(self.path).convert("RGB")
-            detected = wa.detect_game_box(image, self.bounds, self.scale)
-            box = wa.resolve_game_box(image, self.bounds, self.scale, detected=detected)
-            width, height = box[2] - box[0], box[3] - box[1]
-            if width < 400 or height < 250:
-                raise RuntimeError(
-                    f"游戏画面定位异常:备用区域只有 {width}×{height} 像素。"
-                    "请把腾讯应用宝中的游戏窗口完整显示在前台后重试。"
-                )
-            if detected is None:
-                print(
-                    f"游戏画面:未能量出模拟器边框,按固定边距 {width}×{height}"
-                    f" 像素(左上 {box[0]},{box[1]})。",
-                    flush=True,
-                )
-            else:
-                ref_width, ref_height = wa.GAME_VIEW_REFERENCE
-                print(
-                    f"游戏画面:{width}×{height} 像素(左上 {box[0]},{box[1]},"
-                    f"窗口 {self.bounds[2]:.0f}×{self.bounds[3]:.0f} 点"
-                    f" @{self.scale:g}x,宽高比 {width / height:.3f}"
-                    f" {wa.GAME_VIEW_ASPECT:.3f});坐标基准 {ref_width}×{ref_height},"
-                    f"缩放 x{width / ref_width:.3f} y{height / ref_height:.3f}。",
-                    flush=True,
-                )
+        if read_state and _take_live_frame is not None:
+            shot = _take_live_frame(wa.capture_deadline())
+            self._path = None
+            self.view = shot.view
+            self.scale = 1.0
+            self.bounds = (0., 0., float(self.view.width), float(self.view.height))
+            self.box = (0, 0, self.view.width, self.view.height)
+            self.rect = wa.box_rect(self.box, self.scale)
+            wa.note_frame_geometry(self.bounds, self.rect)
+            wa.adopt_queued_capture(shot.stamp)
+            self.captured_at = time.time() - max(0.,wa.monotonic_shared()-shot.stamp)
+            wa.note_frame_view(self.view)
         else:
-            cropped = wa._capture(
-                self.path, after=wa.capture_deadline(), box=box, wait_change=True
-            )
-            image = Image.open(self.path).convert("RGB")
-        # 点击和裁剪永远用同一个框:像素框换成屏幕点数矩形给 click_action/
-        # 拖拽用,画面按同一个框裁--两套坐标不会再各算各的。
-        self.box = box
-        self.rect = wa.box_rect(box, self.scale)
-        # 登记这一帧的窗口位置：动作发出前如果窗口被拖动，rect_now() 会
-        # 把归一化坐标重映射到新位置，避免点到旧坐标。
-        wa.note_frame_geometry(self.bounds, self.rect)
-        # 这一帧是什么时候拍的:刷新/展开商店之后的"稳定等待"要按**拍照时间**
-        # 算,不能按分析它的时间算。等 OCR 跑完已经过了大半秒,按"现在"算
-        # 会被误认为已经稳定,其实分析的是刷新前的旧画面。
-        lag = max(0.0, wa.monotonic_shared() - wa.last_capture_time())
-        self.captured_at = time.time() - lag
-        self.view = image
-        if (image.width, image.height) != (box[2] - box[0], box[3] - box[1]):
-            self.view = image.crop(box)
-        # 只有退回整屏截图时才检查遮挡：截图助手直接抓的是游戏窗口自己的
-        # 画面，哪怕 VS Code 盖在上面也能拿到正确内容。整屏截图被盖住时
-        # 截到的是编辑器/浏览器，OCR 会把里面的 JSON/文字当成牌名。
-        if not cropped:
-            covered = wa.game_window_covered(self.box, self.scale)
-            if covered is not None:
-                raise RuntimeError(
-                    f"游戏窗口被「{covered}」遮挡:请把 {wa.GAME_APP_NAME} 切到前面"
-                    "(或把 VS Code 移到另一个桌面/显示器),再重试"
+            if not wa._same_window_owner(wa.frontmost_app(), wa.WINDOW_OWNER):
+                wa._focus_window(wa.WINDOW_OWNER, "activate", required=False)
+                # 切过去就立刻截,不再固定睡 0.35 秒(前台应用被反复抢走时,
+                # 每帧白等的时间比截图本身还长)。
+                wa.wait_frontmost(wa.WINDOW_OWNER)
+            # 窗口位置/缩放 2 秒内复用一份:每帧各查一次助手进程要 ~0.09 秒。
+            self.bounds, self.scale = wa.cached_window_geometry()
+            self.path = wa.new_capture_path()
+            # 动作刚做完时画面还没渲染完:等够 0.5 秒再截,否则这一帧还是动作前
+            # 那一幕(刷新商店后"分析的还是旧画面"就是这么来的)。截图助手会直接
+            # 等到那个时刻之后的那一帧,等待和截图是一步;退回 screencapture 时
+            # 才会先睡再截。只让助手编码游戏画面那一块(box),Python 不用再解
+            # 一张整屏 png;助手不可用时退回整屏截图,这里自己裁。
+            #
+            # 游戏画面那一块不是拿固定边距算的:窗口动过/缩放过的第一帧先截整屏,
+            # 在窗口里量出标题栏和工具栏的内侧(``detect_game_box``),之后一直
+            # 用这个框,窗口位置一变(缓存的 bounds 变了)就重新量。
+            box = wa.cached_game_box(self.bounds, self.scale)
+            cache_box_after_validation = box is None
+            if box is None:
+                cropped = wa._capture(self.path, after=wa.capture_deadline(), box=None)
+                image = Image.open(self.path).convert("RGB")
+                detected = wa.detect_game_box(image, self.bounds, self.scale)
+                box = wa.resolve_game_box(image, self.bounds, self.scale, detected=detected)
+                width, height = box[2] - box[0], box[3] - box[1]
+                if width < 400 or height < 250:
+                    raise RuntimeError(
+                        f"游戏画面定位异常:备用区域只有 {width}×{height} 像素。"
+                        "请把腾讯应用宝中的游戏窗口完整显示在前台后重试。"
+                    )
+                if detected is None:
+                    print(
+                        f"游戏画面:未能量出模拟器边框,按固定边距 {width}×{height}"
+                        f" 像素(左上 {box[0]},{box[1]})。",
+                        flush=True,
+                    )
+                else:
+                    ref_width, ref_height = wa.GAME_VIEW_REFERENCE
+                    print(
+                        f"游戏画面:{width}×{height} 像素(左上 {box[0]},{box[1]},"
+                        f"窗口 {self.bounds[2]:.0f}×{self.bounds[3]:.0f} 点"
+                        f" @{self.scale:g}x,宽高比 {width / height:.3f}"
+                        f" {wa.GAME_VIEW_ASPECT:.3f});坐标基准 {ref_width}×{ref_height},"
+                        f"缩放 x{width / ref_width:.3f} y{height / ref_height:.3f}。",
+                        flush=True,
+                    )
+            else:
+                cropped = wa._capture(
+                    self.path, after=wa.capture_deadline(), box=box, wait_change=True
                 )
-        # 只有尺寸合理且本帧遮挡检查通过后才缓存；否则后续帧可能绕过整屏
-        # 遮挡检查，把错误区域当成游戏画面并持续沿用旧状态。
-        if cache_box_after_validation:
-            wa.remember_game_box(self.bounds, self.scale, box)
-        # 动作前的留痕截图直接存这张裁好的画面,不再解析一遍整屏 png。
-        wa.note_frame_view(self.view)
+                image = Image.open(self.path).convert("RGB")
+            # 点击和裁剪永远用同一个框:像素框换成屏幕点数矩形给 click_action/
+            # 拖拽用,画面按同一个框裁--两套坐标不会再各算各的。
+            self.box = box
+            self.rect = wa.box_rect(box, self.scale)
+            # 登记这一帧的窗口位置：动作发出前如果窗口被拖动，rect_now() 会
+            # 把归一化坐标重映射到新位置，避免点到旧坐标。
+            wa.note_frame_geometry(self.bounds, self.rect)
+            # 这一帧是什么时候拍的:刷新/展开商店之后的"稳定等待"要按**拍照时间**
+            # 算,不能按分析它的时间算。等 OCR 跑完已经过了大半秒,按"现在"算
+            # 会被误认为已经稳定,其实分析的是刷新前的旧画面。
+            lag = max(0.0, wa.monotonic_shared() - wa.last_capture_time())
+            self.captured_at = time.time() - lag
+            self.view = image
+            if (image.width, image.height) != (box[2] - box[0], box[3] - box[1]):
+                self.view = image.crop(box)
+            # 只有退回整屏截图时才检查遮挡：截图助手直接抓的是游戏窗口自己的
+            # 画面，哪怕 VS Code 盖在上面也能拿到正确内容。整屏截图被盖住时
+            # 截到的是编辑器/浏览器，OCR 会把里面的 JSON/文字当成牌名。
+            if not cropped:
+                covered = wa.game_window_covered(self.box, self.scale)
+                if covered is not None:
+                    raise RuntimeError(
+                        f"游戏窗口被「{covered}」遮挡:请把 {wa.GAME_APP_NAME} 切到前面"
+                        "(或把 VS Code 移到另一个桌面/显示器),再重试"
+                    )
+            # 只有尺寸合理且本帧遮挡检查通过后才缓存；否则后续帧可能绕过整屏
+            # 遮挡检查，把错误区域当成游戏画面并持续沿用旧状态。
+            if cache_box_after_validation:
+                wa.remember_game_box(self.bounds, self.scale, box)
+            # 动作前的留痕截图直接存这张裁好的画面,不再解析一遍整屏 png。
+            wa.note_frame_view(self.view)
         # 2026-12-06 新画面判定：状态模板（掩码吻合度）+ 战斗统计标题 +
         # 拍卖高卡 + 天赋徽章颜色。read_state=False 的核对帧也算，这样
         # shop_open / 二次复核可以直接用模板结果，不再跑 OCR。
@@ -5777,6 +5810,8 @@ class Player:
         # rounds 置 0,下一次读"第N回合"时重新计数;等级回 1,
         # 之后由商店概率条和核实过的升级重新推进(否则上一局的等级会带进新局)。
         lineups.reset()
+        frame_guard.clear_rejection_history()
+        frame_guard.reset_match_failures()
         self._effect_followup = None
         self._lineup_probe_at = 0.0
         self._lineup_bans_confirmed = False
@@ -5805,6 +5840,7 @@ class Player:
         self.auction_listing: str | None = None
         self.auction_skipped: str | None = None
         self.talent_selected_at = 0.0
+        self._talent_space_until = 0.0
         self.talent_screen_since = 0.0
         self.refresh_pending = False
         self.refresh_at = 0.0
@@ -6821,6 +6857,34 @@ class Player:
             choose = bool(rule.get("选择") or rule.get("性质") == "二次选择")
             self._effect_followup = (name, time.monotonic() + (2.40 if choose else 1.10))
 
+    def _try_yao_deer(self,frame,cards) -> bool:
+        if frame.state!=STATE_PREP or self._effect_use_capped(YAO_DEER_HAND) or self._blocked(YAO_DEER_HAND):
+            return False
+        for card in cards:
+            meta=card.get("special_card") or {}
+            box=action_regions.card_bounds(card)
+            if (str(card.get("text") or "").strip()!=YAO_DEER_HAND or
+                    meta.get("key")!="player-yaomei:live:deer" or
+                    card.get("identify_method")!="专项精确OCR" or
+                    card.get("target_stale") or box is None):
+                continue
+            try:
+                self.use_bench_card(frame,card,YAO_DEER_HAND,verify_destination=False)
+            except frame_guard.TargetChanged as exc:
+                self.talk(f"神奇小鹿未发出：{exc}")
+                return bool(getattr(frame.view,"_wxq_consumed_frame",False))
+            except frame_guard.ActionCancelled as exc:
+                self._note_effect_use_try(YAO_DEER_HAND)
+                self._block(YAO_DEER_HAND,4.)
+                self.talk(f"神奇小鹿未发出：{exc}")
+                return bool(getattr(frame.view,"_wxq_consumed_frame",False))
+            self._note_effect_use_try(YAO_DEER_HAND)
+            self._last_used_effect=YAO_DEER_HAND
+            self._effect_followup=(YAO_DEER_HAND,time.monotonic()+8.)
+            self.talk("策略：使用神奇小鹿，等待明确的秘技候选")
+            return True
+        return False
+
     def advance_effect_followup(self, frame: Frame) -> bool:
         """Resume one deferred effect on a normal, fresh main-loop frame."""
         pending = getattr(self, "_effect_followup", None)
@@ -6842,6 +6906,18 @@ class Player:
         if not wa.effect_dialog_title_visible(frame.view):
             return True
         options = wa.read_selection_options(frame.view, wa.selection_band(self.config), self.catalogs)
+        if name==YAO_DEER_HAND:
+            deer=[c for c in options if special_card_exact(c.get("text"),"yao_deer_choice")
+                  and action_regions.card_bounds(c) is not None]
+            if len(deer)<2 or len(deer)!=len(options):
+                return True
+            chosen=deer[0]
+            clicked=act.select_effect_option(frame,chosen,self.config,execute=self.execute,
+                owner=self.owner,detail=f"神奇小鹿：{chosen['text']}")
+            if clicked is not False:
+                self._effect_followup=None
+                self._block("锦囊选择框",HERO_CHOICE_BLOCK_SECONDS)
+            return True
         if len(options) < 2 or not any(option.get("match") for option in options):
             return True
         option, reason = wa.choose_selection(
@@ -8575,6 +8651,7 @@ class Player:
                             f"棋盘确认上阵:{self.board.heroes[hero].label()}"
                             f"(上场次数:{self.board.heroes[hero].deploy_count})"
                         )
+                    frame_guard.note_deploy_outcome(hero,True)
                     wa.record_action_result(
                         f"上阵 {hero}", True, f"第{cell[0]}排第{cell[1]}列,场上人数增加"
                     )
@@ -8605,6 +8682,7 @@ class Player:
                             ) = previous_record
                     if not self.watch_deploy:
                         self.board.save(BOARD_STATE_PATH, self.rounds)
+                    frame_guard.note_deploy_outcome(hero,False)
                     wa.record_action_result(
                         f"上阵 {hero}", False, "拖拽后场上人数未增加,已撤销记录"
                     )
@@ -8811,6 +8889,11 @@ class Player:
                     self.pending_sales.append(hero)
                 return True
 
+        # 瑶的手牌只认实机精确 OCR 的裸名。带后缀的五种卡只在选项框点，
+        # 「小鹿的庇护」仍走装备流程，不当作神奇小鹿。
+        if self._try_yao_deer(frame,cards):
+            return True
+
         # 1. 镜像牌:无穷镜像、万镜(四字名字允许一个 OCR 错字,且要第二帧复现)
         mirror_hits: dict[str, tuple[int, dict[str, Any]]] = {}
         for index, card in enumerate(cards):
@@ -8833,12 +8916,15 @@ class Player:
                 self.talk(f"提示:只读到一次「{mirror}」,第二帧没复现,按规则不使用。")
                 continue
             self.talk(f"策略1:使用备战席的{mirror}")
-            self._note_effect_use_try(mirror)
             try:
                 self.use_effect_card(frame, mirror, source_card=card)
+            except frame_guard.TargetChanged as exc:
+                self.talk(f"未发出:{exc}")
+                return True
             except (RuntimeError, ValueError) as exc:
                 self._block(mirror)
                 self.talk(f"跳过:{exc}")
+            self._note_effect_use_try(mirror)
             return True
         unused_mirror = [
             name for name in names if "镜像" in name and name != "无穷镜像"
@@ -9598,6 +9684,70 @@ class Player:
         return False
 
     # -- 天赋 -------------------------------------------------------------
+    def _arm_talent_space(self) -> None:
+        self.talent_selected_at = time.time()
+        self._talent_space_until = self.talent_selected_at + 7.0 if self.execute else 0.0
+
+    def _apply_action_recovery(self, frame: Frame) -> bool:
+        if not self.execute:
+            return False
+        eligible = (frame.state in (
+            STATE_PREP,STATE_TALENT,STATE_BATTLE,STATE_AUCTION,scene_bridge.SELECTION,
+        ) or (getattr(frame,"screen",None) or {}).get("name")=="局内·左侧天赋详情")
+        if not eligible:
+            return False
+        captured_at=getattr(frame,"captured_at",0.)
+        if not 0. <= time.time()-captured_at <= 2.0:
+            return False
+        target=frame_guard.next_recovery(captured_at)
+        if target is None:
+            return False
+        try:
+            sent=wa.press_recovery_space(frame,self.owner)
+        except (RuntimeError,OSError,ValueError) as exc:
+            self.talk(f"恢复空格未确认（{target}）：{exc}")
+        else:
+            self.talk(f"恢复空格{'已发送' if sent else '未发出'}（{target}）")
+        return True
+
+    def _apply_talent_space(self, frame: Frame) -> bool:
+        expires=getattr(self,"_talent_space_until",0.)
+        if not expires:
+            return False
+        if time.time()>=expires:
+            self._talent_space_until=0.
+            return False
+        if getattr(frame,"captured_at",0.)<self.talent_selected_at:
+            return True
+        screen=getattr(frame,"screen",None) or {}
+        name=screen.get("name")
+        label=getattr(getattr(frame,"rule",None),"label","")
+        proof=None
+        if name=="局内·左侧天赋详情" and screen.get("context_boxes"):
+            proof=screen["context_boxes"][0]
+        elif label=="天赋选择后-天赋预览" and frame.state not in (STATE_BATTLE,STATE_LOBBY):
+            # Single centered preview's name and art; verified as a card,
+            # not a generic empty board region or old pre-click selection.
+            proof=(.40,.29,.60,.67)
+        elif frame.state in (STATE_BATTLE,STATE_AUCTION,STATE_LOBBY) or (
+                frame.state==STATE_PREP and (
+                    getattr(frame,"visual_vote",{}).get("prep_controls_verified")
+                    or getattr(frame,"ready_touch_point",None) is not None)):
+            self._talent_space_until=0.
+        if proof is None:
+            return False
+        ready_at=self.talent_selected_at+.50
+        if time.time()<ready_at or getattr(frame,"captured_at",0.)<ready_at:
+            # Don't close the overlay through another branch before the
+            # requested half-second and a truly post-deadline frame.
+            return True
+        self._talent_space_until=0.  # one attempt, including uncertain dispatch
+        try:
+            wa.press_talent_space(frame,proof,self.owner)
+        except (RuntimeError,OSError,ValueError) as exc:
+            self.talk(f"天赋后空格未确认：{exc}")
+        return True
+
     def talent_step(self, frame: Frame) -> None:
         now = time.time()
         rule_label = str(getattr(getattr(frame, "rule", None), "label", "") or "")
@@ -9653,7 +9803,7 @@ class Player:
             )
             self._record_talent(choice, "按优先度")
             # 点击已经消耗识别帧，下一帧确认预览仍在后再关闭。
-            self.talent_selected_at = time.time()
+            self._arm_talent_space()
             return
         except frame_guard.ActionCancelled:
             raise  # A rejected crop consumes this frame; never pick a fallback on it.
@@ -9681,7 +9831,7 @@ class Player:
                         f"（{choice.get('text') or '?'}，模板={rule_label or '无'}），"
                         "直接选这张"
                     )
-                    act.select_talent(
+                    sent = act.select_talent(
                         frame,
                         (
                             float(choice["centre"]) / frame.view.width,
@@ -9691,8 +9841,10 @@ class Player:
                         execute=self.execute,
                         owner=self.owner,target_bbox=action_regions.card_bounds(choice),
                     )
+                    if self.execute and sent is False:
+                        return
                     self._record_talent(choice, "只读到一张")
-                    self.talent_selected_at = time.time()
+                    self._arm_talent_space()
                     return
                 key = f"天赋候选读空{self.rounds}"
                 if key not in self.hinted:
@@ -9708,7 +9860,7 @@ class Player:
                 f"天赋不在优先度表里({exc}),改选最左边一张:"
                 f"{choice.get('text') or '?'}"
             )
-            act.select_talent(
+            sent = act.select_talent(
                 frame,
                 (
                     float(choice["centre"]) / frame.view.width,
@@ -9718,8 +9870,10 @@ class Player:
                 execute=self.execute,
                 owner=self.owner,target_bbox=action_regions.card_bounds(choice),
             )
+            if self.execute and sent is False:
+                return
             self._record_talent(choice, "表外兜底")
-            self.talent_selected_at = time.time()
+            self._arm_talent_space()
 
     def _record_talent(
         self, choice: dict[str, Any] | None, note: str = ""
@@ -10205,6 +10359,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     if args.execute:
+        print(f"二次验帧：{'开启' if frame_guard.SECONDARY_VERIFICATION else '关闭（不取执行前新帧）'}",flush=True)
         wa._require_executable()
         wa._focus_window(wa.WINDOW_OWNER, "activate", required=True)
 
@@ -10236,6 +10391,7 @@ def main(argv: list[str] | None = None) -> int:
     ranking_checked_at = 0.0
     next_memory_sample = time.monotonic() + 120.0
     capture_retry = _CaptureRetry()
+    idle_since = time.monotonic()
 
     def pace(frame_started: float) -> None:
         """2026-12-06 用户要求删除所有 sleep：不再限制帧间隔，立刻进入下一帧。"""
@@ -10266,12 +10422,35 @@ def main(argv: list[str] | None = None) -> int:
                     continue
             try:
                 frame = Frame(args.execute)
+            except FramePending:
+                count -= 1
+                if (args.once or args.frames) and time.monotonic() - idle_since >= 12.0:
+                    print("12 秒未收到可处理的新帧，结束有限帧测试。", flush=True)
+                    break
+                # No capture wait or OCR on a stale frame. Yield briefly so
+                # the empty mailbox does not busy-spin and compete with SCK.
+                time.sleep(.012)
+                continue
             except Exception as exc:  # 窗口被切走等
                 capture_retry.failed(exc, single=args.once)
                 if args.once:
                     break
                 continue
             capture_retry.recovered()
+            idle_since = time.monotonic()
+            if args.execute:
+                stage=str((frame.screen or {}).get("name") or "")
+                round_id=max(player.rounds,getattr(frame,"round",None) or 0)
+                scope=("outside",stage) if frame.state in (STATE_LOBBY,STATE_PREGAME) else ("match",round_id)
+                frame_guard.set_rejection_scope(scope)
+            if player._apply_action_recovery(frame):
+                if args.once:
+                    break
+                continue
+            if player._apply_talent_space(frame):
+                if args.once:
+                    break
+                continue
             if ((getattr(frame, "screen", None) or {}).get("name") == "局内·阵容预选"
                     and player.handle_opening_lineup(frame)):
                 if args.once:
@@ -10601,7 +10780,7 @@ def main(argv: list[str] | None = None) -> int:
             wa.record_command("-- 手动停止 --")
     finally:
         # 最后一个动作可能还没等到下一帧(--once、退出、出错):把"后"图补上。
-        wa.flush_pending_after_shot()
+        wa.flush_pending_after_shot(allow_capture=_take_live_frame is None)
     return 0
 
 

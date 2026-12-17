@@ -31,6 +31,7 @@ except ImportError:
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT))
 import wanxiangqi_special_cards as special
+import wanxiangqi_card_hash as card_hash
 
 W, H = 2048, 1281
 SKILL_BOX, SKILL_GAP, PEEK, FULL = 151, 33, 148, 155
@@ -251,6 +252,7 @@ def _special_bench_match(im, boxes, y0, y1, strips, name_matches, skill):
         for i,row in verified.items():
             has_real_reference = bool(row["bench"])
             if (row["key"] in name_hints[i] or has_real_reference
+                    or row.get("exact_live_ocr_only")
                     or (skill and i==0 and row.get("player_id"))):
                 if row["name"] == "无穷镜像" and not (skill and i==0):
                     continue
@@ -323,6 +325,7 @@ def warm_reference_data(shared_recognizer=None):
     judge_mod()
     name_mat()
     _special_bench_bank()
+    card_hash.warm()
     from tools import bench_dense_names
     widths = {name_box(r-l, 139)[2]-NAME_X0
               for skill in (False,True) for count in (13,14)
@@ -494,6 +497,7 @@ def identify_pil(im, image_name='', *, action_epoch=None):
         name_matches = name_fit_many(strips)
     specialized = _special_bench_match(im, boxes, y0, y1, strips, name_matches, skill)
     fallback = {}
+    conflicting = set()
     out = []
     for i, ((x0, x1), (nx0, ny0, nx1, ny1), (name, score, score2)) in enumerate(
         zip(boxes, name_boxes, name_matches), 1
@@ -504,6 +508,7 @@ def identify_pil(im, image_name='', *, action_epoch=None):
             name, score, dense_method = dense_matches[i-1]
             if special_match and name and special_match[0]["name"] != name:
                 # Independent strong disagreement is not enough evidence for a live action.
+                conflicting.add(i)
                 special_match = None
                 name = None
             confident = bool(special_match or name)
@@ -544,6 +549,21 @@ def identify_pil(im, image_name='', *, action_epoch=None):
             row = special.exact("镜像","bench")
             item.update(name="镜像", method="禁用镜像", disabled=True,
                         special_card=special.public_meta(row) if row else None)
+        elif item['index'] not in conflicting and not (skill and item['index'] == 1):
+            hit = None
+            if item['name'] in ('庄周', '未识别') and card_hash.enabled():
+                crop = im.crop((left,y0,right,y1))
+                # One audited collision is allowed to correct an existing name,
+                # but only from the separate dark-title and portrait bank.
+                audited = card_hash.lookup(crop, 'bench_dark')
+                if audited and audited.name == '万镜':
+                    hit = audited
+                elif item['name'] == '未识别':
+                    hit = card_hash.lookup(crop, 'bench')
+            if hit is not None:
+                row = special.exact(hit.name, 'bench')
+                item.update(name=hit.name, score=round(hit.title_score, 3), method='双区哈希',
+                            special_card=special.public_meta(row) if row else None)
     meta = {'image': str(image_name), 'slot_count': n, 'skill_present': skill, 'cards': out}
     if recog_log is not None:
         recog_log.log('bench_identify', time.perf_counter() - _t0,

@@ -3880,6 +3880,13 @@ def open_view(screenshot: Path, box: tuple[int, int, int, int]) -> Image.Image:
     return image.crop((left, top, right, bottom))
 
 
+def adopt_queued_capture(stamp: float) -> None:
+    """Update capture bookkeeping on the consumer; the producer never touches action state."""
+    global _LAST_CAPTURE, _LAST_CAPTURE_TIME
+    _LAST_CAPTURE = None
+    _LAST_CAPTURE_TIME = stamp
+
+
 def last_capture_time() -> float:
     """最近一张截图的拍摄时刻（共用时钟，0 表示还没截过）。"""
     return _LAST_CAPTURE_TIME
@@ -4214,6 +4221,35 @@ def press_key(
         # 支持多键序列（如空格+ESC）：每个字符依次按键
         for ch in key_seq:
             _mouse("keychar", ch)
+
+
+def press_talent_space(frame, proof, owner):
+    """Send exactly one desktop space after confirming the same preview on a fresh crop."""
+    rect=getattr(frame,"rect",None)
+    if not owner or not rect or globals().get("_ADB_YIELD_ACTIONS"):
+        return False
+
+    def send_space():
+        if not _same_window_owner(frontmost_app(),owner):
+            raise frame_guard.ActionCancelled("游戏已失去焦点，取消空格")
+        _mouse_unchecked("keychar"," ")
+        return True
+
+    return frame_guard.send_scoped_shortcut(frame.view,proof,rect,_native_target_bytes,send_space)
+
+
+def press_recovery_space(frame, owner):
+    """Emergency in-game Space only, not the older ESC+Space shortcut."""
+    if not owner or not getattr(frame,"rect",None) or globals().get("_ADB_YIELD_ACTIONS"):
+        return False
+
+    def dispatch():
+        if not _same_window_owner(frontmost_app(),owner):
+            raise frame_guard.ActionCancelled("游戏已失去焦点，取消恢复空格")
+        _mouse_unchecked("keychar"," ")
+        return True
+
+    return frame_guard.send_recovery_space(frame.view,dispatch)
 
 
 def dismiss_overlay(frame, owner):
@@ -4585,7 +4621,7 @@ def talent_action(
     choice, reason = choose_talent(options, talent_priority(config), name)
     position = options.index(choice) + 1
     detail = f"{_talent_label(choice)}（第{position}张；{reason}）"
-    click_observed(
+    fired=click_observed(
         image, action_regions.card_bounds(choice), rect,
         (choice["centre"] / image.width, talent_click_y(config)),
         "选择天赋",
@@ -4593,6 +4629,8 @@ def talent_action(
         owner,
         detail=detail,
     )
+    if execute and fired is False:
+        raise frame_guard.ActionCancelled("天赋未发送，不执行后续空格")
     # 2026-12-02 用户要求：记录天赋选择
     if execute:
         record_command(f"点击天赋 {_talent_label(choice)}（第{position}张）")

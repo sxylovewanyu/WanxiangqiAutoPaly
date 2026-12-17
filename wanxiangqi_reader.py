@@ -1111,6 +1111,10 @@ def read_player_number(
     vmin: int,
 ) -> list[OcrTask]:
     crop = _crop(image, region)
+    if key == "player:energy":
+        # 白色数字在三个通道都亮。排除左侧彩色点击圆环，避免把 10 读成 410。
+        white = np.asarray(crop.convert("RGB")).min(axis=2)
+        crop = Image.fromarray(white).convert("RGB")
     located = _locate_digit_group(crop, x_frac=x_frac, vmin=vmin)
     if located is None:
         return []
@@ -1694,6 +1698,10 @@ class CaptureNotFrontmost(RuntimeError):
     """助手在，但游戏窗口不在最前面（可能压着系统弹窗）：这一帧要截整屏。"""
 
 
+class CapturePending(RuntimeError):
+    """A non-blocking raw screenshot poll did not find a newer frame."""
+
+
 class _CaptureServer:
     """A long-running ``capture <owner>`` helper feeding a ScreenCaptureKit stream.
 
@@ -1717,7 +1725,11 @@ class _CaptureServer:
         )
         self.lines: "queue.Queue[str | None]" = queue.Queue()
         threading.Thread(target=self._drain, daemon=True).start()
-        ready = self._read(timeout=10.0)
+        try:
+            ready = self._read(timeout=10.0)
+        except TimeoutError:
+            self.close()
+            raise
         if ready is None or not ready.startswith("ready"):
             self.close()
             raise OSError(ready or "capture helper did not start")
@@ -1752,6 +1764,7 @@ class _CaptureServer:
         crop: tuple[int, int, int, int] | None = None,
         wait_change: bool = False,
         after_max: float | None = None,
+        raw: bool = False,
     ) -> float:
         """Ask for a frame; ``crop`` is (left, top, width, height) in screen pixels.
 
@@ -1765,7 +1778,8 @@ class _CaptureServer:
                 f"\t{(after_max if after_max is not None else after):.6f}"
             )
         else:
-            line = f"shot\t{path}\t{after:.6f}"
+            command = "shotraw" if raw else "shot"
+            line = f"{command}\t{path}\t{after:.6f}"
         if crop is not None:
             line += "\t" + "\t".join(f"{value:.0f}" for value in crop)
         self.process.stdin.write(line + "\n")
@@ -1773,6 +1787,8 @@ class _CaptureServer:
         line = self._read(timeout=timeout)
         if line is None:
             raise OSError("capture helper exited")
+        if raw and line == "pending":
+            raise CapturePending("Mac 截图尚未换帧")
         if not line.startswith("ok\t"):
             if "frontmost" in line:
                 raise CaptureNotFrontmost(line)

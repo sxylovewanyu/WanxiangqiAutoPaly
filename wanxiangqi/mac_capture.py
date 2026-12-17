@@ -7,9 +7,12 @@ from __future__ import annotations
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Lock
+from threading import Event, Lock
+from struct import unpack_from
 
 from PIL import Image
+
+from wanxiangqi.latest_frame import Captured
 
 import wanxiangqi_frame_guard as guard
 import wanxiangqi_reader as reader
@@ -22,6 +25,9 @@ class MacGameCapture:
         self._lock = Lock()
         self._temp = TemporaryDirectory(prefix="wxq-mac-roi-")
         self._patch = Path(self._temp.name) / "roi.png"
+        self._raw = Path(self._temp.name) / "latest.bgra"
+        self._guard_pending = Event()
+        self._closed = False
         self._server = None
         self._box = None
         self._last = None
@@ -35,6 +41,7 @@ class MacGameCapture:
 
     def close(self):
         with self._lock:
+            self._closed = True
             self._break_session()
             self._temp.cleanup()
 
@@ -71,6 +78,8 @@ class MacGameCapture:
     def capture(self, output, after=None, *, after_max=None):
         deadline = max(reader.monotonic_shared(), float(after or 0), float(after_max or 0))
         with self._lock:
+            if self._closed:
+                raise OSError("Mac 截图已关闭")
             self._last = None
             try:
                 if self._server is None:
@@ -85,15 +94,62 @@ class MacGameCapture:
                 self._break_session()
                 raise
 
+    def poll_latest(self):
+        """Snapshot the producer's current SCK buffer without waiting for a new render."""
+        if self._guard_pending.is_set() or not self._lock.acquire(blocking=False):
+            return None
+        try:
+            if self._closed or self._guard_pending.is_set():
+                return None
+            try:
+                if self._server is None:
+                    self._start()
+                x,y,r,b = self._box
+                after = self._last[0]+.000003 if self._last is not None else 0.
+                try:
+                    stamp = self._server.shot(self._raw,after,crop=(x,y,r-x,b-y),
+                                              timeout=.75, raw=True)
+                except reader.CapturePending:
+                    return None
+                if self._last is not None and self._last[0] >= stamp:
+                    return None
+                payload = self._raw.read_bytes()
+                if len(payload) < 12:
+                    raise ValueError("Mac 原始帧头不完整")
+                w,h,stride = unpack_from("<III",payload)
+                if (w,h)!=self.size or not 4*w <= stride <= 4*w+512 or len(payload)!=12+stride*h:
+                    raise ValueError("Mac 原始帧宽高或步长不符")
+                image=Image.frombytes("RGB",self.size,payload[12:],
+                                      "raw","BGRX",stride,1)
+                self._last=(stamp,self._server)
+                image._wxq_mac_origin=self._last
+                return Captured(image,stamp)
+            except (OSError, ValueError, RuntimeError, TypeError, TimeoutError):
+                self._break_session()
+                raise
+        finally:
+            self._lock.release()
+
+    def owns_view(self, view):
+        origin = getattr(view,"_wxq_mac_origin",None)
+        server = self._server
+        return origin is not None and server is not None and origin[1] is server
+
     def tag_view(self, view, stamp):
         # The strategy hands us the timestamp written by that exact capture.
         if self._last is not None and self._last[0] == stamp and view.size == self.size:
             view._wxq_mac_origin = self._last
 
-    def target_bytes(self, intent, boxes):
-        if not boxes or not self._lock.acquire(blocking=False):
-            raise TimeoutError("Mac 截图通道正在使用")
+    def target_bytes(self, intent, boxes, *, wait_for_producer=0.):
+        if not boxes:
+            raise ValueError("没有目标裁片")
+        self._guard_pending.set()
+        locked = False
         try:
+            locked = (self._lock.acquire(timeout=wait_for_producer) if wait_for_producer > 0
+                      else self._lock.acquire(blocking=False))
+            if not locked:
+                raise TimeoutError("Mac 截图通道正在使用")
             source = getattr(intent.frame, "_wxq_mac_origin", None)
             if (source is None or self._server is None or source[1] is not self._server
                     or intent.frame.size != self.size):
@@ -116,4 +172,6 @@ class MacGameCapture:
             finally:
                 self._patch.unlink(missing_ok=True)
         finally:
-            self._lock.release()
+            if locked:
+                self._lock.release()
+            self._guard_pending.clear()

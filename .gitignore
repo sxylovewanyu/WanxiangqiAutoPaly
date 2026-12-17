@@ -24,6 +24,9 @@ TestPic/
 tests/*
 !tests/test_shared_modules.py
 !tests/test_native_match_guard.py
+!tests/test_card_hash.py
+!tests/test_latest_frame.py
+!tests/test_roi_similarity.py
 
 # 配置文件的本地备份
 config/*.bak-*
@@ -41,3 +44,5 @@ tmp_compare/
 # swiftc 编译产物（源码见 tools/*.swift，首次运行自动编译到 .cache/）
 tools/mouse
 tools/vision_ocr
+
+!tests/test_talent_space.py

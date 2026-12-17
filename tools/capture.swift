@@ -86,6 +86,14 @@ final class FrameStore: NSObject, SCStreamOutput, SCStreamDelegate {
         exit(1)
     }
 
+    /// Producer polling must never hold up a pending small action crop.
+    func latest(after: Double) -> (CVPixelBuffer, Double)? {
+        condition.lock()
+        defer { condition.unlock() }
+        guard let frame, stopped == nil, capturedAt >= after else { return nil }
+        return (frame, capturedAt)
+    }
+
     /// Newest frame captured at or after `after`; nil when the stream stops.
     func wait(after: Double, timeout: Double) -> (CVPixelBuffer, Double)? {
         let deadline = Date(timeIntervalSinceNow: timeout)
@@ -221,6 +229,29 @@ func compose(
         )
     )
     return context.makeImage()
+}
+
+// Transport composed sRGB pixels without PNG compression. The bitmap layout
+// is the same little-endian premultiplied BGRA used by compose().
+func saveRaw(_ image: CGImage, to path: String) -> String? {
+    guard image.bitsPerPixel == 32, image.bitsPerComponent == 8,
+          image.bitmapInfo.contains(.byteOrder32Little),
+          let bytes = image.dataProvider?.data
+    else { return "raw bitmap layout unsupported" }
+    let count = image.bytesPerRow * image.height
+    guard CFDataGetLength(bytes) == count, let base = CFDataGetBytePtr(bytes) else {
+        return "raw bitmap size mismatch"
+    }
+    var header = [UInt32(image.width).littleEndian, UInt32(image.height).littleEndian,
+                  UInt32(image.bytesPerRow).littleEndian]
+    var blob = header.withUnsafeMutableBytes { Data($0) }
+    blob.append(base, count: count)
+    do {
+        try blob.write(to: URL(fileURLWithPath: path))
+    } catch {
+        return "raw write failed: \(error)"
+    }
+    return nil
 }
 
 func save(_ image: CGImage, to path: String) -> String? {
@@ -373,7 +404,7 @@ DispatchQueue(label: "stdin").async {
         // shot\t<path>\t<after>[\t<left>\t<top>\t<width>\t<height>]
         // shotc\t<path>\t<afterMin>\t<afterMax>[\t<left>\t<top>\t<width>\t<height>]
         //   shotc = 等画面变化（动作效果一渲染出来就截），到 afterMax 兜底。
-        guard command == "shot" || command == "shotc",
+        guard command == "shot" || command == "shotc" || command == "shotraw",
               parts.count >= (command == "shotc" ? 4 : 3)
         else {
             reply("err\tbad command")
@@ -420,11 +451,13 @@ DispatchQueue(label: "stdin").async {
         let waited: (CVPixelBuffer, Double)?
         if command == "shotc" {
             waited = store.waitChange(afterMin: after, afterMax: afterMax, timeout: 1.5)
+        } else if command == "shotraw" {
+            waited = store.latest(after: after)
         } else {
             waited = store.wait(after: after, timeout: 1.5)
         }
         guard let (buffer, capturedAt) = waited else {
-            reply("err\tno fresh frame")
+            reply(command == "shotraw" ? "pending" : "err\tno fresh frame")
             continue
         }
         var image: CGImage?
@@ -442,7 +475,11 @@ DispatchQueue(label: "stdin").async {
             reply("err\twindow geometry changed while capturing")
             continue
         }
-        if let error = save(composed, to: path) {
+        if strictWindow && !frontAllowed.contains(NSWorkspace.shared.frontmostApplication?.localizedName ?? "") {
+            reply("err\tfrontmost changed while capturing")
+            continue
+        }
+        if let error = command == "shotraw" ? saveRaw(composed, to: path) : save(composed, to: path) {
             reply("err\t\(error)")
             continue
         }

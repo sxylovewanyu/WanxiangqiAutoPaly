@@ -141,9 +141,16 @@ def live_foreground(view,previous=None):
         return "upper_five_cards", LocatedPoint((.52, .804), PREVIEW_DISMISS)
     return None,None
 
-def protection_close_point(view):
+PROTECTION_CANCEL_BOX = (203, 274, 351, 300)
+
+def protection_cancel_point(view):
     scores,points=_score(view,"protection")
     if (scores.get("body",0)>=.77 and scores.get("x",0)>=.79
-            and scores.get("buttons",0)>=.75):
-        return _matched_control(points["x"],PROTECTION_BOXES["x"])
+            and scores.get("buttons",0)>=.72):
+        # 双按钮模板确认布局后，用其位移定位左侧取消按钮。
+        l,t,r,b = PROTECTION_CANCEL_BOX
+        left,top,right,bottom = PROTECTION_BOXES["buttons"]
+        x,y = points["buttons"]
+        center = (x + (l+r-left-right)/1440, y + (t+b-top-bottom)/900)
+        return _matched_control(center, PROTECTION_CANCEL_BOX)
     return None

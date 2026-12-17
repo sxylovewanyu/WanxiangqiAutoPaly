@@ -12,6 +12,11 @@ ROOT = PROJECT_ROOT / "图鉴/识别模板/专项牌面"
 SHOP_SIZE = (262,364)
 SHOP_NAME = (47,193,215,228)
 ART = (.12,.15,.88,.45)
+YAO_DEER_HAND = "神奇小鹿"
+# Base secret only: atlas-linked variants are choice cards, not hand cards.
+_YAO_DEER_RECORD = {"key":"player-yaomei:live:deer", "name":YAO_DEER_HAND,
+    "kind":"player_secret_hand", "player_id":"player-yaomei", "stage":"bench_card",
+    "use_target_mode":"none", "bench":[], "exact_live_ocr_only":True}
 
 def clean(s):
     # Keep digits and full names; punctuation variants are acceptable, but
@@ -38,11 +43,16 @@ def name_index():
     return d
 
 def exact(name, scene):
+    if scene=="bench" and clean(name)==YAO_DEER_HAND:
+        return _YAO_DEER_RECORD.copy()
     found=name_index().get(clean(name),())
     if scene=="shop":
         found=[r for r in found if r["stage"]=="shop_effect"]
     elif scene=="bench":
         found=[r for r in found if r["stage"] in {"shop_effect","bench_card"}]
+    elif scene=="yao_deer_choice":
+        found=[r for r in found if r["stage"]=="candidate_only"
+               and r.get("player_id")=="player-yaomei" and r["name"].startswith(YAO_DEER_HAND+"·")]
     return found[0] if len(found)==1 else None
 
 def vector(im,size):
