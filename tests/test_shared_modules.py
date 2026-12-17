@@ -168,3 +168,44 @@ def test_unknown_without_bounds_never_sends_blind_input(monkeypatch):
     player = SimpleNamespace(execute=True, talk=Mock())
     assert not st._dispatch_unknown(player, None, [{"label": "确认", "point": (.5, .5)}])
     dismiss.assert_not_called()
+
+
+def test_dark_frame_checks_match_confirmation_before_loading(monkeypatch):
+    from unittest.mock import Mock
+    from PIL import Image
+    import wanxiangqi_state_rules as rules
+
+    frame = Image.new("RGB", (rules.MATCH_W, rules.MATCH_H))
+    result = rules.StateRuleResult(label="局外-匹配成功", match_confirm_point=(.5, .7))
+    monkeypatch.setattr(rules, "_match_success_result", Mock(return_value=result))
+    blocked = Mock(side_effect=AssertionError("loading should not run before a concrete match"))
+    monkeypatch.setattr(rules, "_loading_lineup_score", blocked)
+    assert rules.judge(frame) is result
+    blocked.assert_not_called()
+
+
+@pytest.mark.parametrize("concrete,expected", [
+    ("天赋选择", "天赋选择"),
+    ("未识别", "对局准备-加载中"),
+])
+def test_loading_lineup_is_used_only_after_concrete_scene_rules(monkeypatch, concrete, expected):
+    from unittest.mock import Mock
+    from PIL import Image
+    import wanxiangqi_state_rules as rules
+
+    frame = Image.new("RGB", (rules.MATCH_W, rules.MATCH_H), "gray")
+    monkeypatch.setattr(rules, "_judge_non_loading",
+                        Mock(return_value=rules.StateRuleResult(label=concrete)))
+    probe = Mock(return_value=86.0)
+    monkeypatch.setattr(rules, "_loading_lineup_score", probe)
+    assert rules.judge(frame).label == expected
+    assert probe.call_count == int(concrete == "未识别")
+
+
+def test_empty_dark_frame_is_loading_not_match_success():
+    from PIL import Image
+    import wanxiangqi_state_rules as rules
+
+    result = rules.judge(Image.new("RGB", (rules.MATCH_W, rules.MATCH_H)))
+    assert result.label == "对局准备-加载中"
+    assert result.match_confirm_point is None

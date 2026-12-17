@@ -433,6 +433,8 @@ _MATCH_WAIT_TEXT = "match_wait_text"
 _MATCH_CONFIRM_BUTTONS = ("match_confirm_button", "match_confirm_button_large")
 _MATCH_ROOM_LABELS = ("局外-开始匹配", "局外-匹配中")
 _MATCH_SUCCESS = "局外-匹配成功"
+_PREGAME_LOADING = "对局准备-加载中"
+_LOADING_FALLBACKS = frozenset({login.LOADING, _PREGAME_LOADING})
 
 
 _EQUIPMENT_TALENT_ANCHORS = ("talent_equip_refresh", "talent_equip_left", "talent_equip_right")
@@ -1005,8 +1007,61 @@ def _judge(view: Image.Image) -> StateRuleResult:
         if special_effect is not None
         else 0.0
     )
+    result = _judge_non_loading(view, normalized, gray, rules, modal_score)
+    if result.label != "未识别":
+        return result
+
+    # Loading is a fallback, never an early return that can hide an actual
+    # confirmation, talent choice, or other recognized foreground.
     if login.loading(view):
         return StateRuleResult(label=login.LOADING, score=100.0)
+    reviewed, _, _ = _load_reviewed_scenes()
+    known_loading = reviewed.get(sha256(normalized.tobytes()).hexdigest())
+    if known_loading in _LOADING_FALLBACKS:
+        return StateRuleResult(label=known_loading, score=100.0)
+    loading = _loading_lineup_score(gray)
+    if loading:
+        return StateRuleResult(label=_PREGAME_LOADING, score=loading)
+    if float(gray.mean()) < 40.0 and modal_score < SPECIAL_EFFECT_MODAL_THRESHOLD:
+        return StateRuleResult(label=_PREGAME_LOADING, score=100.0)
+    return result
+
+
+@lru_cache(maxsize=1)
+def _match_success_title_template():
+    rule = _load_rules().get(_MATCH_SUCCESS)
+    if rule is None:
+        return None
+    # Stable title only: exclude the countdown and the row of player avatars.
+    title = _title_edges(rule[0])[60:76, 250:302].copy()
+    if title.std() < 1e-5:
+        return None
+    return title, cv2.resize(title, None, fx=1, fy=1.10)
+
+
+def _match_success_result(gray: np.ndarray) -> StateRuleResult | None:
+    titles = _match_success_title_template()
+    if titles is None:
+        return None
+    region = _title_edges(gray[40:96, 231:321])
+    title_score = max(float(cv2.matchTemplate(region, title, cv2.TM_CCOEFF_NORMED).max())
+                      for title in titles)
+    # The localized title and the central confirmation are independent cues.
+    if title_score < .60:
+        return None
+    for key in _MATCH_CONFIRM_BUTTONS:
+        match = _match_button(gray, key, .74, pad_y=24, pad_x=14)
+        if match is not None:
+            score, point = match
+            return StateRuleResult(label=_MATCH_SUCCESS, score=round(100 * min(title_score, score), 1),
+                                   match_confirm_point=point)
+    return None
+
+
+def _judge_non_loading(view, normalized, gray, rules, modal_score) -> StateRuleResult:
+    match = _match_success_result(gray)
+    if match is not None:
+        return match
     entry = login.locate(gray)
     if entry is not None:
         score, (l, t, r, b) = entry
@@ -1014,10 +1069,6 @@ def _judge(view: Image.Image) -> StateRuleResult:
             label=login.LABEL, score=round(score * 100, 1),
             start_point=LocatedPoint.from_pixels((MATCH_W, MATCH_H), (l, t, r, b)),
         )
-    if float(gray.mean()) < 40.0 and modal_score < SPECIAL_EFFECT_MODAL_THRESHOLD:
-        # 游戏启动/匹配/结算转场常是暗色动态背景。原特殊效果模板覆盖整屏，
-        # 仅凭背景会误认；没有中央弹窗时按开局加载等待，不触发局外点击。
-        return StateRuleResult(label="对局准备-加载中", score=100.0)
     launch_button = _client_start_button_point(gray)
     if launch_button is not None and launch_button[0] >= CLIENT_START_BUTTON_THRESHOLD:
         score, point = launch_button
@@ -1074,9 +1125,6 @@ def _judge(view: Image.Image) -> StateRuleResult:
     home = _home_result(gray)
     if home is not None:
         return home
-    loading = _loading_lineup_score(gray)
-    if loading:
-        return StateRuleResult(label="对局准备-加载中", score=loading)
     round_confirmation = _round_confirmation_score(gray)
     if round_confirmation:
         return StateRuleResult(
@@ -1091,6 +1139,8 @@ def _judge(view: Image.Image) -> StateRuleResult:
         return result
     reviewed, reference_labels, references = _load_reviewed_scenes()
     known_label = reviewed.get(sha256(normalized.tobytes()).hexdigest())
+    if known_label in _LOADING_FALLBACKS:
+        known_label = None
     if known_label is not None and (
         not known_label.startswith("锦囊使用后选择") or three_cards
     ):
@@ -1098,8 +1148,9 @@ def _judge(view: Image.Image) -> StateRuleResult:
     scores = {
         name: round(_mask_score(gray, med, mask), 1)
         for name, (med, mask) in rules.items()
-        if name != "局外-选英雄前-特殊效果"
-        or modal_score >= SPECIAL_EFFECT_MODAL_THRESHOLD
+        if name not in _LOADING_FALLBACKS
+        and (name != "局外-选英雄前-特殊效果"
+             or modal_score >= SPECIAL_EFFECT_MODAL_THRESHOLD)
     }
     if _settlement_anchor(gray, "pregame_choice_icon")[0] >= 0.83:
         scores.pop("天赋选择", None)
@@ -1109,11 +1160,22 @@ def _judge(view: Image.Image) -> StateRuleResult:
     best = max(scores, key=scores.get)
     if scores[best] < STATE_THRESHOLD:
         near_match = _near_reviewed_scene(normalized, reference_labels, references)
-        if near_match is not None and (
+        if near_match is not None and near_match[0] not in _LOADING_FALLBACKS and (
             not near_match[0].startswith("锦囊使用后选择") or three_cards
         ):
             return _reviewed_scene_result(view, *near_match)
-    if _shop_proves_board(gray):
+    shop_board = _shop_proves_board(gray)
+    if float(gray.mean()) < 40.0 and modal_score < SPECIAL_EFFECT_MODAL_THRESHOLD and not shop_board:
+        # A nearly black image can score 90+ against a whole-frame mask.
+        # Only admit the generic talent template if three card bottoms align.
+        band = np.abs(gray[2:] - gray[:-2])[198:256]
+        rims = np.stack([(band[:, x:x+65] >= 9).mean(axis=1) for x in (125, 240, 360)])
+        talent = scores.get("天赋选择", 0.0)
+        if talent >= STATE_THRESHOLD and (rims.min(axis=0) >= .68).any():
+            return StateRuleResult(label="天赋选择", state=STATE_MAP["天赋选择"],
+                                   score=talent, scores=scores, talent_color=_talent_color(view))
+        return StateRuleResult(score=scores[best], scores=scores)
+    if shop_board:
         panel = _load_panel()
         battle = panel is not None and _battle_panel_visible(view, panel)
         return _board_result("备战-商店展开", scores[best], scores, battle)
