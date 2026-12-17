@@ -47,7 +47,7 @@ def test_once_after_half_second_and_never_on_board(monkeypatch):
     mock.assert_called_once()
 
 
-def test_adb_sends_only_one_space_and_never_on_changed_preview(monkeypatch):
+def test_adb_sends_only_one_space_without_second_capture(monkeypatch):
     calls=[]
     def record(*a,**k):
         assert fg.backend_authorized()
@@ -55,59 +55,52 @@ def test_adb_sends_only_one_space_and_never_on_changed_preview(monkeypatch):
     monkeypatch.setattr(boot,"_adb",record)
     monkeypatch.setattr(wa,"save_action_shot",Mock())
     monkeypatch.setattr(wa,"flush_pending_after_shot",Mock())
+    capture=Mock(side_effect=AssertionError("no second capture"))
+    monkeypatch.setattr(boot,"_fresh_targets",capture)
     for k in ("_LAST_ACTION_AT","_LAST_ACTION_GAP","_PENDING_AFTER","_LAST_VIEW","_LAST_CAPTURE"):
         monkeypatch.setattr(wa,k,getattr(wa,k))
     f=frame()
     box=f.screen["context_boxes"][0]
-    changed=Image.new("RGB",f.view.size,"black")
-    monkeypatch.setattr(boot,"_fresh_targets",lambda i,bb:fg.crop_targets(changed,i.frame.size,bb))
-    with pytest.raises(fg.ActionCancelled):
-        boot._talent_space(f,box)
-    assert calls==[]
-    f=frame()
-    monkeypatch.setattr(boot,"_fresh_targets",lambda i,bb:fg.crop_targets(i.frame,i.frame.size,bb))
     assert boot._talent_space(f,box)
     assert calls==[("shell","input","-d",boot.DISPLAY,"keyevent",62)]
     with pytest.raises(fg.ActionCancelled):
         boot._talent_space(f,box)
+    capture.assert_not_called()
     assert len(calls)==1
 
-@pytest.mark.parametrize("before_retry", ["same_frame", "capture_error", "malformed", "other_target"])
-def test_target_mismatch_allows_one_fresh_retry(monkeypatch, before_retry):
-    monkeypatch.setattr(fg,"_rejection_scope",None)
-    monkeypatch.setattr(fg,"_rejected",fg.OrderedDict())
-    monkeypatch.setenv("WXQ_LOG_ACTION_ROI","0")
-    fg.set_rejection_scope(("match",4))
-    b=(.2,.4,.4,.55);point=(.3,.5)
-    label={"label":"拖拽 无穷镜像: drag (1,2) → drop (5,6)"}
-    fail=Mock(side_effect=lambda i,px:fg.crop_targets(Image.new("RGB",i.frame.size,"white"),i.frame.size,px))
+
+def test_shop_purchase_checks_fresh_name_on_every_attempt(monkeypatch):
+    monkeypatch.setattr(fg,"template_for",Mock(return_value=("template",75.)))
+    scores = Mock(side_effect=[55.,55.,90.])
+    monkeypatch.setattr(fg,"score_fresh",scores)
+    box=(.2,.4,.4,.55); point=(.3,.5)
+    capture=Mock(side_effect=lambda intent,boxes:fg.crop_targets(intent.frame,intent.frame.size,boxes))
+    dispatch=Mock(side_effect=fg.backend_authorized)
+    for attempt in range(3):
+        with fg.bind(frame().view,(box,),(point,),shop_purchase="弈星"):
+            if attempt < 2:
+                with pytest.raises(fg.TargetChanged,match="牌名模板"):
+                    fg.send((point,),capture,dispatch,audit={"label":"购买 弈星"})
+                dispatch.assert_not_called()
+            else:
+                assert fg.send((point,),capture,dispatch,audit={"label":"购买 弈星"})
+    assert scores.call_count == capture.call_count == 3
+    dispatch.assert_called_once()
+
+
+@pytest.mark.parametrize("fresh,error", [
+    ((b"x",),"新裁片不完整"),
+    (TimeoutError("timeout"),"未取到可用新帧"),
+])
+def test_shop_purchase_rejects_invalid_capture(monkeypatch,fresh,error):
+    monkeypatch.setattr(fg,"template_for",Mock(return_value=("template",75.)))
+    cap=Mock(side_effect=fresh if isinstance(fresh,Exception) else None, return_value=fresh)
     dispatch=Mock()
-    first=frame().view
-    with fg.bind(first,(b,),(point,)),pytest.raises(fg.TargetChanged):
-        fg.send((point,),fail,dispatch,audit=label)
-    if before_retry == "same_frame":
-        with fg.bind(first,(b,),(point,)),pytest.raises(fg.ActionCancelled):
-            fg.send((point,),fail,dispatch,audit=label)
-    elif before_retry == "capture_error":
-        with fg.bind(frame().view,(b,),(point,)),pytest.raises(fg.ActionCancelled,match="未取到可用新帧"):
-            fg.send((point,),Mock(side_effect=TimeoutError("timeout")),dispatch,audit=label)
-    elif before_retry == "malformed":
-        with fg.bind(frame().view,(b,),(point,)),pytest.raises(fg.ActionCancelled,match="新裁片不完整"):
-            fg.send((point,),Mock(return_value=(b"x",)),dispatch,audit=label)
-    else:
-        other=(.6,.4,.8,.55); p2=(.7,.5)
-        with fg.bind(frame().view,(other,),(p2,)),pytest.raises(fg.TargetChanged):
-            fg.send((p2,),fail,dispatch,audit={"label":"拖拽 万镜"})
+    box=(.2,.4,.4,.55); point=(.3,.5)
+    with fg.bind(frame().view,(box,),(point,),shop_purchase="弈星"), pytest.raises(fg.ActionCancelled,match=error):
+        fg.send((point,),cap,dispatch,audit={"label":"购买 弈星"})
     dispatch.assert_not_called()
-    with fg.bind(frame().view,(b,),(point,)):
-        fg.send((point,),fail,dispatch,audit={"label":"拖拽 无穷镜像: drag (2,3) → drop (5,6)"})
-    dispatch.assert_called_once()
-    with fg.bind(frame().view,(b,),(point,)),pytest.raises(fg.TargetChanged):
-        fg.send((point,),fail,dispatch,audit=label)
-    fg.set_rejection_scope(("match",5))
-    with fg.bind(frame().view,(b,),(point,)),pytest.raises(fg.TargetChanged):
-        fg.send((point,),fail,dispatch,audit=label)
-    dispatch.assert_called_once()
+
 
 def test_deer_plain_hand_is_not_a_variant_or_equipment(monkeypatch):
     import wanxiangqi_special_cards as atlas
@@ -129,25 +122,24 @@ def test_deer_plain_hand_is_not_a_variant_or_equipment(monkeypatch):
     assert player._effect_followup[0]=="神奇小鹿"
 
 
-def test_global_verification_disabled_does_not_capture_compare_or_require_template(monkeypatch):
-    monkeypatch.setattr(fg,"SECONDARY_VERIFICATION",False)
+def test_non_purchase_archives_original_only_and_requires_bounds(monkeypatch):
     monkeypatch.setenv("WXQ_LOG_ACTION_ROI","1")
     archived=Mock()
     monkeypatch.setattr(fg.archive,"save_success",archived)
     monkeypatch.setattr(fg,"template_for",Mock(side_effect=AssertionError("template read")))
-    assert fg.verify_frames(None,None) is True
-    assert fg.verify_roi(None,None,None) is True
     source=frame().view
     b=(.2,.4,.4,.55);point=(.3,.5)
     cap=Mock(side_effect=TimeoutError("must not capture"))
-    dispatch=Mock(side_effect=lambda:fg.backend_authorized())
-    with fg.bind(source,(b,),(point,),shop_purchase="无模板"):
-        assert fg.send((point,),cap,dispatch,audit={"label":"购买 测试牌"}) is True
+    dispatch=Mock(side_effect=fg.backend_authorized)
+    with fg.bind(source,(b,),(point,)):
+        assert fg.send((point,),cap,dispatch,audit={"label":"选择天赋"}) is True
     cap.assert_not_called()
     dispatch.assert_called_once()
     assert archived.call_args.args[0]["secondary_verification"] is False
     assert archived.call_args.args[2]==(None,)
     with fg.bind(source,(b,),(point,)),pytest.raises(fg.ActionCancelled):
+        fg.send((point,),cap,dispatch)
+    with fg.bind(frame().view,(None,),(point,)),pytest.raises(fg.ActionCancelled,match="完整目标范围"):
         fg.send((point,),cap,dispatch)
 
 
@@ -228,3 +220,27 @@ def test_recovery_adb_sends_single_space(monkeypatch):
     monkeypatch.setattr(boot,"_adb",adb)
     assert boot._recovery_space(frame())
     adb.assert_called_once_with("shell","input","-d",boot.DISPLAY,"keyevent",62,timeout=2)
+
+
+def test_real_card_name_template_passes_matching_crop_and_rejects_other_card():
+    import json
+    import wanxiangqi_shop_verify as verifier
+
+    manifest = json.loads((verifier.TEMPLATE_DIR / "manifest.json").read_text())
+    names = ("弈星", "猪八戒")
+    samples = {}
+    for key in manifest["scenes"]["商店"]:
+        item = manifest["templates"][key]
+        if item["kind"] != "卡名" or item["name"] not in names:
+            continue
+        filename = manifest["assets"][item["asset"]]["path"]
+        with Image.open(verifier.TEMPLATE_DIR / filename) as asset:
+            strip = asset.crop((48, 3, 308, 57)).convert("RGB")
+            x,y,r,b = verifier.NAME_BOX
+            card = Image.new("RGB", verifier.SIZE)
+            card.paste(strip.resize((r-x,b-y), Image.Resampling.BOX), (x,y))
+            samples.setdefault(item["name"], card)
+    match, cutoff = verifier.template_for("弈星")
+    bounds=(0,0,*verifier.SIZE)
+    assert verifier.score_fresh(samples["弈星"].tobytes(),bounds,match) > cutoff
+    assert verifier.score_fresh(samples["猪八戒"].tobytes(),bounds,match) <= cutoff

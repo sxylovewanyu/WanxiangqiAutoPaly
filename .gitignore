@@ -22,6 +22,7 @@ logs/
 TestPic/
 自动化优化点/
 tests/*
+!tests/conftest.py
 !tests/test_shared_modules.py
 !tests/test_native_match_guard.py
 !tests/test_card_hash.py

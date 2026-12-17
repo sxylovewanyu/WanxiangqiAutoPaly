@@ -200,7 +200,7 @@ def _input(label, *command):
         if op=="tap":
             guard.send_click(points[0],_fresh_targets,(0,0,DW,DH),dispatch,audit=audit)
         else:
-            guard.send(points,_fresh_targets,dispatch,audit=audit)
+            guard.send(points,None,dispatch,audit=audit)
     except guard.ActionCancelled:
         wa._CLICK_GAP_OVERRIDE=None
         raise
@@ -222,7 +222,7 @@ def _talent_space(frame, proof, owner=None):
     def dispatch():
         _adb("shell","input","-d",DISPLAY,"keyevent",62,timeout=2)
         return True
-    result=guard.send_scoped_shortcut(frame.view,proof,frame.rect,_fresh_targets,dispatch)
+    result=guard.send_scoped_shortcut(frame.view,proof,frame.rect,dispatch)
     if result:
         wa.flush_pending_after_shot(allow_capture=False)
         wa.save_action_shot("前",label,allow_capture=False,view=frame.view)

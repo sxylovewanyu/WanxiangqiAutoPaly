@@ -86,6 +86,9 @@ python3 wanxiangqi_reader.py --show-coordinates
 
 ## 自动化操作
 
+动作前二次验证只用于**商店购买**：从新帧复核同一牌位的牌名模板，未通过就取消。
+其他动作使用当前识别帧的目标范围，不再另截图比较；动作后的结果确认与裁片留档仍保留。
+
 [wanxiangqi_actions.py](./wanxiangqi_actions.py) 用合成鼠标事件完成以下操作：
 
 | 命令 | 操作 |

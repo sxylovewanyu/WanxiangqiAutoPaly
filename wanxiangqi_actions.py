@@ -1110,7 +1110,7 @@ def _mouse(*arguments: Any) -> str:
             result=frame_guard.send_click(points[0],_native_target_bytes,claim.geometry,
                 lambda px,py:_mouse_unchecked("click",px,py,*arguments[3:]),audit=audit)
         else:
-            result=frame_guard.send(points,_native_target_bytes,
+            result=frame_guard.send(points,None,
                                     lambda:_mouse_unchecked(*arguments),audit=audit)
     except frame_guard.ActionCancelled:
         global _CLICK_GAP_OVERRIDE
@@ -4235,7 +4235,7 @@ def press_talent_space(frame, proof, owner):
         _mouse_unchecked("keychar"," ")
         return True
 
-    return frame_guard.send_scoped_shortcut(frame.view,proof,rect,_native_target_bytes,send_space)
+    return frame_guard.send_scoped_shortcut(frame.view,proof,rect,send_space)
 
 
 def press_recovery_space(frame, owner):
@@ -4265,7 +4265,7 @@ def dismiss_overlay(frame, owner):
             _mouse_unchecked("keychar", key)
         return True
 
-    return frame_guard.dismiss_overlay(frame.view, rect, _native_target_bytes, send_keys)
+    return frame_guard.dismiss_overlay(frame.view, rect, send_keys)
 
 
 def _require_on_game_center(owner: str | None, label: str) -> None:
@@ -4302,10 +4302,11 @@ def buy_by_name(
     target = shop_center(config, slot)
     click_observed(
         image, target.bbox, rect, target,
-        f"购买商店牌位 {slot}",
+        f"购买 {item['name']}",
         execute,
         owner,
-        detail=str(item["name"]),
+        detail=f"牌位{slot}",
+        shop_purchase=str(item["name"]),
     )
     return slot, item
 
@@ -4346,10 +4347,10 @@ def upgrade_action(
     return cost
 
 
-def click_observed(view, box, rect, point, label, execute, owner=None, **kwargs):
+def click_observed(view, box, rect, point, label, execute, owner=None, *, shop_purchase=None, **kwargs):
     """Send a single click with the full object range from the supplied view."""
     action_regions.register_dispatch(view,label,point,box)
-    with frame_guard.bind(view,(box,),(point,),geometry=rect):
+    with frame_guard.bind(view,(box,),(point,),geometry=rect,shop_purchase=shop_purchase):
         return click_action(rect,point,label,execute,owner,**kwargs)
 
 
@@ -4442,9 +4443,7 @@ def selection_action(
         drop_box=(action_regions.board_cell(config,end_norm) if target else
                   action_regions.configured(config,"regions","battlefield","drop_point"))
         with frame_guard.bind(image,(action_regions.card_bounds(card),drop_box),
-                              (start_norm,end_norm),geometry=rect,
-                              # 自由释放只校验手牌，指定英雄时同时核验落点。
-                              verify_destination=target is not None):
+                              (start_norm,end_norm),geometry=rect):
             _mouse(
                 "drag",
                 round(start[0]),
@@ -6514,11 +6513,18 @@ def main(argv: list[str] | None = None) -> int:
                 screenshot = capture_screen(temporary)
             try:
                 box, rect = view_rect(screenshot)
+                view = open_view(screenshot, box)
+                purchase = None
+                if args.command == "buy" and args.execute:
+                    matches = recognize_shop_names(view, _region(config, "shop", "card_slots"), load_catalogs())
+                    match = matches[slot - 1][0] if slot <= len(matches) else None
+                    if match is None or not match[1].get("name"):
+                        raise RuntimeError("购买取消：没有识别出该牌位的牌名")
+                    purchase = str(match[1]["name"])
+                    label = f"购买 {purchase}"
                 click_observed(
-                    open_view(screenshot, box), normalized.bbox, rect, normalized,
-                    label,
-                    args.execute,
-                    None if offline else args.owner,
+                    view, normalized.bbox, rect, normalized, label, args.execute,
+                    None if offline else args.owner, shop_purchase=purchase,
                 )
             finally:
                 if temporary is not None:

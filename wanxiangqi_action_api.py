@@ -37,7 +37,6 @@ from PIL import Image
 
 from wanxiangqi.geometry import normalized_point
 from wanxiangqi.text import normalize
-from wanxiangqi import login
 import wanxiangqi_actions as wa
 import wanxiangqi_frame_guard as frame_guard
 import wanxiangqi_action_regions as action_regions
@@ -111,17 +110,7 @@ def click(
     shop = frame is not None and action_regions.is_shop_purchase(frame,label,target_bbox)
     if execute and label.startswith("购买 ") and not shop:
         raise frame_guard.ActionCancelled("帧验证取消：没有本帧已识别的牌名裁片")
-    # 仅本帧模板命中的完整按钮可使用动态光效校验，固定坐标和 OCR 兜底不适用。
-    field = {"开始游戏": "start_point", "开始匹配": "match_start_point", "再来一局": "replay_point",
-             "确认进入对局": "match_confirm_point"}.get(label)
-    animated = bool(field and getattr(getattr(frame, "rule", None), field, None) is point
-                    and getattr(point, "bbox", None) == target_bbox)
-    rule = getattr(frame, "rule", None)
-    entry = (label == "进入游戏" and getattr(rule, "label", None) == login.LABEL
-             and getattr(rule, "start_point", None) is point and getattr(point, "bbox", None) == target_bbox)
     scope = (frame_guard.bind(source,(target_bbox,),(point,),geometry=rect,
-                             login_entry=entry,
-                             animated_button=animated,
                              context_boxes=context_boxes,
                              shop_purchase=label.removeprefix("购买 ") if shop else None)
              if frame is not None else frame_guard.bind(None,(),()))
@@ -197,8 +186,7 @@ def drag(
         for role,p,box in zip(("source","destination"),(start,end),target_boxes or ()):
             action_regions.register_dispatch(frame,f"{label}.{role}",p,box)
     scope = frame_guard.bind(getattr(frame,"view",None), target_boxes or (),
-                             (start,end), geometry=rect,board_exit=board_exit,
-                             verify_destination=verify_destination) if frame is not None else frame_guard.bind(None,(),())
+                             (start,end), geometry=rect,board_exit=board_exit) if frame is not None else frame_guard.bind(None,(),())
     with scope:
         wa._mouse(
             "drag",

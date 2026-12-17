@@ -22,36 +22,30 @@ def button(light):
     return im
 
 
-@pytest.mark.parametrize("label,field", [
-    ("开始匹配", "match_start_point"),
-    ("再来一局", "replay_point"),
-    ("确认进入对局", "match_confirm_point"),
-])
-@pytest.mark.parametrize("logging", ["0", "1"])
-def test_template_button_only_accepts_same_text(monkeypatch, label, field, logging):
-    monkeypatch.setenv("WXQ_LOG_ACTION_ROI", logging)
+@pytest.mark.parametrize("label", ["开始匹配", "再来一局", "确认进入对局", "升级", "收起商店"])
+def test_non_purchase_button_uses_original_bounds_without_recapture(monkeypatch, label):
     monkeypatch.setattr(actions, "rect_now", lambda rect: rect)
     point = guard.LocatedPoint((.5, .5), BOX)
-    new = button(5)
-    assert not guard.verify_roi(button(0), new, BOX)
+    capture = Mock(side_effect=AssertionError("non-purchase must not capture"))
     sent = Mock()
 
     def dispatch(*args, **kwargs):
-        guard.send((point,), lambda intent, boxes: guard.crop_targets(new, new.size, boxes), sent)
+        guard.send((point,), capture, sent)
 
     monkeypatch.setattr(actions, "click_action", dispatch)
-
-    def click(rule_point):
-        frame = SimpleNamespace(view=button(0), rule=SimpleNamespace(**{field: rule_point}))
+    frame = SimpleNamespace(view=button(0), rule=None)
+    api.click(RECT, point, label, execute=True, owner=None, frame=frame, target_bbox=BOX)
+    sent.assert_called_once()
+    capture.assert_not_called()
+    with pytest.raises(guard.ActionCancelled):
         api.click(RECT, point, label, execute=True, owner=None, frame=frame, target_bbox=BOX)
 
-    click(point)
-    with pytest.raises(guard.ActionCancelled):
-        click(None)
-    ImageDraw.Draw(new).rectangle((155, 80, 161, 120), fill="black")
-    with pytest.raises(guard.ActionCancelled):
-        click(point)
-    sent.assert_called_once()
+
+def test_purchase_api_cannot_send_without_registered_card_name(monkeypatch):
+    monkeypatch.setattr(actions, "rect_now", lambda rect: rect)
+    frame = SimpleNamespace(view=button(0), rule=None)
+    with pytest.raises(guard.ActionCancelled, match="本帧已识别的牌名"):
+        api.click(RECT, (.5,.5), "购买 弈星", execute=True, owner=None, frame=frame, target_bbox=BOX)
 
 
 def test_native_full_screen_fallback_and_window_motion(monkeypatch, tmp_path):

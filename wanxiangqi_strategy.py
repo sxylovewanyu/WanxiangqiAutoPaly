@@ -4508,20 +4508,6 @@ def _same_card_name(read: str, wanted: str) -> bool:
     return False
 
 
-def confirm_bench_name(
-    frame: Frame, config: dict[str, Any], centre: float, name: str
-) -> bool:
-    """再截一帧，同一位置仍是同一张牌（四字名字允许一个 OCR 错字）。"""
-    again = Frame(True, read_state=False)
-    for card in bench_cards(again, config):
-        if (
-            abs(float(card["centre"]) - centre) <= again.view.width * 0.03
-            and _same_card_name(_name(card), name)
-        ):
-            return True
-    return False
-
-
 _BENCH_IDENTIFY_MODULE: Any = None
 _BENCH_IDENTIFY_FAILED = False
 
@@ -8235,13 +8221,6 @@ class Player:
         # 先看商店**开没开**:店牌/概率条一出现就立刻放行
         if shop_open(frame):
             return False
-        # 刚刷新/刚操作完的几秒里，单帧 OCR 误读“折叠”很常见；空格是开关，
-        # 照着误读按一下会把本来展开的商店关掉，下一帧再展开就成了来回开关。
-        # 用紧邻的第二帧复核，两帧都说折叠才按。
-        if time.time() - self.refresh_at < 5.0:
-            confirm = Frame(False, read_state=False)
-            if shop_open(confirm):
-                return False
         if frame.captured_at < self.expand_wait_until:
             key = f"等商店展开{self.rounds}"
             if key not in self.hinted:
@@ -8353,38 +8332,6 @@ class Player:
         )
         label = choice_label(choice)
 
-        # 2026-12-02 用户要求:点击前二次验证是否是商店展开画面。
-        # 如果是商店展开,取消本次操作,避免误识别导致误购买。
-        frame2 = Frame(execute=False, read_state=False)
-        if _shop_page_visible(frame2.view):
-            self.talk(f"锦囊选择框:点击前检测到商店展开,取消本次选择({label})")
-            return False
-
-        # 2026-12-02 用户要求:验证是否是真正的英雄选择框(不是商店卡牌)。
-        # 再次调用 hero_choice_options 验证,如果为空则取消。
-        verify_options = hero_choice_options(frame2.view, self.config)
-        if not verify_options or len(verify_options) < 2:
-            self.talk(f"锦囊选择框:点击前验证失败,不是英雄选择框,取消本次选择({label})")
-            return False
-
-        # 2026-12-04 删除“最近使用的效果牌必须在固定 14 张白名单里”的检查：
-        # 新效果牌（研读会/惊喜补贴/高级人才/加速成长/4阶英雄…）都会弹三选一，
-        # 白名单没收录时程序会把真实选择框当成误判，反复“取消选择”，画面
-        # 一直卡在三选一。现在只要候选可读、且不是商店页面就正常选择。
-        if "wide_slot" in choice:
-            # 必须确认整组三个卡名的顺序没变，再用新帧的坐标点击。
-            signature = lambda choices: [(o.get("wide_slot"), choice_label(o)) for o in choices]
-            if signature(options) != signature(verify_options):
-                return False
-            choice = verify_options[choice["wide_slot"]]
-        else:
-            label_hits = [item for item in verify_options if choice_label(item)==label
-                          and abs(float(item["centre"])/frame2.view.width
-                                  -float(choice["centre"])/frame.view.width)<.04]
-            if len(label_hits)!=1:
-                return False
-            choice=label_hits[0]
-        frame = frame2
         kind_text = f"{selection_kind}选择" if selection_kind else "类型未知"
         self.talk(f"锦囊选择框({kind_text}):候选 {listing} → {label}({reason})")
         wa.set_action_context(f"第{max(1, self.rounds)}回合 锦囊选择")
@@ -8865,10 +8812,6 @@ class Player:
             if self._effect_use_capped(mirror):
                 continue
             index, card = hit
-            centre = float(card["centre"])
-            if not confirm_bench_name(frame, self.config, centre, mirror):
-                self.talk(f"提示:只读到一次「{mirror}」,第二帧没复现,按规则不使用。")
-                continue
             self.talk(f"策略1:使用备战席的{mirror}")
             try:
                 self.use_effect_card(frame, mirror, source_card=card)
@@ -10312,7 +10255,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     if args.execute:
-        print(f"二次验帧：{'开启' if frame_guard.SECONDARY_VERIFICATION else '关闭（不取执行前新帧）'}",flush=True)
+        print("动作前二次验帧：仅商店购买（牌名模板）",flush=True)
         wa._require_executable()
         wa._focus_window(wa.WINDOW_OWNER, "activate", required=True)
 
