@@ -10515,7 +10515,7 @@ def main(argv: list[str] | None = None) -> int:
             # 等--一等就整场不竞价(23:26 那一场就这么漏掉了),所以
             # classify 认成拍卖的帧照常交给 auction_step。
             unknown = (not (frame.state == STATE_PREP and
-                            scene_bridge.prep_vote_clear(getattr(frame, "visual_vote", {})))
+                            scene_bridge.prep_route_clear(getattr(frame, "visual_vote", {})))
                        and is_unknown_frame(frame.round, frame.screen, frame.state, frame.view))
             if not unknown:
                 player.unknown_streak = 0

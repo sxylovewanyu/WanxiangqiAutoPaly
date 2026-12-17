@@ -45,13 +45,19 @@ def prep_vote_clear(vote):
             and {"board_energy", "board_level"} <= set(context.get("matched", ())))
 
 
+def prep_route_clear(vote):
+    # Phase fallback is not proof that a preparation button is present.
+    return prep_vote_clear(vote) or bool(vote.get("prep_phase_fallback"))
+
+
 def select_state(state, screen, rule, vote, *, ready_visible, auction_open_text, prep_exact_text=None):
     """Return routing only. Never generate click coordinates or authorization."""
     label = str(getattr(rule, "label", "") or "")
     family = vote.get("family")
     vetoes = set(vote.get("vetoes", ()))
+    vote.pop("prep_phase_fallback", None)
     if (screen is not None or state == "当前回合确认"
-            or (state.startswith("局内-") and state not in WAIT_STATES)
+            or (state.startswith("局内-") and state not in WAIT_STATES and state != "局内-棋盘")
             or state in {"局外","对局准备","结束"}
             or label.startswith(("局外","对局准备","战斗结束"))):
         return state, screen
@@ -89,7 +95,8 @@ def select_state(state, screen, rule, vote, *, ready_visible, auction_open_text,
         if (not vetoes and prep_exact_text is not None
                 and {"board_energy", "board_level"} <= hud and prep_exact_text()):
             vote["prep_controls_verified"]=True
-        return ("备战" if prep_vote_clear(vote) else BOARD_WAIT), None
+        if prep_vote_clear(vote):
+            return "备战", None
     if family == "board":
         context = vote.get("board_context", {})
         hud = set(context.get("matched", ()))
@@ -102,6 +109,14 @@ def select_state(state, screen, rule, vote, *, ready_visible, auction_open_text,
             return "备战", None
         if state == "备战" and not vetoes and ready_visible():
             return state, screen
-        return BOARD_WAIT, None
+    if family in {"board", "preparation"}:
+        # No phase cue: default only for a corroborated board, never a
+        # spectator, battle-warning, auction, or transition frame.
+        if (vote.get("board_context", {}).get("confirmed")
+                and not vetoes and not vote.get("transition")
+                and state not in {SCENE_WAIT, AUCTION_WAIT, AUCTION_CURTAIN}):
+            vote["prep_phase_fallback"] = True
+            return "备战", None
+        return (state if state == "局内-棋盘" else BOARD_WAIT), None
     return state, screen
 

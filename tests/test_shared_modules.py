@@ -86,3 +86,48 @@ def test_bad_config_includes_path(tmp_path):
     path.write_text("{", encoding="utf-8")
     with pytest.raises(RuntimeError, match="配置.json"):
         read_json(path)
+
+
+@pytest.mark.parametrize("template_state", ["未识别", "局内-棋盘阶段待确认", "局内-棋盘"])
+def test_confirmed_board_defaults_to_preparation(template_state):
+    import wanxiangqi_scene_bridge as bridge
+    from scene_votes_shared import classify_votes
+
+    vote = classify_votes({"board_players": 1., "board_bench": 1., "board_field": 1.})
+    assert bridge.select_state(template_state, None, None, vote, ready_visible=lambda: False,
+                               auction_open_text=lambda: False) == ("备战", None)
+    assert bridge.prep_route_clear(vote)
+    assert vote["prep_phase_fallback"]
+    assert not bridge.prep_vote_clear(vote)
+
+
+@pytest.mark.parametrize("scenario", [
+    {"vetoes": ["battle_stats"]}, {"vetoes": ["battle_warning"]},
+    {"vetoes": ["wait"]}, {"vetoes": ["spectator"]}, {"transition": "animation"},
+    {"board_context": {"confirmed": False}}, {"family": "auction", "transition": "intro"},
+    {"reason": "auction_preparation_conflict"}, {"family": None},
+])
+def test_board_prep_fallback_does_not_override_other_routes(scenario):
+    import wanxiangqi_scene_bridge as bridge
+
+    vote = {"family": "board", "board_context": {"confirmed": True}, **scenario}
+    route, screen = bridge.select_state("未识别", None, None, vote, ready_visible=lambda: False,
+                                       auction_open_text=lambda: False)
+    assert route != "备战" and screen is None
+    assert not vote.get("prep_phase_fallback")
+
+
+@pytest.mark.parametrize("stats,expected", [(True, "战斗"), (False, "备战")])
+def test_frame_state_prefers_damage_statistics_to_board_fallback(monkeypatch, stats, expected):
+    from PIL import Image
+    import wanxiangqi_strategy as strategy
+
+    monkeypatch.setattr(strategy.state_rules, "battle_stats_visible", lambda view: stats)
+    monkeypatch.setattr(strategy, "detect_state", lambda view, rule: ("未识别", None))
+    monkeypatch.setattr(strategy, "protection_cancel_point", lambda view: None)
+    monkeypatch.setattr(strategy, "read_round", lambda view: 8)
+    vote = {"family": "board", "board_context": {"confirmed": True}}
+    assert strategy.read_frame_state(
+        Image.new("RGB", (720, 450)), None, vote=vote, foreground_hint=(None, None)
+    ) == (8, expected, None)
+    assert bool(vote.get("prep_phase_fallback")) is not stats
