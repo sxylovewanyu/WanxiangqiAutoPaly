@@ -50,12 +50,15 @@ def prep_route_clear(vote):
     return prep_vote_clear(vote) or bool(vote.get("prep_phase_fallback"))
 
 
-def select_state(state, screen, rule, vote, *, ready_visible, auction_open_text, prep_exact_text=None):
+def select_state(state, screen, rule, vote, *, ready_visible, auction_open_text=None,
+                 auction_phase_text=None, prep_exact_text=None, folded_board_visible=None):
     """Return routing only. Never generate click coordinates or authorization."""
     label = str(getattr(rule, "label", "") or "")
     family = vote.get("family")
     vetoes = set(vote.get("vetoes", ()))
     vote.pop("prep_phase_fallback", None)
+    vote.pop("prep_fallback_evidence", None)
+    vote.pop("auction_raise_fallback", None)
     if (screen is not None or state == "当前回合确认"
             or (state.startswith("局内-") and state not in WAIT_STATES and state != "局内-棋盘")
             or state in {"局外","对局准备","结束"}
@@ -66,20 +69,22 @@ def select_state(state, screen, rule, vote, *, ready_visible, auction_open_text,
     if getattr(rule, "selection_kind", None) and family != "auction":
         return SELECTION, None
     if family == "auction" or state == "拍卖":
-        if (vote.get("transition") or label in {"拍卖完成","拍卖等待"}
-                or family in {"board","preparation"}):
+        if (vote.get("transition") or label in {"拍卖完成","拍卖等待","拍卖-未开启"}
+                or family in {"board","preparation"}
+                or vetoes & {"spectator","wait","battle_warning","battle_stats"}):
             return AUCTION_WAIT, None
         if family == "auction" and vote.get("screen_id") == "auction_active":
             return "拍卖", None
-        if family == "auction" and vote.get("layout") == "auction_theatre":
-            # Only localized phase-specific evidence can authorize dispatch;
-            # legacy templates, generic logos and card rows alone cannot.
-            if auction_open_text():
-                return "拍卖", None
-        elif not family and label == "拍卖-开启" and auction_open_text():
-            # OCR can confirm the legacy phase when the stage itself is obscured.
+        phase = (auction_phase_text() if auction_phase_text is not None
+                 else "active" if auction_open_text is not None and auction_open_text() else "unknown")
+        if phase == "waiting":
+            return AUCTION_WAIT, None
+        if phase == "active":
             return "拍卖", None
-        return AUCTION_WAIT, None
+        # A recognized auction with an unknown phase uses the existing
+        # raise strategy, which still reads the actual next bid on the card.
+        vote["auction_raise_fallback"] = True
+        return "拍卖", None
     if state == "强化选择":
         return state, screen
     if "spectator" in vetoes or "wait" in vetoes:
@@ -109,14 +114,18 @@ def select_state(state, screen, rule, vote, *, ready_visible, auction_open_text,
             return "备战", None
         if state == "备战" and not vetoes and ready_visible():
             return state, screen
-    if family in {"board", "preparation"}:
-        # No phase cue: default only for a corroborated board, never a
-        # spectator, battle-warning, auction, or transition frame.
-        if (vote.get("board_context", {}).get("confirmed")
-                and not vetoes and not vote.get("transition")
-                and state not in {SCENE_WAIT, AUCTION_WAIT, AUCTION_CURTAIN}):
+    if (family in {None, "board", "preparation"} and not vetoes
+            and not vote.get("transition")
+            and state in {"未识别", BOARD_WAIT, "局内-棋盘", "备战"}):
+        # A new board skin may miss the three-feature vote; independently
+        # corroborate a folded board using the upper and lower HUD anchors.
+        quorum = (family in {"board", "preparation"}
+                  and vote.get("board_context", {}).get("confirmed"))
+        if quorum or (folded_board_visible is not None and folded_board_visible()):
             vote["prep_phase_fallback"] = True
+            vote["prep_fallback_evidence"] = "board_votes" if quorum else "folded_board_hud"
             return "备战", None
+    if family in {"board", "preparation"}:
         return (state if state == "局内-棋盘" else BOARD_WAIT), None
     return state, screen
 

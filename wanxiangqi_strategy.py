@@ -3906,8 +3906,8 @@ def detect_state(
 # ---------------------------------------------------------------------------
 
 
-def _auction_open_text(view: Image.Image) -> bool:
-    """Positive phase-specific text, not generic 'AUCTION' or preview labels."""
+def _auction_phase_text(view: Image.Image) -> str:
+    """Distinguish explicit bidding, explicit waiting, and unreadable phase."""
     try:
         crops = _outside_crops(view)
         names = (*AUCTION_TITLE_BANDS, *AUCTION_STATUS_BANDS, *AUCTION_BID_BANDS)
@@ -3915,20 +3915,20 @@ def _auction_open_text(view: Image.Image) -> bool:
             {name: crops[name] for name in names}, cjk_only=False, dedupe=True
         )
     except Exception:
-        return False
+        return "unknown"
     status = " ".join(t.replace(" ", "") for name in (*AUCTION_TITLE_BANDS,*AUCTION_STATUS_BANDS)
                       for t, _x, _w in readings.get(name, ()))
     if any(x in status for x in ("等待", "预览", "结束", "完成", "未开启")):
-        return False
+        return "waiting"
     bids = [t.replace(" ", "") for name in AUCTION_BID_BANDS for t, _x, _w in readings.get(name, ())]
     if any(re.fullmatch(r"(?:\d+)?出价(?:\d+)?", t) for t in bids):
-        return True
+        return "active"
     if "拍卖开启" not in status and not re.search(r"竞拍(?:中|\d)", status):
-        return False
+        return "unknown"
     try:
-        return _auction_row_count(view) >= 4
+        return "active" if _auction_row_count(view) >= 4 else "unknown"
     except Exception:
-        return False
+        return "unknown"
 
 
 def _prep_button_words(view: Image.Image) -> set[str]:
@@ -4055,8 +4055,9 @@ def read_frame_state(
         state, screen = scene_bridge.select_state(
             state, screen, rule, vote,
             ready_visible=lambda: _prep_button_visible(view),
-            auction_open_text=lambda: _auction_open_text(view),
+            auction_phase_text=lambda: _auction_phase_text(view),
             prep_exact_text=lambda: _confirmed_prep_text(view),
+            folded_board_visible=lambda: state_rules.folded_board_hud_visible(view),
         )
     if screen is not None and screen.get("click") is not None:
         point=screen["click"]
@@ -9709,6 +9710,10 @@ class Player:
             options = wa.read_selection_options(
                 frame.view, wa.talent_band(self.config), self.catalogs
             )
+            if any(special_card_exact(option.get("text"), "xiangxiang_weapon_choice")
+                   for option in options):
+                self.talk("识别到香香的武器改造候选，不走天赋兜底")
+                return
             if len(options) < 2:
                 # 2026-12-06 用户要求：这种情况必须留截图，否则事后查不了。
                 wa.save_new_screen(frame.view, "天赋候选未识别")
@@ -9799,8 +9804,6 @@ class Player:
         return view
 
     def auction_step(self, frame: Frame) -> None:
-        must = must_heroes()
-        extras = extra_heroes()
         cards = wa.read_auction_cards(frame.view, self.config, self.catalogs)
         listing = "、".join(
             str(card.get("name") or card.get("text") or "?") for card in cards
@@ -9811,6 +9814,11 @@ class Player:
         if listing != self.auction_listing:
             self.auction_listing = listing
             self.talk(f"拍卖卡牌:{listing or '(空)'}")
+        if getattr(frame, "visual_vote", {}).get("auction_raise_fallback"):
+            self._auction_raise(frame, cards, listing)
+            return
+        must = must_heroes()
+        extras = extra_heroes()
         # 必选的英雄牌 = 必拿英雄 + 还没拥有的额外英雄(弈星,每局一只):
         # 拍卖里有就正常竞拍它(3 能量上限内跟价),按 策略/固定站位 的
         # 序号排、序号小的先拍。2026-11-29 用户确认"必选=必拿":旧规则
@@ -9847,11 +9855,13 @@ class Player:
         chosen_slot = int(chosen.get("slot") or 0)
         limit = 3
         # 点卡牌是让"出价"按钮出现的前提。
-        act.select_auction_card(
+        selected = act.select_auction_card(
             frame, chosen["centre"], "选择拍卖卡牌",
             execute=self.execute, owner=self.owner, detail=label,
             target_bbox=action_regions.card_bounds(chosen),
         )
+        if selected is False:
+            return
         after_view = self._view(frame)
         price = wa.read_bid_price(after_view, self.config)
         if price is None:
@@ -9990,6 +10000,7 @@ class Player:
                         item
                         for item in cards
                         if label_of(item)
+                        and action_regions.card_bounds(item) is not None
                         and label_of(item) not in self.auction_skip
                         and label_of(item) not in swept
                         and time.monotonic() >= self.auction_probe_at.get(
@@ -10019,15 +10030,20 @@ class Player:
             # 点开卡牌才会出现"出价"按钮;按钮上的数字是**下一口**的价格
             # (1=没人出价,2=对方已出 1,领先时读自己那口 +1,更高=被超)。
             if selected_label != label:
-                act.select_auction_card(
+                bounds = action_regions.card_bounds(card)
+                if bounds is None:
+                    return
+                selected = act.select_auction_card(
                     frame,
                     card["centre"],
                     "选择拍卖卡牌",
                     execute=self.execute,
                     owner=self.owner,
                     detail=label,
-                    target_bbox=action_regions.card_bounds(card),
+                    target_bbox=bounds,
                 )
+                if selected is False:
+                    return
                 selected_label = label
             after = self._view(frame)
             price = wa.read_bid_price(after, self.config)
@@ -10382,6 +10398,12 @@ def main(argv: list[str] | None = None) -> int:
                 if not player._blocked(frame.state):
                     player._block(frame.state, 3.0)
                     player.talk(f"{frame.state}：等待画面恢复")
+                    if frame.state == scene_bridge.BOARD_WAIT:
+                        vote = getattr(frame, "visual_vote", {})
+                        context = vote.get("board_context", {})
+                        hits = "、".join(context.get("matched", ())) or "无"
+                        vetoes = "、".join(vote.get("vetoes", ())) or "无"
+                        player.talk(f"棋盘证据：{context.get('votes', 0)}/5（{hits}）；阶段否决：{vetoes}")
                 if args.once:
                     break
                 pace(frame_started)

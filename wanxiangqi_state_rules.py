@@ -599,6 +599,12 @@ def _folded_board_visible(view: Image.Image, gray: np.ndarray) -> bool:
     )
 
 
+def folded_board_hud_visible(view: Image.Image) -> bool:
+    """Independent upper/lower HUD anchors for board skins with weak layout votes."""
+    gray = np.asarray(view.convert("L").resize((MATCH_W, MATCH_H), Image.Resampling.BOX), dtype=np.int16)
+    return _folded_board_visible(view, gray)
+
+
 def _shop_proves_board(gray: np.ndarray) -> bool:
     # 商店锁只出现在展开的商店。刷新按钮文案随状态变化。
     return _settlement_anchor(gray, "shop_lock")[0] >= 0.80

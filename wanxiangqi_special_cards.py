@@ -13,6 +13,9 @@ SHOP_SIZE = (262,364)
 SHOP_NAME = (47,193,215,228)
 ART = (.12,.15,.88,.45)
 YAO_DEER_HAND = "神奇小鹿"
+XIANGXIANG_PLAYER = "player-xiangxiang"
+XIANGXIANG_HAND = "武器改造"
+XIANGXIANG_MODES = frozenset({"炮击模式", "机枪模式", "狙击模式", "激光模式"})
 # Base secret only: atlas-linked variants are choice cards, not hand cards.
 _YAO_DEER_RECORD = {"key":"player-yaomei:live:deer", "name":YAO_DEER_HAND,
     "kind":"player_secret_hand", "player_id":"player-yaomei", "stage":"bench_card",
@@ -33,8 +36,28 @@ def records():
     except (OSError,ValueError,KeyError,TypeError):
         return ()
 
+def xiangxiang_role(row):
+    """Classify only cards present in the versioned atlas, not guessed names."""
+    if row.get("player_id") != XIANGXIANG_PLAYER:
+        return None
+    name, stage = row.get("name"), row.get("stage")
+    if stage == "bench_card" and name == XIANGXIANG_HAND:
+        return "secret_hand"
+    if stage != "candidate_only":
+        return None
+    if name in XIANGXIANG_MODES:
+        return "weapon_mode"
+    return "tactic_option" if str(name).startswith("战术·") else "upgrade_option"
+
+
 def public_meta(row):
-    return {k:row.get(k) for k in ("key","raw_id","kind","fleeting","use_target_mode","player_id")}
+    meta = {k:row.get(k) for k in ("key","raw_id","kind","fleeting","use_target_mode","player_id","stage")}
+    role = xiangxiang_role(row)
+    if role:
+        meta["xiangxiang_role"] = role
+        # OCR and atlas thumbnails are not live click proof.
+        meta["auto_action_verified"] = False
+    return meta
 
 @lru_cache(maxsize=1)
 def name_index():
@@ -50,10 +73,24 @@ def exact(name, scene):
         found=[r for r in found if r["stage"]=="shop_effect"]
     elif scene=="bench":
         found=[r for r in found if r["stage"] in {"shop_effect","bench_card"}]
+    elif scene=="xiangxiang_weapon_choice":
+        found=[r for r in found if xiangxiang_role(r) in {"weapon_mode","tactic_option","upgrade_option"}]
+    elif scene=="candidate":
+        found=[r for r in found if xiangxiang_role(r)!="secret_hand"]
     elif scene=="yao_deer_choice":
         found=[r for r in found if r["stage"]=="candidate_only"
                and r.get("player_id")=="player-yaomei" and r["name"].startswith(YAO_DEER_HAND+"·")]
     return found[0] if len(found)==1 else None
+
+def xiangxiang_candidate_group(options):
+    """An exact, distinct row of choices; never an action or inferred hand card."""
+    rows = [exact(option.get("text"), "xiangxiang_weapon_choice") for option in options]
+    if len(rows) < 2 or any(row is None for row in rows):
+        return None
+    if len({row["key"] for row in rows}) != len(rows):
+        return None
+    return "xiangxiang_weapon_choice"
+
 
 def vector(im,size):
     a=np.array(im.convert("L").resize(size),dtype=np.float32).ravel()

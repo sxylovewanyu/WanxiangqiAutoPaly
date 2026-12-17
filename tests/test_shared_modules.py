@@ -272,3 +272,106 @@ def test_opening_shot_is_main_lineup_with_measured_board_seats(monkeypatch):
     assert lineups.apply(())  # Same match keeps its chosen backup.
     assert lineups.wanted_chessmaster() == "瑶"
     assert strategy.must_heroes()[0] == "苏烈"
+
+
+def test_xiangxiang_atlas_separates_playable_hand_and_weapon_options():
+    from collections import Counter
+    import wanxiangqi_special_cards as cards
+
+    rows = [row for row in cards.records() if row.get("player_id") == cards.XIANGXIANG_PLAYER]
+    assert Counter(map(cards.xiangxiang_role, rows)) == {
+        "secret_hand": 1, "weapon_mode": 4, "tactic_option": 9, "upgrade_option": 16,
+    }
+    assert all((cards.ROOT / row[asset]).is_file() for row in rows for asset in ("title", "art"))
+    hand = cards.exact("武器改造", "bench")
+    assert cards.public_meta(hand)["xiangxiang_role"] == "secret_hand"
+    assert cards.public_meta(hand)["auto_action_verified"] is False
+    assert cards.exact("武器改造", "shop") is None
+    assert cards.exact("武器改造", "xiangxiang_weapon_choice") is None
+    for name in ("究极弩炮", "枪炮艺术", "火力全开", "狙击模式", "战术·蓄势", "大号弹头"):
+        assert cards.exact(name, "bench") is None
+    assert cards.xiangxiang_candidate_group([{"text": x} for x in ("狙击模式", "激光模式")])
+    assert not cards.xiangxiang_candidate_group([{"text": x} for x in ("狙击模式", "武器改造")])
+    assert not cards.xiangxiang_candidate_group([{"text": x} for x in ("狙击模式", "狙击模式")])
+
+
+def test_weapon_option_ocr_attaches_metadata_without_generic_click_match(monkeypatch):
+    from PIL import Image
+    import wanxiangqi_actions as actions
+
+    names = [("激光模式", .2, .1), ("战术·蓄势", .48, .1), ("大号弹头", .72, .1)]
+    monkeypatch.setattr(actions, "read_visible_texts", lambda *args, **kwargs: {"band": names})
+    monkeypatch.setattr(actions, "_option_match", lambda name, _: {"item": {"name": name},
+                                                                     "category": "效果牌"})
+    result = actions.read_selection_options(Image.new("RGB", (1600,1000)), (.1,.25,.8,.10), {})
+    assert [row["special_card"]["xiangxiang_role"] for row in result] == [
+        "weapon_mode", "tactic_option", "upgrade_option",
+    ]
+    assert all(row["match"] is None and row["choice_group"] == "xiangxiang_weapon_choice" for row in result)
+
+
+@pytest.mark.parametrize("phase,layout,expected,raise_fallback", [
+    ("unknown", {}, "拍卖", True),
+    ("active", {}, "拍卖", False),
+    ("waiting", {}, "拍卖-阶段待确认", False),
+    ("unknown", {"transition": "auction_intro_transition"}, "拍卖-阶段待确认", False),
+    ("unknown", {"vetoes": ["spectator"]}, "拍卖-阶段待确认", False),
+    ("unknown", {"family": None}, "未识别", False),
+])
+def test_auction_unknown_defaults_to_the_raise_strategy(phase, layout, expected, raise_fallback):
+    import wanxiangqi_scene_bridge as bridge
+
+    vote = {"family": "auction", "layout": "auction_theatre", **layout}
+    assert bridge.select_state("未识别", None, None, vote,
+                               ready_visible=lambda: False, auction_phase_text=lambda: phase) == (expected, None)
+    assert bool(vote.get("auction_raise_fallback")) == raise_fallback
+
+
+def test_auction_fallback_uses_raise_strategy_even_with_a_priority_hero(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from PIL import Image
+    import wanxiangqi_strategy as st
+
+    player = st.Player(False, 1)
+    card = {"name":"公孙离","category":"英雄","slot":1,"centre":(.35,.3),
+            "bbox_xyxy_normalized":(.30,.24,.42,.47)}
+    monkeypatch.setattr(st.wa, "read_auction_cards", lambda *a: [card])
+    player._auction_raise = Mock()
+    frame = SimpleNamespace(view=Image.new("RGB",(1600,1000)), state=st.STATE_AUCTION,
+                            visual_vote={"auction_raise_fallback": True})
+    player.auction_step(frame)
+    player._auction_raise.assert_called_once_with(frame, [card], "公孙离")
+
+
+@pytest.mark.parametrize("price,has_bounds,bid", [
+    (None, True, False), (1, True, False), (2, True, True),
+    (3, True, False), (4, True, False), (2, False, False),
+])
+def test_raise_needs_a_bound_card_and_price_two(monkeypatch, price, has_bounds, bid):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    import wanxiangqi_strategy as st
+
+    player = st.Player(False, 1)
+    card = {"name":"公孙离","slot":1,"centre":(.35,.3)}
+    if has_bounds:
+        card["bbox_xyxy_normalized"] = (.30,.24,.42,.47)
+    select = Mock(return_value=True)
+    monkeypatch.setattr(st.act, "select_auction_card", select)
+    monkeypatch.setattr(st.wa, "load_auction_bid", lambda *args: None)
+    monkeypatch.setattr(st.wa, "read_bid_price", lambda *args: price)
+    player._view = Mock(return_value=object())
+    player._auction_click_bid = Mock()
+    player._auction_raise(SimpleNamespace(), [card], "公孙离")
+    assert player._auction_click_bid.call_count == int(bid)
+    assert select.call_count == int(has_bounds)
+
+
+@pytest.mark.parametrize("veto,expected", [(None, "备战"), ("battle_stats", "局内-棋盘阶段待确认")])
+def test_folded_hud_allows_prep_without_texture_votes_but_keeps_veto(veto, expected):
+    import wanxiangqi_scene_bridge as bridge
+    vote = {"family":"board","board_context":{"confirmed":False},"vetoes":[veto] if veto else []}
+    assert bridge.select_state("未识别", None, None, vote, ready_visible=lambda: False,
+                               folded_board_visible=lambda: True) == (expected, None)
+    assert vote.get("prep_fallback_evidence") == (None if veto else "folded_board_hud")

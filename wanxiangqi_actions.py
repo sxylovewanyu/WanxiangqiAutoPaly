@@ -2818,6 +2818,8 @@ def read_selection_options(
         if not 0.12 * image.width <= centre <= 0.90 * image.width:
             continue
         match = _option_match(text, catalogs)
+        if extra and special.xiangxiang_role(extra) in {"weapon_mode", "tactic_option", "upgrade_option"}:
+            match = None  # Not a generic shop/hero/effect action.
         if extra and extra["kind"] != "effect" and match:
             matched = str((match.get("item") or {}).get("name") or "")
             if match.get("category") == "英雄" or special.clean(matched) != special.clean(text):
@@ -2842,6 +2844,10 @@ def read_selection_options(
         else:
             clusters.append([candidate])
     result = [max(cluster, key=_option_rank) for cluster in clusters]
+    xiangxiang_group = special.xiangxiang_candidate_group(result)
+    if xiangxiang_group:
+        for option in result:
+            option["choice_group"] = xiangxiang_group
     x,y,w,h=band
     if y < .38:
         action_regions.option_boxes(result,image.width,lane="choice",view=image)
@@ -4604,6 +4610,9 @@ def talent_action(
     """
     image = source_view if source_view is not None else open_view(screenshot, box)
     options = read_talent_options(image, talent_band(config), load_catalogs())
+    from wanxiangqi_special_cards import exact
+    if any(exact(option.get("text"), "xiangxiang_weapon_choice") for option in options):
+        raise frame_guard.ActionCancelled("这是香香的武器改造候选，不是普通天赋")
     if len(options) < 2:
         seen = "、".join(_talent_label(option) for option in options) or "无"
         raise RuntimeError(

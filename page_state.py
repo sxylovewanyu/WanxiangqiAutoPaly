@@ -455,6 +455,8 @@ class StateDetector:
                 "board_context": vote.get("board_context", {}),
                 "battle_stats_verified": bool(vote.get("battle_stats_verified")),
                 "prep_phase_fallback": bool(vote.get("prep_phase_fallback")),
+                "prep_fallback_evidence": vote.get("prep_fallback_evidence"),
+                "auction_raise_fallback": bool(vote.get("auction_raise_fallback")),
                 "wait_only": route in scene_bridge.WAIT_STATES,
             }
             if screen is not None:
