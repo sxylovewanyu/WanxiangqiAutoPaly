@@ -3117,26 +3117,6 @@ UNKNOWN_SCREEN_NEVER = ("观", "取消", "不使用", "保护卡", "关闭")
 
 # 匹配/结算/开局的过场(2026-11-29 用户要求"可识别后纯等待"):这些流程中
 # 认不出的帧都是过场--加载插画(底部进度百分比)、匹配房间("正在匹配")、
-# 开局"TALENT 幸运装备"过场卡。2026-11-29 一局里这些帧被点了 12 次空白、
-# 存了 9 张"未识别画面"。刚看到下面这些标签时,认不出的帧只等不点、也不
-# 存图;离上一次流程画面超过 TRANSITION_WAIT_SECONDS(流程早走完了)就
-# 恢复按钮检测和截图留证。
-TRANSITION_WAIT_SECONDS = 20.0
-TRANSITION_FLOW_LABELS = frozenset(
-    {
-        "局外·结算选择",
-        "局外·段位结算",
-        "局外·名次一览",
-        "局外·匹配中",
-        "局外·匹配成功",
-        "对局准备·角色选择",
-        "对局准备·等待开局",
-        "对局准备·加载中",
-        "对局准备·对局开始",
-    }
-)
-
-
 def _band_crop(view: Image.Image, band: tuple[float, float, float, float]):
     width, height = view.size
     x, y, w, h = band
@@ -3308,15 +3288,6 @@ def _dispatch_unknown(player, frame, actions):
         if point is not None and box and frame_guard.contains(box, point):
             candidates.append((action, point, box))
     if not candidates:
-        if player.execute:
-            player._block("未识别画面", 3.)
-            try:
-                if wa.dismiss_overlay(frame, player.owner):
-                    player.talk("未识别画面：已按 ESC+空格关闭")
-                    return True
-            except RuntimeError as exc:
-                player.talk(f"跳过:{exc}")
-                return False
         detail = actions[0].get("detail") if actions and actions[0].get("point") is None else None
         player.talk(f"未识别画面：{detail or '没有完整按钮范围，等待下一帧'}")
         return False
@@ -5304,7 +5275,6 @@ class Player:
         self._last_click_at = 0.0
         # 最近一次看到匹配/结算/开局流程画面的时刻:认不出的帧在这个窗口内
         # 按过场只等不点(见 TRANSITION_FLOW_LABELS)。
-        self.flow_seen_at = 0.0
         # 这一局场上的棋盘状态:开局清空,每回合开战前按画面更新等级。
         self.board = BoardState()
         self.collapse_wait_until = 0.0  # 2026-11-30 收起商店防重复点击
@@ -5442,9 +5412,8 @@ class Player:
         self.unknown_screen_key: bytes | None = None
         self.unknown_tries = 0
         # 连续未识别帧计数:第 1 帧只等,第 2 帧仍认不出才走兜底动作。
-        self.unknown_streak = 0
         # 上一次点过的局外/对局准备画面(名字, 时间),防止同一按钮连点两下。
-        self.outside_last: tuple[str, float] | None = None
+        self.outside_last: tuple[str, str, np.ndarray] | None = None
         # 局外页按文字找按钮连续失败的次数（连续 3 次退回固定坐标）。
         self.outside_text_missing: dict[str, int] = {}
         # "准备按钮未识别"的诊断截图/提示上次出现的时间(限流用)。
@@ -5873,7 +5842,6 @@ class Player:
         self.shop_folded_state = ""  # 2026-11-30 商店展开/折叠状态分量
         self.unknown_screen_key = None
         self.unknown_tries = 0
-        self.unknown_streak = 0
         self.outside_last = None
         self.round_started = time.time()
         self.board.clear()
@@ -5980,7 +5948,6 @@ class Player:
         back_in_lobby = name == "局外·大厅" and getattr(rule, "start_point", None) is not None
         if in_game or opening_lineup or back_in_lobby:
             self._manual_chessmaster_wait = False
-            self.unknown_streak = 0
             return False
         return True
 
@@ -5989,7 +5956,6 @@ class Player:
         if screen.get("name") != "局内·阵容预选" or screen.get("click") is None:
             return False
         self._manual_chessmaster_wait = False
-        self.unknown_streak = 0
         if not self._blocked("开局阵容侧栏关闭"):
             if self.overlay_attempt(frame, "opening_lineup"):
                 self._block("开局阵容侧栏关闭", .85)
@@ -6031,34 +5997,12 @@ class Player:
     def outside_step(self, frame: Frame) -> None:
         screen = frame.screen or {}
         name = str(screen.get("name") or frame.state)
+        if self.outside_last is not None and self.outside_last[0] != name:
+            self.outside_last = None
         if self._wait_for_queue_preheat(screen):
             return
         if name in {"对局准备·角色选择", "对局准备·等待开局"}:
             return  # 防止其他调用方直接发送旧版的确定动作
-        now = time.time()
-        # 2026-12-06 防御：同一屏、同一个点击点超过 2 分钟还没变化，说明
-        # 按钮点错了（例如结算页把“继续观战”当成“再来一局”），停止连点
-        # 并明确提示，别再整夜空转。
-        stuck_key = (name, screen.get("click"))
-        if getattr(self, "outside_stuck_key", None) == stuck_key:
-            since = getattr(self, "outside_stuck_since", now)
-            if now - since > 120.0 and not self._blocked("结算卡住"):
-                self._block("结算卡住", 30.0)
-                self.talk(
-                    f"{name}:同一画面和按钮超过 120 秒没变化，暂停点击；"
-                    "请检查按钮坐标/状态模板"
-                )
-                return
-        else:
-            self.outside_stuck_key = stuck_key
-            self.outside_stuck_since = now
-        if (
-            self.outside_last is not None
-            and self.outside_last[0] == name
-            and now - self.outside_last[1] < 3.0
-        ):
-            # 画面切得慢时同一个按钮会被连点两下;翻牌连点会多翻一张。
-            return
         overlay_group={"局内·英雄资料侧栏":"hero_inspect",
                        "局内·左侧天赋详情":"left_detail",
                        "局内·人口提升详情":"left_detail",
@@ -6067,10 +6011,20 @@ class Player:
         bbox = screen.get("action_bbox")
         if click is None and not screen.get("text_click"):
             return  # 加载、等待匹配等纯等待页没有动作目标。
-        if click is None or bbox is None:
-            self.outside_last = (name, now)
-            self.talk(f"{name}:没有已识别的完整按钮范围，等下一帧")
+        bbox = frame_guard.xyxy(bbox)
+        if click is None or not bbox or not frame_guard.contains(bbox, click):
+            if not self._blocked("局外边界提醒"):
+                self._block("局外边界提醒", 3.0)  # 只限日志，不限下一帧识别。
+                self.talk(f"{name}:没有已识别的完整按钮范围，等下一帧")
             return
+        label = str(screen.get("label") or name)
+        pixels = frame_guard.pixel_box(frame.view.size, bbox)
+        patch = np.asarray(frame.view.crop(pixels).convert("L").resize((32, 16)), dtype=np.int16)
+        # 只对真正发过、视觉上仍是同一个按钮的连续帧去重。
+        if self.outside_last is not None:
+            old_name, old_label, old_patch = self.outside_last
+            if (old_name, old_label) == (name, label) and np.abs(old_patch - patch).mean() <= 4:
+                return
         if screen.get("record_ranking"):
             ranking = read_ranking(frame.view)
             # "RANKING(没读出名次)"只是认出了这一屏,不是名次,不写进记录。
@@ -6084,8 +6038,8 @@ class Player:
         if overlay_group and not self.overlay_attempt(frame,overlay_group):
             return
         try:
-            act.click(
-                frame.rect, click, str(screen.get("label") or name),
+            sent = act.click(
+                frame.rect, click, label,
                 execute=self.execute, owner=self.owner,
                 detail=str(screen.get("detail") or ""),
                 frame=frame,target_bbox=bbox,
@@ -6095,8 +6049,8 @@ class Player:
             if overlay_group:
                 self._overlay_retry=retry_before
             raise
-        # Only a real send earns the cooldown; rejected screenshots retry on the next frame.
-        self.outside_last = (name, now)
+        if sent:
+            self.outside_last = (name, label, patch)
 
     # -- 棋盘状态 ---------------------------------------------------------
     def hero_info(self, name: str) -> tuple[int, str]:
@@ -9851,9 +9805,8 @@ class Player:
                     self.hinted.add(key)
                     self.talk(
                         f"天赋候选一张都没读到（模板={rule_label or '无'}），"
-                        "已存图，5 秒后重试"
+                        "已存图，下一帧重试"
                     )
-                self._block("天赋候选读空", 5.0)
                 return
             choice = options[0]
             self.talk(
@@ -10388,7 +10341,7 @@ def main(argv: list[str] | None = None) -> int:
     last_state = None
     match_entry = MatchEntryTracker()
     count = 0
-    ranking_checked_at = 0.0
+    last_unknown_saved = None
     next_memory_sample = time.monotonic() + 120.0
     capture_retry = _CaptureRetry()
     idle_since = time.monotonic()
@@ -10438,6 +10391,8 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             capture_retry.recovered()
             idle_since = time.monotonic()
+            if frame.state not in (STATE_LOBBY, STATE_PREGAME):
+                player.outside_last = None
             if args.execute:
                 stage=str((frame.screen or {}).get("name") or "")
                 round_id=max(player.rounds,getattr(frame,"round",None) or 0)
@@ -10472,7 +10427,6 @@ def main(argv: list[str] | None = None) -> int:
                         break
                     continue
             if frame.state == state_rules.ROUND_CONFIRMATION:
-                player.unknown_streak = 0
                 if not player._blocked(state_rules.ROUND_CONFIRMATION):
                     player._block(state_rules.ROUND_CONFIRMATION, 3.0)
                     player.talk("当前回合确认：等待回合面板关闭")
@@ -10481,7 +10435,6 @@ def main(argv: list[str] | None = None) -> int:
                 pace(frame_started)
                 continue
             if frame.state in state_rules.REVIEW_WAIT_STATES or frame.state in scene_bridge.WAIT_STATES:
-                player.unknown_streak = 0
                 if not player._blocked(frame.state):
                     player._block(frame.state, 3.0)
                     player.talk(f"{frame.state}：等待画面恢复")
@@ -10492,7 +10445,6 @@ def main(argv: list[str] | None = None) -> int:
             if frame.state == scene_bridge.SELECTION:
                 # 已确认前景是锦囊选择，只让原有的选项识别与确认处理它；
                 # 即使暂时读不到牌，也不落到买牌、准备或未知弹窗兜底。
-                player.unknown_streak = 0
                 try:
                     player.selection_step(frame)
                 except (RuntimeError, ValueError, KeyError, OSError) as exc:
@@ -10517,35 +10469,17 @@ def main(argv: list[str] | None = None) -> int:
             unknown = (not (frame.state == STATE_PREP and
                             scene_bridge.prep_route_clear(getattr(frame, "visual_vote", {})))
                        and is_unknown_frame(frame.round, frame.screen, frame.state, frame.view))
-            if not unknown:
-                player.unknown_streak = 0
             if unknown:
-                # 同一帧只执行一次 OCR。第三帧允许进一步检查结算状态，不发送盲按键。
+                # 同一帧只执行一次 OCR。首帧就检查结算状态，不发送盲按键。
                 try:
                     actions = unknown_screen_actions(frame.view)
                 except (RuntimeError, ValueError, OSError) as exc:
                     actions = []
                     player.talk(f"未识别画面：按钮检测失败，{exc}")
-                if not any(a.get("action_bbox") for a in actions) and player.unknown_streak < 2:
-                    player.unknown_streak += 1
-                    if not player._blocked("未识别确认"):
-                        player._block("未识别确认", 2.0)
-                        player.talk(f"未识别画面：第{player.unknown_streak}帧无完整按钮，等待下一帧")
-                    if args.once:
-                        break
-                    pace(frame_started)
-                    continue
-                player.unknown_streak = 0
                 # 先认"是不是结算页":这一屏右下角是"继续观战",绝不能当成普通
                 # 弹窗去点。要点东西之前一定当场再认一次(上一次读数可能是两秒
-                # 前的旧画面);等的时候两秒认一次就够了。
-                ranking: str | None = None
-                if (
-                    not player._blocked("未识别画面")
-                    or time.time() - ranking_checked_at >= 2.0
-                ):
-                    ranking_checked_at = time.time()
-                    ranking = read_ranking(frame.view)
+                # 前的旧画面)。
+                ranking = read_ranking(frame.view)
                 # 模板分 80~85 的结算页主题变体：虽然不是“未识别”阈值内，
                 # 但只要按钮文字能找到，就按文字继续（现在退出/下一步/再来一局）。
                 settlement_near = False
@@ -10623,15 +10557,6 @@ def main(argv: list[str] | None = None) -> int:
                         break
                     pace(frame_started)
                     continue
-                elif (
-                    time.time() - player.flow_seen_at < TRANSITION_WAIT_SECONDS
-                ):
-                    # 匹配/开局的过场帧(加载插画、匹配房间、TALENT 过场卡):
-                    # 只等不点、也不存图(2026-11-29 用户要求"可识别后纯等待",
-                    # 一局里这些帧曾被点 12 次空白、存 9 张图)。
-                    if not player._blocked("等过场"):
-                        player._block("等过场", 30.0)
-                        player.talk("匹配/开局过场:只等不点")
                 else:
                     # 窗口比例不对时，游戏会把顶部 HUD 和底部备战席裁掉，
                     # 任何识别都无从谈起：只提示一次，不再每帧按 ESC+空格。
@@ -10653,8 +10578,11 @@ def main(argv: list[str] | None = None) -> int:
                             break
                         pace(frame_started)
                         continue
-                    wa.save_new_screen(frame.view, "未识别画面")
-                    if not player._blocked("未识别画面"):
+                    unknown_key = wa.screen_key(frame.view)
+                    if unknown_key != last_unknown_saved:
+                        wa.save_new_screen(frame.view, "未识别画面")
+                        last_unknown_saved = unknown_key
+                    if any(a.get("action_bbox") for a in actions):
                         _dispatch_unknown(player, frame, actions)
                 if args.once:
                     break
@@ -10688,10 +10616,6 @@ def main(argv: list[str] | None = None) -> int:
                 if lineup_open
                 else (str(frame.screen["name"]) if frame.screen else frame.state)
             )
-            if label in TRANSITION_FLOW_LABELS:
-                # 匹配/结算/开局流程:这几秒里认不出的帧都是过场,
-                # 只等不点(见 UNKNOWN 分支的 TRANSITION_WAIT_SECONDS)。
-                player.flow_seen_at = time.time()
             if match_entry.step(frame):
                 player.start_match()
             player.observe_lineup_ban(frame, label)

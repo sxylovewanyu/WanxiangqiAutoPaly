@@ -131,3 +131,40 @@ def test_frame_state_prefers_damage_statistics_to_board_fallback(monkeypatch, st
         Image.new("RGB", (720, 450)), None, vote=vote, foreground_hint=(None, None)
     ) == (8, expected, None)
     assert bool(vote.get("prep_phase_fallback")) is not stats
+
+
+def test_outside_missing_box_can_click_on_immediately_following_frame(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from PIL import Image
+    import wanxiangqi_strategy as st
+
+    player = st.Player(False, 1)
+    send = Mock(return_value=True)
+    monkeypatch.setattr(st.act, "click", send)
+    frame = SimpleNamespace(state=st.STATE_LOBBY, view=Image.new("RGB", (200, 100)),
+                            rect=(0, 0, 200, 100),
+                            screen={"name": "局外·匹配成功", "label": "确认进入对局",
+                                    "click": (.5, .6)})
+    player.outside_step(frame)
+    send.assert_not_called()
+    frame.screen["action_bbox"] = (.4, .55, .6, .65)
+    player.outside_step(frame)
+    send.assert_called_once()
+    player.outside_step(frame)
+    send.assert_called_once()  # An unchanged button does not get a duplicate click.
+    frame.view = Image.new("RGB", (200, 100), "white")
+    player.outside_step(frame)
+    assert send.call_count == 2  # A changed target is not held by a fixed timer.
+
+
+def test_unknown_without_bounds_never_sends_blind_input(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    import wanxiangqi_strategy as st
+
+    dismiss = Mock(side_effect=AssertionError("no unbound key on unknown page"))
+    monkeypatch.setattr(st.wa, "dismiss_overlay", dismiss)
+    player = SimpleNamespace(execute=True, talk=Mock())
+    assert not st._dispatch_unknown(player, None, [{"label": "确认", "point": (.5, .5)}])
+    dismiss.assert_not_called()
