@@ -797,7 +797,7 @@ def _popup_result(gray: np.ndarray) -> StateRuleResult | None:
 
 def _ranked_start_result(view: Image.Image, gray: np.ndarray) -> StateRuleResult | None:
     tab, _ = _settlement_anchor(gray, "ranked_tab")
-    if tab < .80:
+    if tab < .75:
         return None
     match = _start_control(gray, "ranked_start", "home_start")
     if match is None:
