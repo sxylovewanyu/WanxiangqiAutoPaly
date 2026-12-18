@@ -425,3 +425,94 @@ def test_xiangxiang_overlay_without_green_icons_skips_ocr(monkeypatch):
         pytest.fail("non-overlay frames must not trigger the dedicated OCR")
     monkeypatch.setattr(wa, "read_visible_texts", unexpected_ocr)
     assert wa.read_xiangxiang_overlay(Image.new("RGB", (960, 600))) == []
+
+
+@pytest.mark.parametrize("opened", [True, False])
+def test_board_frame_reads_once_and_does_not_guess_hidden_shop(monkeypatch, opened):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from PIL import Image
+    import wanxiangqi_strategy as s
+
+    view = Image.new("RGB", (800, 500))
+    frame = SimpleNamespace(view=view, state=s.STATE_PREP, round=4,
+                            rule_state=s.STATE_PREP, rule_shop_open=opened)
+    cfg, slots = {}, []
+    bench = Mock(return_value=[{"text": "瑶"}, {"text": "旧牌", "target_stale": True}])
+    store = Mock(return_value=[{"slot": 1, "match_name": "虞姬"}])
+    energy = Mock(return_value=None)
+    level = Mock(return_value=3)
+    lock = Mock(return_value=False)
+    monkeypatch.setattr(s, "_bench_cards_from_pipeline", bench)
+    monkeypatch.setattr(s, "_stabilize_bench_cards", lambda c: c)
+    monkeypatch.setattr(s.action_regions, "publish_scene", lambda *a, **k: None)
+    monkeypatch.setattr(s, "recognize_shop_cards", store)
+    monkeypatch.setattr(s, "frame_player_level", level)
+    monkeypatch.setattr(s.wa, "read_energy", energy)
+    monkeypatch.setattr(s.wa, "read_shop_lock", lock)
+
+    payload = s.read_board_frame(frame, cfg, slots)
+    assert payload is s.read_board_frame(frame, cfg, slots)
+    assert payload.phase == "备战" and payload.round_number == 4 and payload.level == 3
+    assert payload.bench_cards == ({"text": "瑶"},)
+    assert payload.shop_open is opened and bool(payload.shop_cards) is opened
+    assert s.frame_energy(frame, cfg) is None  # failed OCR is cached too
+    assert s.frame_shop_lock(frame, cfg) is (False if opened else None)
+    assert s.frame_shop_cards(frame, slots) == list(payload.shop_cards)
+    assert len(s.bench_cards(frame, cfg)) == 2
+    assert (bench.call_count, store.call_count, energy.call_count, level.call_count, lock.call_count) == (
+        1, int(opened), 1, 1, int(opened))
+
+    new_frame = SimpleNamespace(view=view.copy(), state=s.STATE_BATTLE, round=5,
+                                rule_state=s.STATE_BATTLE, rule_shop_open=opened)
+    new_payload = s.read_board_frame(new_frame, cfg, slots)
+    assert new_payload is not payload and new_payload.phase == "战斗"
+    assert bench.call_count == energy.call_count == 2
+
+
+def test_shop_visibility_and_level_share_one_odds_read(monkeypatch):
+    from unittest.mock import Mock
+    from PIL import Image
+    import wanxiangqi_strategy as s
+
+    img = Image.new("RGB", (800, 500))
+    read = Mock(return_value={"odds": [("当前概率", .1, .5)]})
+    monkeypatch.setattr(s.wa, "read_visible_texts", read)
+    monkeypatch.setattr(s, "_parse_vertical_odds", lambda rows: 5)
+    assert s._shop_odds_bar_visible(img)
+    assert s.read_shop_odds(img) == 5
+    read.assert_called_once()
+
+
+@pytest.mark.parametrize("phase", ["备战", "拍卖-阶段待确认"])
+def test_page_state_uses_same_board_payload_and_keeps_wait(phase, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from PIL import Image
+    import page_state
+    import wanxiangqi_strategy as s
+
+    view = Image.new("RGB", (800, 500))
+    monkeypatch.setattr(s.scene_bridge, "read_votes", lambda view: {})
+    monkeypatch.setattr(s.state_rules, "judge", lambda view: SimpleNamespace(
+        state=phase, shop_open=True, score=95))
+    parse = Mock(return_value=(4, phase, None))
+    monkeypatch.setattr(s, "read_frame_state", parse)
+    bundle = s.BoardFrameData("备战", 4, ({"text": "瑶"},), True,
+                              True, ({"match_name": "虞姬"},), False, 9, 3)
+    snapshot = Mock(return_value=bundle)
+    monkeypatch.setattr(s, "read_board_frame", snapshot)
+    monkeypatch.setattr(s, "frame_free_refresh", lambda *a: 2)
+    detector = page_state.StateDetector(SimpleNamespace(config={}))
+    result = detector.detect(view, use_history=False)
+    parse.assert_called_once()
+    if phase == "备战":
+        snapshot.assert_called_once()
+        assert snapshot.call_args.args[0].round == 4
+        assert result.data["phase"] == "备战" and result.data["round_number"] == 4
+        assert result.data["shop_cards"][0]["match_name"] == "虞姬"
+        assert result.data["bench_cards"][0]["text"] == "瑶"
+        assert (result.data["energy"], result.data["level"], result.data["free_refresh_count"]) == (9, 3, 2)
+    else:
+        assert result.features["wait_only"] and not result.data
+        snapshot.assert_not_called()

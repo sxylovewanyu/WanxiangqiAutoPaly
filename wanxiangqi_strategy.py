@@ -1277,22 +1277,23 @@ SHOP_ODDS_PANEL_NARROW = (0.160, 0.070, 0.150, 0.285)
 
 def _shop_odds_bar_visible(view: Image.Image) -> bool:
     """画面左侧竖排“当前概率”面板在不在（商店展开才有，拍卖画面没有）。"""
-    width, height = view.size
-    x, y, w, h = SHOP_ODDS_PANEL_NARROW
-    crop = view.crop(
-        (
-            int(width * x),
-            int(height * y),
-            int(width * (x + w)),
-            int(height * (y + h)),
-        )
-    )
-    readings = wa.read_visible_texts(
-        {"odds": crop}, cjk_only=False, dedupe=True
-    )["odds"]
-    return any(
-        "概率" in normalize(text) for text, _left, _width in readings
-    )
+    return any("概率" in normalize(text)
+               for text, _, _ in _shop_odds_readings(view, SHOP_ODDS_PANEL_NARROW))
+
+
+def _shop_odds_readings(view, band):
+    """阶段检测和等级解析共用概率栏的 OCR，包括读空的结果。"""
+    cache = getattr(view, "_wxq_odds_readings", None)
+    if cache is None:
+        cache = view._wxq_odds_readings = {}
+    if band not in cache:
+        x, y, w, h = band
+        box = (int(view.width*x), int(view.height*y),
+               int(view.width*(x+w)), int(view.height*(y+h)))
+        cache[band] = wa.read_visible_texts(
+            {"odds": view.crop(box)}, cjk_only=False, dedupe=False
+        )["odds"]
+    return cache[band]
 
 
 # 拍卖阶段的"正面证据"。右下角饱和度低只是必要条件:大厅、匹配页、加载
@@ -2355,38 +2356,13 @@ def read_shop_odds(view: Image.Image) -> int | None:
     王者万象棋应用(画面约 1.60)的概率条比 16:9 高:实测 y≈0.50,
     旧的 0.552 带整条裁空,等级永远读不到、四级以后也不刷新商店。
     """
-    width, height = view.size
-    if width / height < 1.70:
-        x, y, w, h = SHOP_ODDS_PANEL_NARROW
-        crop = view.crop(
-            (
-                int(width * x),
-                int(height * y),
-                int(width * (x + w)),
-                int(height * (y + h)),
-            )
-        )
-        # 同一栏中的 50%、0% 可以占多行；按文本去重会破坏五档概率。
-        readings = wa.read_visible_texts(
-            {"odds": crop}, cjk_only=False, dedupe=False
-        )["odds"]
-        # 只在确认概率面板在场时读等级，避免折叠后把背景数字当作概率。
+    if view.width / view.height < 1.70:
+        readings = _shop_odds_readings(view, SHOP_ODDS_PANEL_NARROW)
+        # 标题缺失时，不把折叠背景上的数字误当棋手等级。
         if not any("概率" in normalize(text) for text, _, _ in readings):
             return None
         return _parse_vertical_odds(readings)
-    x, y, w, h = SHOP_ODDS_BAND
-    crop = view.crop(
-        (
-            int(width * x),
-            int(height * y),
-            int(width * (x + w)),
-            int(height * (y + h)),
-        )
-    )
-    readings = wa.read_visible_texts(
-        {"odds": crop}, cjk_only=False, dedupe=False
-    )["odds"]
-    return parse_shop_odds(readings)
+    return parse_shop_odds(_shop_odds_readings(view, SHOP_ODDS_BAND))
 
 
 def read_free_refresh(view: Image.Image, config: dict[str, Any]) -> int:
@@ -4716,15 +4692,20 @@ def bench_cards(frame: Frame, config: dict[str, Any]) -> list[dict[str, Any]]:
     图鉴+OCR 兜底路径已按用户要求删除；管线失败或判 0 槽位时返回空。
     读数再经过跨帧稳定，避免同一画面一帧正确、一帧错误。
     """
-    try:
-        cards = _bench_cards_from_pipeline(frame) or []
-    except Exception as exc:
-        print(f"备战席识别管线失败:{exc}", flush=True)
-        cards = []
-    if not cards:
-        reset_bench_recognition()
-        return []
-    return action_regions.publish_cards(frame,"bench",_stabilize_bench_cards(cards))
+    if not hasattr(frame, "_board_bench_cards"):
+        try:
+            cards = _bench_cards_from_pipeline(frame)
+        except Exception as exc:
+            print(f"备战席识别管线失败:{exc}", flush=True)
+            cards = None
+        frame._board_bench_readable = cards is not None
+        if not cards:
+            reset_bench_recognition()
+            frame._board_bench_cards = []
+        else:
+            frame._board_bench_cards = action_regions.publish_cards(
+                frame, "bench", _stabilize_bench_cards(cards))
+    return frame._board_bench_cards
 
 
 _TEMPLATE_CACHE: dict[str, np.ndarray] = {}
@@ -5060,9 +5041,7 @@ def shop_open(frame: Frame) -> bool:
     # 展开时刷新按钮在、折叠时不在;文字比找圆稳)。
     if _shop_page_visible(frame.view):
         return publish(True)
-    # 兜底(刷新按钮被遮/未渲染时):当前概率条或 ≥2 个真卡牌名。
-    if _shop_odds_bar_visible(frame.view):
-        return publish(True)
+    # 可见控件都没命中时，用牌名作一次独立的布局佐证。
     opened = sum(1 for entry in shop_entries(frame) if _is_card_name(entry["text"])) >= 2
     return publish(opened)
 
@@ -5155,6 +5134,98 @@ def shop_entries(frame: Frame) -> list[dict[str, Any]]:
         for index, centre in enumerate(SHOP_CARD_CENTRES_NARROW)
         if index in texts
     ]
+
+
+
+@dataclass(frozen=True)
+class BoardFrameData:
+    """棋盘这一帧的读数；不从上一帧补能量、等级或可操作坐标。"""
+
+    phase: str
+    round_number: int | None
+    bench_cards: tuple[dict[str, Any], ...]
+    bench_readable: bool
+    shop_open: bool
+    shop_cards: tuple[dict[str, Any], ...]
+    shop_locked: bool | None
+    energy: int | None
+    level: int | None
+
+
+def frame_energy(frame, config):
+    if not hasattr(frame, "_board_energy"):
+        frame._board_energy = wa.read_energy(frame.view, config)
+    return frame._board_energy
+
+
+def frame_shop_lock(frame, config):
+    if not hasattr(frame, "_board_shop_lock"):
+        frame._board_shop_lock = wa.read_shop_lock(frame.view, config) if shop_open(frame) else None
+    return frame._board_shop_lock
+
+
+def frame_shop_cards(frame, slots):
+    if not hasattr(frame, "shop_cards") or frame.shop_cards is None:
+        frame.shop_cards = recognize_shop_cards(frame.view, slots) if shop_open(frame) else []
+    return frame.shop_cards
+
+
+def frame_free_refresh(frame, config):
+    if not hasattr(frame, "_board_free_refresh"):
+        frame._board_free_refresh = (read_free_refresh(frame.view, config)
+                                     if shop_open(frame) else None)
+    return frame._board_free_refresh
+
+
+def frame_shop_price(frame, config, slot):
+    prices = getattr(frame, "_board_shop_prices", None)
+    if prices is None:
+        prices = frame._board_shop_prices = {}
+    if slot not in prices:
+        prices[slot] = wa.read_shop_price(frame.view, config, slot) if shop_open(frame) else None
+    return prices[slot]
+
+
+def frame_player_level(frame, config, opened):
+    if opened:
+        level = read_shop_odds(frame.view)
+        if level is not None:
+            return level
+    view = frame.view
+    x, y, w, h = wa.player_region(config, "upgrade", view)["xywh"]
+    crop = view.crop((int(view.width*x), int(view.height*y),
+                      int(view.width*(x+w)), int(view.height*(y+h))))
+    rows = wa.read_visible_texts({"upgrade": crop}, cjk_only=False, dedupe=True)["upgrade"]
+    text = "".join(normalize(text) for text, _, _ in rows)
+    match = re.search(r"升级到(\d+)级", text)
+    if match and 2 <= int(match.group(1)) <= 10:
+        return int(match.group(1)) - 1
+    return None
+
+
+def read_board_frame(frame, config, slots=None, *, stabilize_bench=True):
+    """识别层一次发布整帧棋盘数据；所有策略分支共用同一个结果。"""
+    cached = getattr(frame, "board_data", None)
+    if cached is not None:
+        return cached
+    opened = shop_open(frame)
+    if stabilize_bench:
+        bench = bench_cards(frame, config)
+        readable = getattr(frame, "_board_bench_readable", True)
+    else:
+        # 单张离线查询不修改主循环的跨帧稳定器。
+        raw = _bench_cards_from_pipeline(frame)
+        bench, readable = raw or [], raw is not None
+    if slots is None:
+        slots = region_at(config, "shop", "card_slots")
+    frame.board_data = BoardFrameData(
+        phase=getattr(frame, "state", "未识别"), round_number=getattr(frame, "round", None),
+        bench_cards=tuple(card for card in bench if not card.get("target_stale")),
+        bench_readable=readable, shop_open=opened, shop_cards=tuple(frame_shop_cards(frame, slots)),
+        shop_locked=frame_shop_lock(frame, config), energy=frame_energy(frame, config),
+        level=frame_player_level(frame, config, opened),
+    )
+    return frame.board_data
 
 
 def shop_click_y(view: Image.Image) -> float:
@@ -5279,7 +5350,6 @@ class Player:
         # 数字没变说明那一口没生效,不能把等级记上去。
         self.pending_upgrade: tuple[str, int | None, float, int] | None = None
         # "当前概率"条要走 OCR,两秒看一次就够。
-        self.odds_checked_at = 0.0
         self.rounds = level
         self.round_started = time.time()
         self.hinted: set[str] = set()
@@ -5777,7 +5847,6 @@ class Player:
             self.level = 1
         # 上一局到过 4 级时,这个值会留着;不清掉新局会误触发"四级后清场"。
         self._field_clean_level = 0
-        self.odds_checked_at = 0.0
         self.hinted.clear()
         self.unsellable.clear()
         self.pending_sales.clear()
@@ -7393,13 +7462,7 @@ class Player:
         )
         if self._sold_from_bench(name, card):
             self.talk(f"已出售英雄卡 {name}(向下拖拽)")
-            try:
-                energy_after = wa.read_energy(frame.view, self.config)
-                wa.record_action_result(
-                    f"出售 {name}", True, f"向下拖到出售区,能量→{energy_after}"
-                )
-            except Exception:
-                wa.record_action_result(f"出售 {name}", True, "向下拖到出售区")
+            wa.record_action_result(f"出售 {name}", True, "向下拖到出售区")
             return
         wa.record_action_result(f"出售 {name}", False, "向下拖拽后仍在备战席")
         raise RuntimeError(f"{name} 向下拖拽后仍在备战席(可能禁止售卖)")
@@ -7809,9 +7872,7 @@ class Player:
         target_bbox = None
         if self.execute:
             try:
-                verify_heroes = getattr(frame, "shop_cards", None)
-                if verify_heroes is None:
-                    verify_heroes = recognize_shop_cards(frame.view, self.shop_slots())
+                verify_heroes = frame_shop_cards(frame, self.shop_slots())
                 item = next((h for h in verify_heroes
                              if int(h.get("slot") or 0)==int(slot)
                              and str(h.get("name") or h.get("match_name") or "")==label),None)
@@ -7926,7 +7987,7 @@ class Player:
             # 能量够)补点就会多买。修复:**扣费正确即算买到**,不再用 on_bench
             # 单一判据误判补点。效果牌买后不进备战席、英雄渲染延迟,都靠扣费判定。
             energy_after = (
-                wa.read_energy(frame.view, self.config) if frame is not None else None
+                frame_energy(frame, self.config) if frame is not None else None
             )
             price = pending.get("price")
             energy_before = pending.get("energy")
@@ -8100,29 +8161,15 @@ class Player:
             cost = _effect_cost()
             if cost is not None:
                 return cost
-        return wa.read_shop_price(
-            frame.view, self.config, int(hero.get("slot") or 0)
-        )
+        return frame_shop_price(frame, self.config, int(hero.get("slot") or 0))
 
     def energy_now(self, frame: Frame) -> int | None:
         """读一次剩余能量,顺手更新状态机(读不到就保留上一次读数)。"""
-        energy = wa.read_energy(frame.view, self.config)
+        energy = frame_energy(frame, self.config)
         if energy is not None:
             self.energy = energy
             self.board.energy = energy
         return energy
-
-    def _read_upgrade_text(self, frame: Frame) -> str:
-        """读升级按钮文字(用于备用等级识别)。"""
-        try:
-            region = wa.player_region(self.config, "upgrade", frame.view)
-            texts = wa.read_visible_texts({'upgrade': frame.view}, cjk_only=True, dedupe=True)['upgrade']
-            for text, _left, _width in texts:
-                if '升级' in text:
-                    return text
-        except Exception:
-            pass
-        return ''
 
     def hold_shop(
         self, frame: Frame, name: str, price: int, energy: int
@@ -8132,7 +8179,7 @@ class Player:
         锁定按钮是个开关--已经锁着再点会解锁,所以只在**确认未锁定**并且
         本回合还没点过时点一次;已经锁着的商店(不管是谁锁的)都不再点。
         """
-        locked = wa.read_shop_lock(frame.view, self.config)
+        locked = frame_shop_lock(frame, self.config)
         if locked is not None:
             self.shop_locked = locked
             self.board.shop_locked = locked
@@ -8178,14 +8225,14 @@ class Player:
 
     def note_shop_state(self, frame: Frame) -> None:
         """读剩余能量、商店锁定、商店展开/折叠;有变化就写进棋盘状态并报一行。"""
-        energy = wa.read_energy(frame.view, self.config)
+        energy = frame_energy(frame, self.config)
         is_open = shop_open(frame)
         # 2026-11-30 用户要求:商店展开/折叠作为一个状态分量(备战/战斗都记)。
         shop_fold = "展开" if is_open else "折叠"
         # 商店折叠时锁定按钮不显示,那边只是一块青色背景,读出来会像"已
         # 锁定";只在商店展开时读锁定状态。
         locked = (
-            wa.read_shop_lock(frame.view, self.config)
+            frame_shop_lock(frame, self.config)
             if is_open
             else None
         )
@@ -8401,8 +8448,8 @@ class Player:
         # 额外上阵的英雄(策略/额外上阵.json,如 1 费弈星):1 级买一只,
         # 每局最多一只,场上/备战席已经有一只就不再买。
         extras = extra_heroes()
-        # Frame 截图时已经读过顶栏"第N回合";同一张图不必再 OCR 一次。
-        rounds = frame.round if hasattr(frame, "round") else read_round(frame.view)
+        # Frame 截图时已经读过顶栏，同一帧没有读到则不再重复识别。
+        rounds = getattr(frame, "round", None)
         if rounds is not None and rounds != self.rounds:
             self.rounds = rounds
             self._field_sale_close_attempts.clear()
@@ -8423,6 +8470,7 @@ class Player:
             self.talk("左侧阵容面板挡住了备战,按 ESC+空格 关闭")
             self.key(frame, "blank", "关闭阵容面板")
             return True
+        observed = read_board_frame(frame, self.config, self.shop_slots())
         # 不只在回合切换时校验：错误拖拽即使发生在当前回合，也要在
         # 下一张可识别的备战画面中及时清掉，不能长期污染棋盘摘要。
         self._reconcile_empty_board(frame)
@@ -8432,43 +8480,15 @@ class Player:
         # 之后,看得见战场才读得准;每回合只做一次,不会拖慢每个备战动作。
         if self.board.updated_round != self.rounds:
             self.refresh_board(frame, rounds if rounds is not None else self.rounds)
-        # 棋手等级以商店"当前概率"条为准(官方概率表),回合数只用来报进度。
-        # 概率条约两秒读一次;商店收起时读不到标题,parser 返回 None,
-        # 等级保持原值--绝不按回合公式猜。
-        # 2026-11-30 用户反馈:等级识别滞后(四级后还当四级前)。
-        # 修复:提高读取频率(2秒→1秒)+ 加备用识别(读升级按钮等级)。
-        if (
-            not self.fixed_level
-            and time.time() - self.odds_checked_at >= 1.0  # 2秒→1秒
-        ):
-            self.odds_checked_at = time.time()
-            odds_level = read_shop_odds(frame.view)
-            # 备用识别:商店没展开时读升级按钮的等级(2026-11-30)。
-            if odds_level is None:
-                # 升级按钮显示"升级到X级",从按钮文字读等级
-                upgrade_text = self._read_upgrade_text(frame)
-                if upgrade_text:
-                    match = re.search(r'升级到(\d+)级', upgrade_text)
-                    if match:
-                        odds_level = int(match.group(1)) - 1  # 升级到X级,当前是X-1
-            if odds_level is not None and odds_level != self.level:
-                previous = self.level
-                self.level = odds_level
-                self.talk(
-                    f"商店概率表:棋手 {odds_level} 级"
-                    + (
-                        f"(原按 {previous} 级算)"
-                        if previous != odds_level
-                        else ""
-                    )
-                    + f",按{'四级及以后' if odds_level >= 4 else '四级以前'}的规则"
-                )
-                if odds_level >= 4:
-                    # 概率条已经显示升级后的等级,上一次点击算买成功了;
-                    # 免得 pending 一直挂着(level≥4 后不再读升级按钮)。
-                    self.pending_upgrade = None
-        # 跨帧保留的旧牌名仅用于稳定识别，不能参与当前帧的动作决策。
-        cards = [c for c in bench_cards(frame, self.config) if not c.get("target_stale")]
+        # 等级只接受本帧实读；读不到则保留策略等级，不用回合推算。
+        odds_level = observed.level
+        if not self.fixed_level and odds_level is not None and odds_level != self.level:
+            previous = self.level
+            self.level = odds_level
+            self.talk(f"棋手等级：{previous} → {odds_level}（本帧识别）")
+            if odds_level >= 4:
+                self.pending_upgrade = None
+        cards = list(observed.bench_cards)
         frame._buy_bench_cards = cards
         # 镜像牌按**文字原文**判断("无穷镜像"会被目录模糊落到英雄"镜"上,
         # 解析名不能拿去比 MIRROR_USE_CARDS);日志仍显示解析后的完整名字。
@@ -8673,9 +8693,8 @@ class Player:
         #     以上时,认不出的可能正是必拿英雄,刷新会把它刷掉、买牌也可能
         #     点错格:这一帧作废,不发任何鼠标事件,立刻重拍。只差一张时照常
         #     分析,那一格不给英雄名、买牌不会点它。
-        if shop_open(frame):
-            heroes = recognize_shop_cards(frame.view, self.shop_slots())
-            frame.shop_cards = heroes
+        if observed.shop_open:
+            heroes = observed.shop_cards
             recognized = [
                 hero for hero in heroes if hero.get("match_name")
             ]
@@ -8883,7 +8902,7 @@ class Player:
                         )
 
             if available:
-                energy = wa.read_energy(frame.view, self.config)
+                energy = frame_energy(frame, self.config)
                 if (
                     energy is not None
                     and cost.isdigit()
@@ -9120,17 +9139,11 @@ class Player:
         # 2026-12-02 用户反馈"依旧频繁展开商店":上场英雄后游戏自动折叠,
         # 但步骤5每次都展开,导致频繁开关。改为只在商店已有牌可买时才展开。
         shopping = self._shop_ready_round != self.rounds
-        shop_is_open = shopping and shop_open(frame)
-        if shopping and not shop_is_open:
-            # 检查商店是否有值得买的牌(需要读商店内容)
-            # 如果没有值得买的牌,就不展开,直接跳到下一步
-            heroes = recognize_shop_cards(frame.view, self.shop_slots())
-            if not heroes:
-                # 商店没牌或读不到,跳过买牌步骤
-                pass
-            else:
-                if self.expand_shop(frame):
-                    return True
+        shop_is_open = shopping and observed.shop_open
+        # 折叠帧里看不见商店卡，不把背景强行识别成四张卡。
+        # 仍由原有购物阶段与展开保护决定是否打开；打开后再读新帧。
+        if shopping and not shop_is_open and self.expand_shop(frame):
+            return True
 
         # 5.1 商店里的必拿英雄;四级以前顺带买一只额外英雄(弈星)。
         # 牌位按主卡图拟合认英雄(wanxiangqi_art):比读牌名快得多,也不会把
@@ -9147,9 +9160,7 @@ class Player:
                     self.talk("策略4:刚刷新过商店,等新牌摆好再分析商店")
                 return True
             # 这一帧展开商店时已经认过一遍(0.5 那段),直接复用。
-            heroes = getattr(frame, "shop_cards", None)
-            if heroes is None:
-                heroes = recognize_shop_cards(frame.view, self.shop_slots())
+            heroes = observed.shop_cards
             self.talk("商店:" + "、".join(_shop_text(hero) for hero in heroes))
             # 刚点过的购买:店牌读数也在手上,一起核对(补点第二击/放弃或
             # 锁店都在这里决断)。
@@ -9295,7 +9306,7 @@ class Player:
             bench_must = any(_hero_name(card) in must for card in cards)
             # 攒钱锁店时不刷新:刷新会把锁着要留的那张牌换掉,钱也白攒了。
             holding_shop = held_for_money or self.hold_target is not None
-            free = read_free_refresh(frame.view, self.config)
+            free = frame_free_refresh(frame, self.config) or 0
 
             # 2026-12-02 用户要求:三级时,若能量 >= 3,可以消耗免费刷新
             energy = self.energy_now(frame)
@@ -9366,7 +9377,7 @@ class Player:
                         )
                     # 落到后面的步骤(装备/准备)
                 else:
-                    energy = wa.read_energy(frame.view, self.config)
+                    energy = frame_energy(frame, self.config)
                     if energy is None:
                         # 经济读不到就不花能量:宁可这一帧不刷,也不盲刷。
                         key = f"能量读不到{self.rounds}"

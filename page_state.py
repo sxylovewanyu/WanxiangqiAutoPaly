@@ -6,6 +6,7 @@
 from typing import Optional, Dict, Any, List, Tuple
 from dataclasses import dataclass
 from enum import Enum
+from types import SimpleNamespace
 from PIL import Image
 import numpy as np
 import cv2
@@ -152,6 +153,7 @@ class GameData:
     # ============ 元数据 ============
     shop_expanded: bool = False  # 商店是否展开
     data_available: Dict[str, bool] = None  # 各数据是否可读
+    phase: Optional[str] = None  # 本帧识别到的棋盘阶段
 
     def __post_init__(self):
         if self.board_heroes is None:
@@ -174,6 +176,7 @@ class GameData:
         """转换为字典"""
         return {
             "round_number": self.round_number,
+            "phase": self.phase,
             "energy": self.energy,
             "level": self.level,
             "player_hp": self.player_hp,
@@ -462,11 +465,20 @@ class StateDetector:
             if screen is not None:
                 features["screen"] = screen
 
-            # 提取游戏数据
+            # 已确认的棋盘或明确的棋盘等待态复用本帧分类与回合，不再跑另一套 OCR。
             data = {}
-            if extract_data:
-                game_data = self.extract_game_data(view, state)
-                data = game_data.to_dict()
+            if route == "局内-棋盘":
+                features["wait_only"] = True
+            confirmed_board = route in {"备战", "战斗", "局内-棋盘"} or (
+                route == scene_bridge.BOARD_WAIT
+                and vote.get("board_context", {}).get("confirmed")
+                and not set(vote.get("vetoes", ())) & {"spectator", "wait"}
+            )
+            if extract_data and confirmed_board:
+                frame = SimpleNamespace(view=view, state=route, round=rounds, screen=screen,
+                                        rule=rule, rule_state=rule.state,
+                                        rule_shop_open=rule.shop_open)
+                data = self.extract_game_data(view, state, frame=frame).to_dict()
 
             result = StateResult(
                 state=state,
@@ -553,95 +565,39 @@ class StateDetector:
         }
         return mapping.get(state_str, PageState.UNKNOWN)
 
-    def extract_game_data(self, view: Image.Image,
-                         state: PageState) -> GameData:
-        """
-        提取游戏数据
+    def extract_game_data(self, view: Image.Image, state: PageState, *, frame=None) -> GameData:
+        """Publish the same board payload the game loop consumes."""
+        if frame is None:
+            if state not in {PageState.PREP, PageState.BATTLE, PageState.SHOP_OPEN,
+                             PageState.SHOP_CLOSED, PageState.BOARD_WAIT}:
+                return GameData()
+            # Compatibility for callers of this public method without a result.
+            return GameData(**self.detect(view, use_history=False).data)
+        import wanxiangqi_actions as wa
+        from wanxiangqi_strategy import frame_free_refresh, read_board_frame
 
-        Args:
-            view: 游戏画面
-            state: 当前状态
-
-        Returns:
-            GameData: 游戏数据
-        """
-        data = GameData()
-        data.shop_expanded = state in [PageState.SHOP_OPEN, PageState.PREP]
-
-        # ============ 读取基础信息 ============
-        try:
-            from wanxiangqi_strategy import read_round
-            data.round_number = read_round(view)
-        except Exception:
-            pass
-
-        if state in {
-            PageState.PREP, PageState.BATTLE, PageState.AUCTION,
-            PageState.SHOP_OPEN, PageState.SHOP_CLOSED,
-        }:
-            strategy_level = getattr(self.strategy, "level", None)
-            if isinstance(strategy_level, int) and strategy_level > 0:
-                data.level = strategy_level
-            elif data.shop_expanded:
-                try:
-                    from wanxiangqi_strategy import read_shop_odds
-                    data.level = read_shop_odds(view)
-                except Exception:
-                    pass
-
-            try:
-                import wanxiangqi_actions as wa
-                config = getattr(self.strategy, "config", None)
-                if not isinstance(config, dict):
-                    config = wa.load_config()
-                data.energy = wa.read_energy(view, config)
-            except Exception:
-                pass
-
-        # ============ 读取场上英雄 ============
-        if data.shop_expanded:
-            # 商店展开时场上英雄不可见
-            data.board_heroes = []
-            data.data_available["board_heroes"] = False
-        else:
-            # 商店折叠时场上英雄可见
-            try:
-                from wanxiangqi_strategy import board_heroes_by_rings
-                heroes = board_heroes_by_rings(view)
-                data.board_heroes = [{"position": pos} for pos in heroes]
-            except:
-                pass
-
-        # ============ 读取商店数据(仅商店展开时) ============
-        if data.shop_expanded:
-            try:
-                # 读取商店卡牌
-                from wanxiangqi_strategy import shop_cards
-                data.shop_cards = shop_cards(view)
-
-                # 读取免费刷新次数
-                from wanxiangqi_strategy import free_refresh_count
-                data.free_refresh_count = free_refresh_count(view)
-
-            except:
-                pass
-        else:
-            # 商店折叠时商店数据为空
-            data.shop_cards = []
-            data.free_refresh_count = None
-            data.data_available["shop_cards"] = False
-
-        # ============ 读取备战席 ============
-        try:
-            from wanxiangqi_strategy import bench_hero_order
-            data.bench_cards = bench_hero_order(view)
-        except:
-            pass
-
-        data.data_available["energy"] = data.energy is not None
-        data.data_available["level"] = data.level is not None
-        data.data_available["round_number"] = data.round_number is not None
-
+        config = getattr(self.strategy, "config", None)
+        if not isinstance(config, dict):
+            config = wa.load_config()
+        observed = read_board_frame(frame, config, stabilize_bench=False)
+        data = GameData(
+            round_number=observed.round_number, phase=observed.phase,
+            energy=observed.energy, level=observed.level,
+            shop_expanded=observed.shop_open, shop_locked=observed.shop_locked,
+            free_refresh_count=frame_free_refresh(frame, config),
+            shop_cards=list(observed.shop_cards), bench_cards=list(observed.bench_cards),
+        )
+        if not observed.shop_open:
+            # Preserve this existing API field; strategy uses its own board record.
+            from wanxiangqi_strategy import board_heroes_by_rings
+            data.board_heroes = [{"position": pos} for pos in board_heroes_by_rings(view)]
+        data.data_available.update(
+            board_heroes=not observed.shop_open,
+            shop_cards=observed.shop_open and any(card.get("match_name") for card in observed.shop_cards),
+            bench_cards=observed.bench_readable,
+            energy=observed.energy is not None, level=observed.level is not None,
+            round_number=observed.round_number is not None,
+        )
         return data
 
     @property
