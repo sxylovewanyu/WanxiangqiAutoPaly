@@ -20,6 +20,7 @@ THRESHOLDS = {
 }
 BOARD_FEATURES = {"board_players","board_bench","board_field","board_energy","board_level"}
 BOARD_CORE = {"board_players","board_field"}
+BOARD_REQUIRED = 2
 LEGACY_PREP = {"shop_folded", "board_folded_start", "board_folded_ready", "board_shop_open"}
 LEGACY_AUCTION = {"auction_preparation", "auction_active", "auction_completed", "auction_third"}
 PREP_BUTTONS = {"prep_start": "board_folded_start", "prep_ready": "board_folded_ready"}
@@ -43,10 +44,15 @@ def classify_votes(scores):
     alternate = "prep_start" if button == "prep_ready" else "prep_ready"
     corroboration = hits & {"round", "board_controls"}
     board_hits = hits & BOARD_FEATURES
-    board_quorum = len(board_hits) >= 3 and bool(board_hits & BOARD_CORE)
+    board_quorum = len(board_hits) >= BOARD_REQUIRED
     phase = (button in hits and
              scores.get(button, 0.0) - scores.get(alternate, 0.0) >= .16)
     prep = phase and (bool(corroboration) or board_quorum)
+    # HUD fragments can remain behind the auction overlay. The looser board
+    # threshold must not create a new conflict with independently proven auction.
+    prep_against_auction = phase and (
+        bool(corroboration) or (len(board_hits) >= 3 and bool(board_hits & BOARD_CORE))
+    )
     # The card frame and nearby shop header can be correlated; one shop-specific
     # control must corroborate one of the other cues and the persistent board.
     shop_features = hits & {"shop_odds","shop_refresh","shop_hint","shop_cardframe"}
@@ -56,7 +62,7 @@ def classify_votes(scores):
     output = {"family": None, "screen_id": None, "layout": None, "transition": None,
               "matched": sorted(hits), "vetoes": sorted(blocks_prep), "deciding_features": [],
               "reason": "insufficient_independent_features",
-              "board_context": {"votes": len(board_hits), "required": 3,
+              "board_context": {"votes": len(board_hits), "required": BOARD_REQUIRED,
                                 "has_players_or_field": bool(board_hits & BOARD_CORE),
                                 "confirmed": board_quorum, "matched": sorted(board_hits)}}
 
@@ -64,7 +70,7 @@ def classify_votes(scores):
         return dict(output, family=family, layout=layout, screen_id=screen_id,
                     transition=transition, deciding_features=sorted(features), reason=reason)
 
-    if auction and (prep or wait):
+    if auction and (prep_against_auction or wait):
         return dict(output, reason="auction_preparation_conflict")
     if double_wordmark:
         return found("auction", "auction_wordmark_overlay", {"a_left", "a_right"},
