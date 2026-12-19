@@ -1,12 +1,10 @@
 # -*- coding: utf-8 -*-
 """备战席单图全链识别管线
-输入一张图：
-  1) 归一 2048x1281 → 判定槽位数/秘技有无
-  2) 按布局规则裁切每张卡牌（秘技盒151+间隙33+等宽148+右卡155；n>=10 折叠压缩）
-  3) 每卡固定位置切名字区域：卡内固定盒 x[12,143] y[0.82h,0.98h]；若卡宽<盒终点(折叠)，终点钳到卡宽
-  4) 名字模板拟合（top>=0.75 且 边距>=0.03 采信）
-  5) 低分走专项实拍名条 + 卡图、精确 OCR，再回落原卡面识别
-输出：识别出的卡牌数组 [{index, name, score, method, bbox_xyxy_normalized, bbox_xywh_normalized, name_bbox_xyxy_normalized}]
+输入一张游戏区域图：
+  1) 在原图检测每张卡的可见边界与牌名区域，不均分槽位。
+  2) 使用现有名条、专项卡、密集名条和卡面识别对检测到的卡片命名。
+  3) 无可靠边界返回未确认，不对推测位置进行名称识别。
+输出包括 geometry_state、原图宽度比例、卡框与牌名框的归一化坐标。
 用法：python3 tools/bench_identify.py <图片> [--out out.json]
 """
 import sys, json, argparse, time
@@ -30,6 +28,7 @@ except ImportError:
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT))
+from wanxiangqi import bench_geometry
 import wanxiangqi_special_cards as special
 import wanxiangqi_card_hash as card_hash
 
@@ -209,13 +208,13 @@ def _special_bench_bank():
     return special.bench_bank(text_canvas, abin_vec)
 
 
-def _special_bench_match(im, boxes, y0, y1, strips, name_matches, skill):
+def _special_bench_match(im, boxes, alt_boxes, strips, name_matches, skill):
     """Supplement weak legacy slots; keep strong unrelated cards unchanged."""
     needed = {}
     strong = {}
     name_hints = {}
     collision = {"古币", "破损古币", "精致古币", "古币多多", "镜像", "无穷镜像", "万镜"}
-    for i, ((x0,x1), strip, match) in enumerate(zip(boxes,strips,name_matches)):
+    for i, (box, alt_box, strip, match) in enumerate(zip(boxes,alt_boxes,strips,name_matches)):
         is_special_slot = skill and i == 0
         legacy_name,legacy_score,_ = match
         # The dedicated skill slot is not proof of any particular chessmaster.
@@ -223,10 +222,8 @@ def _special_bench_match(im, boxes, y0, y1, strips, name_matches, skill):
             continue
         if strip.width < 53:
             continue
-        card=im.crop((x0,y0,x1,y1))
-        a0 = y0+round((y1-y0)*.79)
-        a1 = min(im.height,y1+2)
-        alt=im.crop((x0+5,a0,x1-3,a1))
+        card=im.crop(box)
+        alt=im.crop(alt_box)
         if alt.width<=0 or alt.height<=0:continue
         picks=special.bench_scores(card,(strip,alt),_special_bench_bank(),text_canvas,abin_vec)
         if not picks:
@@ -322,7 +319,6 @@ def warm_reference_data(shared_recognizer=None):
         with _SIFT_LOCK:
             if _RECOG is None:
                 _RECOG = shared_recognizer
-    judge_mod()
     name_mat()
     _special_bench_bank()
     card_hash.warm()
@@ -425,17 +421,6 @@ def _compat_card_fit(card_img):
     return '未识别', 0.0, '无'
 
 # ---------- 主流程 ----------
-_JUDGE = None
-def judge_mod():
-    global _JUDGE
-    if _JUDGE is None:
-        import importlib.util
-        spec = importlib.util.spec_from_file_location('judge_slots', PROJECT / 'tools' / 'judge_slots.py')
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        _JUDGE = mod
-    return _JUDGE
-
 _LAST_BENCH = None
 
 
@@ -451,56 +436,110 @@ def _disabled_mirror(image, box):
     return np.mean(np.ptp(art,axis=2) < 12) > .94 and red.sum() > 35
 
 
-def identify_pil(im, image_name='', *, action_epoch=None):
-    """直接吃 PIL 图片的常驻入口（不走临时文件）。"""
+def _matcher_title_boxes(boxes, detected_titles, skill):
+    """Align existing name templates inside measured cards, never predict a slot."""
+    n = len(boxes)
+    kind = 'skill' if skill else 'plain'
+    calibrated_y, calibrated_bottom = YBAND[kind]
+    calibrated_height = calibrated_bottom - calibrated_y
+    baseline = boxes_for(skill, n)
+    result, alternatives = [], []
+    for i, ((x, y, right, bottom), title) in enumerate(zip(boxes, detected_titles)):
+        # Older name templates assume a small horizontal inset. Reuse their
+        # alignment only when BOTH old edges are close to the actual card.
+        expected_x, expected_right = baseline[i]
+        aligned = abs(expected_x-x) <= 8 and abs(expected_right-right) <= 8
+        if bottom-y > 164:
+            result.append(title)
+            alternatives.append(title)
+            continue
+        anchor = expected_x if aligned else x
+        cap = min(right, expected_right) if aligned else right
+        nx0, ny0, nx1, ny1 = name_box(cap-anchor, calibrated_height)
+        shift = -3 if skill and i and n > 12 else 0
+        result.append((
+            max(x, anchor+nx0),
+            max(y, bottom-H+calibrated_y+ny0+shift),
+            max(x+1, min(right, anchor+nx1)),
+            min(bottom, bottom-H+calibrated_y+ny1+shift),
+        ))
+        alternatives.append((
+            max(x, anchor+5),
+            max(y, bottom-H+calibrated_y+round(calibrated_height*.79)),
+            min(right, cap-3),
+            min(bottom, bottom-H+calibrated_bottom+2),
+        ))
+    def inside(candidates):
+        return [b if b[0] < b[2] and b[1] < b[3] else original
+                for b, original in zip(candidates, detected_titles)]
+    return inside(result), inside(alternatives)
+
+
+def identify_pil(im, image_name='', *, action_epoch=None, board_confirmed=False):
+    """在输入帧上定位，原图坐标归一化后供现有识别和棋盘读取使用。"""
     _t0 = time.perf_counter()
     global _LAST_BENCH
     if im.mode != 'RGB':
         im = im.convert('RGB')
-    if im.size != (W, H):
-        im = im.resize((W, H), Image.LANCZOS)
+    width, height = im.size
+    key = None
     if action_epoch is not None:
-        # 槽位检测的顶边采样从 1127 行开始，卡面读到最后一行。
-        key = (action_epoch, im.crop((0, 1127, W, H)).tobytes())
+        # 新几何会检查放大手牌；旧缓存从 .88 开始会漏掉这些牌顶。
+        key = (action_epoch, board_confirmed, im.size,
+               im.crop((0, int(height * .785), width, height)).tobytes())
         cached = _LAST_BENCH
         if cached is not None and cached[0] == key:
             return dict(cached[1], image=str(image_name))
-    verdict = judge_mod().judge_image(im, image_name)
-    n = int(verdict.get('slot_count') or 0)
-    skill = bool(verdict.get('skill_present'))
-    kind = 'skill' if skill else 'plain'
-    y0, y1 = YBAND[kind]
-    ch = y1 - y0
-    boxes = boxes_for(skill, n, crop_left=verdict.get('crop_left'))
-    name_boxes = [name_box(x1 - x0, ch) for x0, x1 in boxes]
-    strips = [
-        im.crop((x0 + nx0, y0 + ny0, min(x0 + nx1, x1), y0 + ny1))
-        for (x0, x1), (nx0, ny0, nx1, ny1) in zip(boxes, name_boxes)
-    ]
+
+    if min(width, height) < 64 or not 1.53 <= width / height <= 1.65:
+        verdict = {"state": "unconfirmed", "cards": [], "has_secret": None,
+                   "reason": "截图不在已校验的游戏区域尺寸或比例内"}
+    else:
+        verdict = bench_geometry.detect(im, board_confirmed=board_confirmed)
+    geometry_state = verdict["state"]
+    detected = verdict['cards'] if geometry_state == 'confirmed' else []
+    n = len(detected)
+    skill = verdict['has_secret']
+    if not n:
+        meta = {'image': str(image_name), 'slot_count': 0 if geometry_state == 'empty' else None,
+                'skill_present': skill, 'cards': [], 'geometry_state': geometry_state}
+        if verdict.get('reason'):
+            meta['geometry_reason'] = verdict['reason']
+        if key is not None:
+            _LAST_BENCH = key, meta
+        return meta
+
+    # Only the name/card-art readers need their existing 2048×1281 scale.
+    # Use the source geometry for exported coordinates, not the rescaled crop.
+    def matcher_box(box):
+        x0, y0, x1, y1 = box
+        return (round(x0 * W / width), round(y0 * H / height),
+                round(x1 * W / width), round(y1 * H / height))
+
+    if im.size != (W, H):
+        im = im.resize((W, H), Image.Resampling.LANCZOS)
+    boxes = [matcher_box(card['bbox']) for card in detected]
+    name_boxes = [matcher_box(card['title_bbox']) for card in detected]
+    template_boxes, alt_boxes = _matcher_title_boxes(boxes, name_boxes, skill)
+    strips = [im.crop(box) for box in template_boxes]
     dense = n > 12
     if dense:
         from tools import bench_dense_names
-        dense_strips = strips
-        if skill:
-            # With a secret slot, live normal-card captions sit ~3 reference pixels higher.
-            dense_strips = [im.crop((x0+nx0, y0+ny0-3, min(x0+nx1,x1), y0+ny1-3))
-                           if i else strips[0]
-                           for i,((x0,x1),(nx0,ny0,nx1,ny1)) in enumerate(zip(boxes,name_boxes))]
         dense_matches = [bench_dense_names.match(strip, bench_templates, skill_layout=skill)
                          if not (skill and i==0) else (None,0.0,"无")
-                         for i,strip in enumerate(dense_strips)]
+                         for i,strip in enumerate(strips)]
         # Confirmed normal names need no legacy art fallback. Preserve the dedicated
         # secret slot and the existing special-card name+art / exact-OCR paths.
         name_matches = [(name,max(score,.75),0.0) if name else (None,0.0,0.0)
                         for name,score,_ in dense_matches]
     else:
         name_matches = name_fit_many(strips)
-    specialized = _special_bench_match(im, boxes, y0, y1, strips, name_matches, skill)
+    specialized = _special_bench_match(im, boxes, alt_boxes, strips, name_matches, skill)
     fallback = {}
     conflicting = set()
     out = []
-    for i, ((x0, x1), (nx0, ny0, nx1, ny1), (name, score, score2)) in enumerate(
-        zip(boxes, name_boxes, name_matches), 1
+    for i, ((x0, y0, x1, y1), shape, (name, score, score2)) in enumerate(
+        zip(boxes, detected, name_matches), 1
     ):
         special_match = specialized.get(i-1)
         confirmed_skill = skill and i == 1
@@ -527,32 +566,39 @@ def identify_pil(im, image_name='', *, action_epoch=None):
             name = '未识别'
         method = special_method if special_match else (dense_method if dense else '名条') if confident else '无'
         row = special_match[0] if special_match else special.exact(name, 'bench')
-        name_shift = -3 if dense and skill and not confirmed_skill and not special_match else 0
+        l, t, r, b = shape['bbox']
+        nl, nt, nr, nb = shape['title_bbox']
         out.append({
             'index': i,
             'name': name,
             'score': round(score, 3),
             'method': method,
             'special_card': special.public_meta(row) if row else None,
-            'bbox_xyxy_normalized': [round(x0 / W, 6), round(y0 / H, 6), round(x1 / W, 6), round(y1 / H, 6)],
-            'bbox_xywh_normalized': [round(x0 / W, 6), round(y0 / H, 6), round((x1 - x0) / W, 6), round((y1 - y0) / H, 6)],
-            'name_bbox_xyxy_normalized': [round((x0 + nx0) / W, 6), round((y0 + ny0 + name_shift) / H, 6),
-                                          round(min(x0 + nx1, x1) / W, 6), round((y0 + ny1 + name_shift) / H, 6)],
+            'bbox_xyxy_normalized': [round(l / width, 6), round(t / height, 6),
+                                     round(r / width, 6), round(b / height, 6)],
+            'bbox_xywh_normalized': [round(l / width, 6), round(t / height, 6),
+                                     round((r - l) / width, 6), round((b - t) / height, 6)],
+            'name_bbox_xyxy_normalized': [round(nl / width, 6), round(nt / height, 6),
+                                          round(nr / width, 6), round(nb / height, 6)],
+            'geometry_kind': shape['kind'],
+            'visible_width_px': shape['visible_width_px'],
+            'full_width_px': shape['full_width_px'],
+            'display_ratio': shape['display_ratio'],
         })
     fallback_matches = card_fit_many(list(fallback.values())) if fallback else ()
     for index, (name, score, method) in zip(fallback, fallback_matches):
         row = special.exact(name,'bench')
         out[index].update(name=name, score=round(score, 3), method=method,
                           special_card=special.public_meta(row) if row else None)
-    for item,(left,right) in zip(out,boxes):
-        if _disabled_mirror(im,(left,y0,right,y1)):
+    for item, box in zip(out, boxes):
+        if item["geometry_kind"] != "secret" and _disabled_mirror(im, box):
             row = special.exact("镜像","bench")
             item.update(name="镜像", method="禁用镜像", disabled=True,
                         special_card=special.public_meta(row) if row else None)
         elif item['index'] not in conflicting and not (skill and item['index'] == 1):
             hit = None
             if item['name'] in ('庄周', '未识别') and card_hash.enabled():
-                crop = im.crop((left,y0,right,y1))
+                crop = im.crop(box)
                 # One audited collision is allowed to correct an existing name,
                 # but only from the separate dark-title and portrait bank.
                 audited = card_hash.lookup(crop, 'bench_dark')
@@ -564,11 +610,12 @@ def identify_pil(im, image_name='', *, action_epoch=None):
                 row = special.exact(hit.name, 'bench')
                 item.update(name=hit.name, score=round(hit.title_score, 3), method='双区哈希',
                             special_card=special.public_meta(row) if row else None)
-    meta = {'image': str(image_name), 'slot_count': n, 'skill_present': skill, 'cards': out}
+    meta = {'image': str(image_name), 'slot_count': n, 'skill_present': skill, 'cards': out,
+            'geometry_state': geometry_state}
     if recog_log is not None:
         recog_log.log('bench_identify', time.perf_counter() - _t0,
                       'slots=%s names=%s image=%s' % (n, ','.join(str(c['name']) for c in out), image_name))
-    if action_epoch is not None:
+    if key is not None:
         _LAST_BENCH = key, meta
     return meta
 

@@ -4547,16 +4547,27 @@ def _warm_bench_recognition(shared_recognizer: Any, *, after_reset: bool = False
 
 
 def _bench_cards_from_pipeline(frame: Frame) -> list[dict[str, Any]] | None:
-    """用 bench_identify 识别备战席，转换成 bench_cards 的旧结构。
-
-    返回 None 表示管线不可用；返回空列表表示管线明确判定没有卡牌。
-    """
+    """使用本帧新卡框。不确定画面和确认空席不能混为一谈。"""
     module = _bench_identify_module()
     if module is None or not hasattr(module, "identify_pil"):
         return None
-    result = module.identify_pil(
-        frame.view, "frame", action_epoch=wa.capture_deadline()
+    kwargs = {"action_epoch": wa.capture_deadline()}
+    state = getattr(frame, "state", None)
+    rule = getattr(frame, "rule", None)
+    # The lightweight post-action capture already runs state_rules. Only its
+    # dedicated board result (not other overlays marked as “备战”) can confirm
+    # an empty bench without a full scene classification.
+    followup_board = (
+        state == ""
+        and getattr(rule, "state", None) in (STATE_PREP, STATE_BATTLE)
+        and getattr(rule, "shop_open", None) is not None
+        and getattr(rule, "selection_kind", None) is None
     )
+    if state in (STATE_PREP, STATE_BATTLE) or followup_board:
+        kwargs["board_confirmed"] = True
+    result = module.identify_pil(frame.view, "frame", **kwargs)
+    if result.get("geometry_state") in ("partial", "unconfirmed"):
+        return None
     if int(result.get("slot_count") or 0) <= 0:
         return []
     catalogs = wa.load_catalogs()
@@ -4593,8 +4604,13 @@ def _bench_cards_from_pipeline(frame: Frame) -> list[dict[str, Any]] | None:
                 "identify_method": item.get("method"),
                 "special_card": card_meta,
                 "name_bbox_xyxy_normalized": item.get("name_bbox_xyxy_normalized"),
+                "bbox_xyxy_normalized": item.get("bbox_xyxy_normalized"),
                 "bbox": [x, y, w, h],
                 "identify_index": item.get("index"),
+                "geometry_kind": item.get("geometry_kind"),
+                "visible_width_px": item.get("visible_width_px"),
+                "full_width_px": item.get("full_width_px"),
+                "display_ratio": item.get("display_ratio"),
             }
         )
     cards.sort(key=lambda card: float(card.get("centre") or 0))
@@ -4689,7 +4705,7 @@ def _stabilize_bench_cards(
 def bench_cards(frame: Frame, config: dict[str, Any]) -> list[dict[str, Any]]:
     """备战席卡牌：只走 tools/bench_identify 全链识别。
 
-    图鉴+OCR 兜底路径已按用户要求删除；管线失败或判 0 槽位时返回空。
+    几何未确认时不出目标；只有确认空席的空列表才表示 0 张。
     读数再经过跨帧稳定，避免同一画面一帧正确、一帧错误。
     """
     if not hasattr(frame, "_board_bench_cards"):
@@ -7338,7 +7354,11 @@ class Player:
                 except (RuntimeError, ValueError) as exc:
                     self.talk(f"跳过这个位置:{exc}")
                     continue
-            after = bench_cards(Frame(True, read_state=False), self.config)
+            after_frame = Frame(True, read_state=False)
+            after = bench_cards(after_frame, self.config)
+            if not getattr(after_frame, "_board_bench_readable", True):
+                self.talk(f"策略3:{name} 操作后备战席未确认，不能判定已装上")
+                return False
             if not any(_name(item_card) == name for item_card in after):
                 self.talk(
                     f"策略3:{name} 已装上"
