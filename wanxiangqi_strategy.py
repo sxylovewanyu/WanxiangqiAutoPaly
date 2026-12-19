@@ -3965,6 +3965,13 @@ def read_frame_state(
     view: Image.Image, rule: state_rules.StateRuleResult | None, *, vote: dict | None = None,
     foreground_hint=None,
 ) -> tuple[int | None, str, dict[str, Any] | None]:
+    if (getattr(rule, "settlement_confirmed", False)
+            and (exit_point := getattr(rule, "exit_point", None)) is not None
+            and getattr(rule, "watch_point", None) is not None
+            and (box := frame_guard.xyxy(getattr(exit_point, "bbox", None))) is not None):
+        state, screen = detect_state(view, rule=rule)
+        if screen is not None and screen.get("name") == "局外·结算选择":
+            return None, state, dict(screen, action_bbox=box)
     # 右上已展开的伤害统计是战斗的充分条件；不等棋盘、按钮或整屏分类投票。
     stats_visible = state_rules.battle_stats_visible(view)
     if vote is not None:
@@ -4071,6 +4078,33 @@ def read_frame_state(
 
 
 from wanxiangqi.latest_frame import FramePending
+from wanxiangqi.scene_heartbeat import Scene, SceneHeartbeat
+
+
+def _read_scene(view, previous=None):
+    foreground_hint = (None, None)
+    settlement = None
+    try:
+        settlement = state_rules.paired_settlement(view)
+        if settlement is None:
+            foreground_hint = live_foreground(view, previous)
+        rule = settlement or (None if foreground_hint[0] else
+                              state_rules.judge(view, settlement_checked=True))
+    except Exception:
+        rule = None
+    vote = {} if settlement is not None or foreground_hint[0] else scene_bridge.read_votes(view)
+    rounds, state, screen = read_frame_state(view, rule, vote=vote, foreground_hint=foreground_hint)
+    if screen is None and state in (STATE_PREP, STATE_BATTLE):
+        vote["heartbeat_shop_icon"] = state_rules.heartbeat_shop_icon_visible(view)
+    return Scene(rounds, state, screen, rule, vote)
+
+
+def _heartbeat_board(scene):
+    return (scene.state in (STATE_PREP, STATE_BATTLE) and scene.screen is None
+            and scene.round is not None
+            and getattr(scene.rule, "shop_open", None) is not None
+            and (scene.vote.get("board_context", {}).get("confirmed")
+                 or scene.vote.get("prep_controls_verified")))
 
 
 # Only the live launcher installs this; offline and explicit capture stay compatible.
@@ -4099,7 +4133,7 @@ class Frame:
     def path(self, value):
         self._path = value
 
-    def __init__(self, execute: bool = False, read_state: bool = True) -> None:
+    def __init__(self, execute: bool = False, read_state: bool = True, *, heartbeat=None) -> None:
         """截一帧游戏画面。
 
         ``read_state=False`` 只截画面、不读"第N回合"和画面状态:动作之后
@@ -4115,6 +4149,7 @@ class Frame:
             self.rect = wa.box_rect(self.box, self.scale)
             wa.note_frame_geometry(self.bounds, self.rect)
             wa.adopt_queued_capture(shot.stamp)
+            self.capture_stamp = shot.stamp
             self.captured_at = time.time() - max(0.,wa.monotonic_shared()-shot.stamp)
             wa.note_frame_view(self.view)
         else:
@@ -4179,7 +4214,8 @@ class Frame:
             # 这一帧是什么时候拍的:刷新/展开商店之后的"稳定等待"要按**拍照时间**
             # 算,不能按分析它的时间算。等 OCR 跑完已经过了大半秒,按"现在"算
             # 会被误认为已经稳定,其实分析的是刷新前的旧画面。
-            lag = max(0.0, wa.monotonic_shared() - wa.last_capture_time())
+            self.capture_stamp = wa.last_capture_time()
+            lag = max(0.0, wa.monotonic_shared() - self.capture_stamp)
             self.captured_at = time.time() - lag
             self.view = image
             if (image.width, image.height) != (box[2] - box[0], box[3] - box[1]):
@@ -4200,36 +4236,59 @@ class Frame:
                 wa.remember_game_box(self.bounds, self.scale, box)
             # 动作前的留痕截图直接存这张裁好的画面,不再解析一遍整屏 png。
             wa.note_frame_view(self.view)
-        # 2026-12-06 新画面判定：状态模板（掩码吻合度）+ 战斗统计标题 +
-        # 拍卖高卡 + 天赋徽章颜色。read_state=False 的核对帧也算，这样
-        # shop_open / 二次复核可以直接用模板结果，不再跑 OCR。
-        foreground_hint = (None,None)
-        if read_state:
-            previous = Frame._last_fit_scene if time.monotonic()-Frame._last_fit_at < 8 else None
-            foreground_hint = live_foreground(self.view,previous)
-        try:
-            self.rule = None if foreground_hint[0] else state_rules.judge(self.view)
-        except Exception:
+        if not read_state:
+            # Explicit recaptures and offline tools keep their original template semantics.
+            try:
+                self.rule = state_rules.judge(self.view)
+            except Exception:
+                self.rule = None
+            self._set_rule_fields()
+            self.round = None
+            self.state, self.screen = "", None
+            return
+
+        self.scene_hold = False
+        mode, scene = (heartbeat.observe(self.view, self.capture_stamp) if heartbeat is not None
+                       else ("sync", None))
+        if mode == "cached":
+            # This tiny current-frame title crop is sufficient proof of combat.
+            # A mismatch must stop the stale phase from sending any input.
+            if (state_rules.battle_stats_visible(self.view)
+                    != bool(scene.vote.get("battle_stats_verified"))
+                or ("heartbeat_shop_icon" in scene.vote
+                    and state_rules.heartbeat_shop_icon_visible(self.view)
+                    != scene.vote["heartbeat_shop_icon"])):
+                mode = "hold"
+        if mode == "hold":
+            self.scene_hold = True
             self.rule = None
+            self._set_rule_fields()
+            self.round, self.state, self.screen = None, scene_bridge.SCENE_WAIT, None
+            self.visual_vote = {}
+            return
+        if mode == "sync":
+            previous = Frame._last_fit_scene if time.monotonic()-Frame._last_fit_at < 8 else None
+            scene = _read_scene(self.view, previous)
+            if heartbeat is not None:
+                heartbeat.seed(self.view, self.capture_stamp, scene)
+        self.rule = (SimpleNamespace(**{key: getattr(scene.rule, key, None) for key in
+                       ("label", "state", "shop_open", "shop_locked", "battle", "talent_color")})
+                     if mode == "cached" else scene.rule)
+        self._set_rule_fields()
+        # No published screen/point gets carried across frames: cached mode is
+        # restricted to board-only phase/round and this view owns all targets.
+        self.round, self.state, self.screen = scene.round, scene.state, scene.screen
+        self.visual_vote = dict(scene.vote)
+        action_regions.publish_scene(self,_auction_config(),shop_visible=self.rule_shop_open)
+        if self.state not in {"未识别", *scene_bridge.WAIT_STATES}:
+            Frame._last_fit_scene = str((self.screen or {}).get("name") or self.state)
+            Frame._last_fit_at = time.monotonic()
+
+    def _set_rule_fields(self):
         self.rule_state = getattr(self.rule, "state", None)
         self.rule_shop_open = getattr(self.rule, "shop_open", None)
         self.rule_battle = getattr(self.rule, "battle", None)
         self.talent_color = getattr(self.rule, "talent_color", None)
-        if not read_state:
-            self.round = None
-            self.state, self.screen = "", None
-            return
-        self.visual_vote = {} if foreground_hint[0] else scene_bridge.read_votes(self.view)
-        self.round, self.state, self.screen = read_frame_state(
-            self.view, self.rule, vote=self.visual_vote, foreground_hint=foreground_hint,
-        )
-        # No extra shop OCR on frame creation. Its normal reader publishes controls
-        # when it determines the shop state below.
-        action_regions.publish_scene(self,_auction_config(),
-                                     shop_visible=self.rule_shop_open)
-        if self.state not in {"未识别", *scene_bridge.WAIT_STATES}:
-            Frame._last_fit_scene = str((self.screen or {}).get("name") or self.state)
-            Frame._last_fit_at = time.monotonic()
 
 
 # ---------------------------------------------------------------------------
@@ -5347,6 +5406,7 @@ class Player:
         # 全局重复点击保护:同一标签 + 同一屏(粗指纹)3 秒内只发一次。
         self._last_click_key: tuple[object, ...] | None = None
         self._last_click_at = 0.0
+        self._shop_toggle_pending = None
         # 最近一次看到匹配/结算/开局流程画面的时刻:认不出的帧在这个窗口内
         # 按过场只等不点(见 TRANSITION_FLOW_LABELS)。
         # 这一局场上的棋盘状态:开局清空,每回合开战前按画面更新等级。
@@ -5408,6 +5468,7 @@ class Player:
         # 慢了 1.5~4 秒(2026-11-29 用户反馈"刷新/购卡/使用卡牌变慢")。
         # 连着买(C8)时会排多笔:按顺序一笔一笔核对。
         self.pending_buys: list[dict[str, Any]] = []
+        self._fast_energy_ceiling: tuple[int, int] | None = None
         self._recent_verified_buys: dict[str, tuple[float, float]] = {}
         # 拖到英雄身上用掉的锦囊:防"假成功"(拖拽瞬间备战席漏读被报成
         # 已使用、牌其实还在),下一帧顺路看它有没有真消失,还在就封 60 秒。
@@ -5754,7 +5815,7 @@ class Player:
             name=str(card.get("name") or "")
             slot=int(card.get("slot") or 0)
             previous=self._refresh_previous_names.get(slot)
-            if (name not in must or name != card.get("match_name") or not previous
+            if (name not in must or name != card.get("match_name")
                     or name == previous or not 1 <= slot <= len(current)
                     or float(card.get("score") or 0) < .72
                     or action_regions.card_bounds(card) is None
@@ -5876,6 +5937,7 @@ class Player:
         self.auction_seen_slots.clear()
         self.auction_probe_at.clear()
         self.auction_nobutton.clear()
+        self._shop_toggle_pending = None
         self.auction_raise_active = None
         # None 表示还没报过:第一帧(哪怕牌面是空的)也要写一行,之后才去重。
         self.auction_listing: str | None = None
@@ -5892,6 +5954,7 @@ class Player:
         self.deploy_tries.clear()
         self.deploy_last_drag.clear()
         self.pending_buys.clear()
+        self._fast_energy_ceiling = None
         self._recent_verified_buys.clear()
         # 2026-11-30 12:20 bug1:锦囊使用队列/计数也随新局清空。
         self.watch_used.clear()
@@ -6440,7 +6503,9 @@ class Player:
                 bench_snapshot = tuple(_name(c) for c in bench_cards_before)
             except Exception:
                 bench_snapshot = None
-        self.use_bench_card(frame, card, hero, point, verify_destination=False)
+        sent = self.use_bench_card(frame, card, hero, point, verify_destination=False)
+        if self.execute and sent is False:
+            return False
         self._note_deploy_try(hero)
         self.watch_deploy[(hero, cell)] = (
             before,
@@ -6820,14 +6885,14 @@ class Player:
         point: tuple[float, float] | None = None,
         *,
         verify_destination: bool = True,
-    ) -> None:
+    ) -> bool:
         """把备战席上识别到的那张牌拖到战场。
 
         起点直接用名称行 OCR 给出的横向中心(备战席卡牌检测会把最左边的
         效果牌当成别的角色,序号对不上)。``point`` 是固定席位(上阵英雄用),
         不给就落在战场默认落点。
         """
-        act.deploy_bench_card(
+        return act.deploy_bench_card(
             frame,
             card,
             point,
@@ -7861,6 +7926,29 @@ class Player:
             self.board.save(BOARD_STATE_PATH, self.rounds)
         return True
 
+    def _limit_purchase_energy(self, raw: int | None) -> int | None:
+        """Use observed energy or a lower reserved balance, never deduct twice."""
+        ceiling = getattr(self, "_fast_energy_ceiling", None)
+        if ceiling and (ceiling[0] != self.rounds or raw is not None and raw <= ceiling[1]):
+            self._fast_energy_ceiling = ceiling = None
+        if raw is None:
+            return None
+        effective = min(raw, ceiling[1]) if ceiling else raw
+        for item in self.pending_buys:
+            if item.get("fast") and item.get("round") == self.rounds:
+                before, price = item.get("energy"), item.get("price")
+                if before is not None and price is not None:
+                    effective = min(effective, max(0, int(before) - int(price)))
+        return effective
+
+    def _reserve_confirmed_buy(self, pending, raw):
+        before, price = pending.get("energy"), pending.get("price")
+        if (pending.get("round") != self.rounds or before is None or price is None):
+            return
+        balance = max(0, int(before) - int(price))
+        if raw is None or raw > balance:
+            self._fast_energy_ceiling = (self.rounds, balance)
+
     def buy(
         self,
         frame: Frame,
@@ -7868,6 +7956,8 @@ class Player:
         name: str | None = None,
         price: int | None = None,
         energy: int | None = None,
+        *,
+        fast: bool = False,
     ) -> bool:
         """按牌位号（1~4）购买，点哪里由初始化时的牌位表决定。
 
@@ -7882,14 +7972,27 @@ class Player:
         label = str(name or f"牌位{slot}")
         point = None if self.execute else self.shop_slot_points.get(int(slot))
         if self._blocked(f"购买{label}") or any(
-            pending.get("slot") == int(slot) for pending in self.pending_buys
+            pending.get("slot") == int(slot) or pending.get("fast")
+            for pending in self.pending_buys
         ):
             return False
+
+        if self.execute and (fast or getattr(self, "_fast_energy_ceiling", None)
+                             or any(p.get("fast") for p in self.pending_buys)):
+            raw = frame_energy(frame, self.config)
+            budget = self._limit_purchase_energy(raw)
+            if budget is None or price is None or budget < price:
+                return False
+            energy = min(energy, budget) if energy is not None else budget
+            # A legacy branch can still buy while a confirmed debit is in
+            # flight. Carry the reservation discipline across that boundary.
+            fast = fast or getattr(self, "_fast_energy_ceiling", None) is not None
 
         # 2026-12-04 提速：用这一帧现成的店牌读数核对，不再额外截一帧
         # （每次买牌省约 0.5~1 秒）。拍下这一帧后商店若真的换了，下一帧
         # 的 pending_buys 核对会发现，不会重复买。
         target_bbox = None
+        shop_signature = None
         if self.execute:
             try:
                 verify_heroes = frame_shop_cards(frame, self.shop_slots())
@@ -7904,6 +8007,9 @@ class Player:
                     self.talk(f"购买 {label} 取消:未返回完整牌位范围")
                     return False
                 point = action_regions.target_center(target_bbox)
+                if (getattr(frame, "round", None) == self.rounds
+                        and frame.state == STATE_PREP and not self.refresh_pending):
+                    shop_signature = art.row_signature(frame.view, self.shop_slots())
             except Exception as exc:
                 self.talk(f"购买 {label} 二次验证失败:{exc},取消购买")
                 return False
@@ -7931,6 +8037,9 @@ class Player:
                 "attempts": 1,
                 "clicked_at": now,
                 "started_at": now,
+                "round": self.rounds,
+                "fast": fast,
+                "shop_signature": shop_signature,
                 "bench_before": (
                     self._exact_bench_count(frame._buy_bench_cards, label)
                     if hasattr(frame,"_buy_bench_cards") else None
@@ -7987,6 +8096,8 @@ class Player:
                 # A new exact actionable card already materialized: no fixed
                 # wait, no reread of energy, no extra frame or repeat click.
                 self.pending_buys.remove(pending)
+                if pending.get("fast"):
+                    self._reserve_confirmed_buy(pending, frame_energy(frame, self.config) if frame else None)
                 self._block(f"购买{name}", 3.0)
                 self._recent_verified_buys[name]=(float(pending["started_at"]), time.monotonic()+8)
                 self.talk(f"购买 {name} 已生效（新卡已在备战席，优先上阵）")
@@ -8035,6 +8146,8 @@ class Player:
             )
             if on_bench or left_shop or charged_ok:
                 self.pending_buys.remove(pending)
+                if pending.get("fast"):
+                    self._reserve_confirmed_buy(pending, energy_after)
                 self._block(f"购买{name}", 3.0)
                 # This is not license to act on an unrecognized slot. Once the
                 # exact card becomes visible, it can take priority for 8 s.
@@ -8074,10 +8187,11 @@ class Player:
                         wa.record_action_result(f"购买 {name}", True, "已生效")
                 continue
             timed_out = now - float(pending["started_at"]) > 8.0
-            if shop_names is None and not timed_out:
-                continue  # 当前只看备战席，后续有店牌时再核对未确认的购买
+            if (shop_names is None or pending.get("fast")) and not timed_out:
+                continue  # A fast purchase remains reserved until confirmed or timed out.
             if (
                 int(pending["attempts"]) < 2
+                and not pending.get("fast")
                 and not timed_out
                 and frame is not None
                 and not acted
@@ -8189,7 +8303,7 @@ class Player:
         if energy is not None:
             self.energy = energy
             self.board.energy = energy
-        return energy
+        return self._limit_purchase_energy(energy)
 
     def hold_shop(
         self, frame: Frame, name: str, price: int, energy: int
@@ -8277,6 +8391,42 @@ class Player:
         self.board.save(BOARD_STATE_PATH, self.rounds)
         self.talk("商店状态:" + ",".join(parts))
 
+    def _shop_toggle_inflight(self, frame: Frame, opened: bool) -> bool:
+        pending = self._shop_toggle_pending
+        if pending is None:
+            return False
+        want, source_stamp, started = pending
+        if frame.captured_at <= source_stamp:
+            return True
+        if opened == want:
+            # Opposite requests must not use the same frame that just confirmed
+            # the toggle; let the action/decision pipeline see one more frame.
+            if self._shop_toggle_confirmed_at != frame.captured_at:
+                self._shop_toggle_confirmed_at = frame.captured_at
+                return True
+            return True
+        if self._shop_toggle_confirmed_at is not None:
+            # A single contradictory flicker is not evidence for another click.
+            if time.monotonic() - started < 1.15:
+                return True
+            self._shop_toggle_pending = None
+            return False
+        if time.monotonic() - started < 1.15:
+            return True
+        self._shop_toggle_pending = None
+        return False
+
+    def _note_shop_toggle(self, frame: Frame, want: bool) -> None:
+        self._shop_toggle_pending = (want, frame.captured_at, time.monotonic())
+        self._shop_toggle_confirmed_at = None
+
+    def _release_shop_toggle(self, frame: Frame, opened: bool) -> None:
+        pending = self._shop_toggle_pending
+        if (pending is not None and opened == pending[0]
+                and self._shop_toggle_confirmed_at is not None
+                and frame.captured_at > self._shop_toggle_confirmed_at):
+            self._shop_toggle_pending = None
+
     def expand_shop(self, frame: Frame) -> bool:
         """备战里商店折叠了就点右下角能量按钮展开。
 
@@ -8287,8 +8437,11 @@ class Player:
         # 准备收店后的动画可能被误读成折叠。不要让购牌流程反向点开。
         if self._shop_ready_round == self.rounds:
             return False
-        # 先看商店**开没开**:店牌/概率条一出现就立刻放行
-        if shop_open(frame):
+        opened = shop_open(frame)
+        self._release_shop_toggle(frame, opened)
+        if self._shop_toggle_inflight(frame, opened):
+            return True
+        if opened:
             return False
         if frame.captured_at < self.expand_wait_until:
             key = f"等商店展开{self.rounds}"
@@ -8313,6 +8466,7 @@ class Player:
             # 连续第二次展开被跳过:商店还没开,这一帧继续等,不要接着
             # 去点刷新/买牌(那两个动作都要求商店已展开)。
             return True
+        self._note_shop_toggle(frame, True)
         self.expand_tries += 1
         self._block("展开商店", SHOP_EXPAND_BLOCK_SECONDS)
         self.expand_wait_until = time.time() + SHOP_EXPAND_WAIT_SECONDS
@@ -8324,13 +8478,18 @@ class Player:
         读场上信息前调用:商店展开会遮挡战场,读不准场上英雄/血条。
         返回 True = 刚点过收起(下一帧应等它折叠完再读场)。
         """
-        if not shop_open(frame):
+        opened = shop_open(frame)
+        self._release_shop_toggle(frame, opened)
+        if self._shop_toggle_inflight(frame, opened):
+            return False  # observation only; don't increment caller's click retry count
+        if not opened:
             return False
         if frame.captured_at < self.collapse_wait_until:
             return True
         self.talk("策略:收起商店(读场上信息前)")
         if not self.key(frame, "toggle_shop", "收起商店", verify=False):
             return False
+        self._note_shop_toggle(frame, False)
         self.collapse_wait_until = frame.captured_at + 0.35
         return True
 
@@ -8443,7 +8602,8 @@ class Player:
             target = fixed.get(hero) or legacy.get(hero) or (extras.get(hero) or {}).get("cell")
             if self.deploy_smart(frame, card, hero, target,
                                  detail=f"抢先补人口 {population[0]}/{population[1]}",
-                                 bench_snapshot=tuple(_name(c) for c in cards)):
+                                 bench_snapshot=(bench_snapshot if bench_snapshot is not None
+                                                 else tuple(_name(c) for c in cards))):
                 self._priority_pending = hero
                 self.dropped.append(hero)
                 purchased=self._recent_verified_buys.pop(hero,None)
@@ -8453,6 +8613,178 @@ class Player:
             if getattr(frame.view,"_wxq_consumed_frame",False):
                 return True
         return False
+
+    def _settle_deploy_watch(self, frame, population, *, fast=False):
+        """Only population growth confirms deployment; bench movement alone does not."""
+        if self.watch_deploy:
+            now_ts = time.time()
+            # Reuse this frame; do not read the bench to confirm a drag.
+            deployed_now = population[0] if population else (
+                None if fast else read_deployed_count(frame.view)
+            )
+            for (hero, cell), (
+                before,
+                started_at,
+                previous_record,
+                _bench_snapshot,
+                deployed_before,
+            ) in list(self.watch_deploy.items()):
+                elapsed = now_ts - started_at
+                if fast:
+                    if not (getattr(frame, "captured_at", 0.0) > started_at
+                            and deployed_before is not None and deployed_now == deployed_before + 1):
+                        continue
+                elif elapsed < 1.0:
+                    continue
+                if (
+                    deployed_before is not None
+                    and deployed_now is not None
+                    and deployed_now > deployed_before
+                ):
+                    # 只有棋盘人数增加才确认成功；备战席变化本身不够。
+                    del self.watch_deploy[(hero, cell)]
+                    if getattr(self, "_priority_pending", None) == hero:
+                        self._priority_pending = None
+                    self.deploy_position_attempts.pop(hero, None)
+                    self.deploy_position_sequences.pop(hero, None)
+                    self.deploy_position_skipped_rounds.discard((self.rounds, hero))
+                    if not self.watch_deploy:
+                        self.board.save(BOARD_STATE_PATH, self.rounds)
+                    if hero in self.board.heroes:
+                        self.talk(
+                            f"棋盘确认上阵:{self.board.heroes[hero].label()}"
+                            f"(上场次数:{self.board.heroes[hero].deploy_count})"
+                        )
+                    frame_guard.note_deploy_outcome(hero,True)
+                    wa.record_action_result(
+                        f"上阵 {hero}", True, f"第{cell[0]}排第{cell[1]}列,场上人数增加"
+                    )
+                elif not fast and (elapsed > 5.0 or (
+                    elapsed > 2.0 and getattr(self, "_priority_pending", None) == hero
+                    and deployed_now is not None and deployed_before == deployed_now
+                )):
+                    # 5 秒内人数没有增加(包括备战席虽变化但实际未上场)→失败。
+                    del self.watch_deploy[(hero, cell)]
+                    if getattr(self, "_priority_pending", None) == hero:
+                        self._priority_pending = None
+                    if previous_record is None:
+                        self.board.remove(hero)
+                    else:
+                        current = self.board.heroes.get(hero)
+                        if current is not None:
+                            (
+                                current.row,
+                                current.column,
+                                current.level,
+                                current.quality,
+                                current.faction,
+                                current.equipment,
+                                current.awaken,
+                                current.deploy_count,
+                                current.screen_point,
+                                current.seen,
+                            ) = previous_record
+                    if not self.watch_deploy:
+                        self.board.save(BOARD_STATE_PATH, self.rounds)
+                    frame_guard.note_deploy_outcome(hero,False)
+                    wa.record_action_result(
+                        f"上阵 {hero}", False, "拖拽后场上人数未增加,已撤销记录"
+                    )
+                    self.talk(
+                        f"上阵核验失败:{hero} 第{cell[0]}排第{cell[1]}列未成功，"
+                        "沿用本帧识别结果切换候选位置"
+                    )
+                    self._advance_deploy_position(hero, cell)
+
+    def _fast_prep_allowed(self, frame):
+        vote = getattr(frame, "visual_vote", {}) or {}
+        return bool(self.execute and frame.state == STATE_PREP
+                    and getattr(frame, "round", None) == self.rounds
+                    and getattr(frame, "screen", None) is None
+                    and not getattr(frame.view, "_wxq_consumed_frame", False)
+                    and (vote.get("board_context", {}).get("confirmed")
+                         or vote.get("prep_controls_verified"))
+                    and not self._waiting_battle and not self.talent_selected_at
+                    and not self.pending_sales and not getattr(self, "_effect_followup", None))
+
+    def _fast_shop_buy(self, frame, must):
+        """Confirm only the one changed shop slot; a full row change is a refresh."""
+        started = time.perf_counter()
+        if (len(self.pending_buys) != 1 or self.refresh_pending or self.watch_deploy
+                or self.hold_target or self._shop_ready_round == self.rounds
+                or getattr(self, "_shop_toggle_pending", None)
+                or getattr(frame, "rule_shop_open", None) is not True):
+            return False
+        pending = self.pending_buys[0]
+        old = pending.get("shop_signature")
+        if (old is None or pending.get("round") != self.rounds
+                or not 0 < getattr(frame, "captured_at", 0.0) - pending["clicked_at"] <= 2.0):
+            return False
+        slots = self.shop_slots()
+        current = art.row_signature(frame.view, slots)
+        index = int(pending["slot"]) - 1
+        if current is None or current.shape != old.shape or not 0 <= index < len(current):
+            return False
+        distances = [art.signature_distance(a, b) for a, b in zip(old, current)]
+        if distances[index] < 2 * REFRESH_SETTLE_DISTANCE or any(
+            delta > REFRESH_SETTLE_DISTANCE for i, delta in enumerate(distances) if i != index
+        ):
+            return False
+        cards = frame_shop_cards(frame, slots)
+        vacated = next((c for c in cards if c["slot"] == index + 1), None)
+        # An unrecognized card is not evidence of vacancy. Require the existing
+        # back/blank detector AND disappearance confined to the purchased slot.
+        if not vacated or vacated.get("kind") != "牌背":
+            return False
+        raw = frame_energy(frame, self.config)
+        if raw is None or pending.get("price") is None or pending.get("energy") is None:
+            return False
+        self.pending_buys.pop(0)
+        name = str(pending["name"])
+        self._reserve_confirmed_buy(pending, raw)
+        self._block(f"购买{name}", 3.0)
+        if name in must or name in extra_heroes():
+            self._recent_verified_buys[name] = (float(pending["started_at"]), time.monotonic() + 8)
+        wa.record_action_result(f"购买 {name}", True, "原牌位已离店，其余牌位未变化")
+        target = next((c for c in cards if c.get("name") in must), None)
+        if not target or target.get("name") != target.get("match_name") or (
+            target["name"] == name or float(target.get("score") or 0) < .72
+            or action_regions.card_bounds(target) is None
+        ):
+            return False
+        price, balance = self.shop_price(frame, target), self._limit_purchase_energy(raw)
+        if price is None or balance is None or balance < price:
+            return False
+        log_timing(f"耗时[买牌快通道决策（不含点击）]:{time.perf_counter()-started:.3f}秒")
+        return self.buy(frame, target["slot"], target["name"], price, balance, fast=True)
+
+    def _fast_deploy(self, frame):
+        """Fresh bench targets + population only; defer shop/energy/level OCR."""
+        started = time.perf_counter()
+        if (self.pending_buys or self.refresh_pending
+                or getattr(self, "_shop_toggle_pending", None)
+                or getattr(frame, "rule_shop_open", None) is None
+                or self.board.updated_round != self.rounds
+                or getattr(frame, "captured_at", 0.0) <= 0):
+            return False
+        population = frame_population(frame)
+        if not population:
+            return False
+        if self.watch_deploy:
+            if len(self.watch_deploy) != 1:
+                return False
+            self._settle_deploy_watch(frame, population, fast=True)
+            if self.watch_deploy:
+                return False
+        if population[0] >= population[1] or population[0] != len(self.board.heroes):
+            return False
+        cards = bench_cards(frame, self.config)
+        exact = [card for card in cards if (hero := _hero_name(card))
+                 and self._exact_bench_count((card,), hero)]
+        if not exact:
+            return False
+        log_timing(f"耗时[上阵快通道识别（不含拖拽）]:{time.perf_counter()-started:.3f}秒")
+        return self._fill_open_seat(frame, exact, bench_snapshot=tuple(_name(c) for c in cards))
 
     def prep_step(self, frame: Frame, allow_deploy: bool = True) -> bool:
         """执行一个备战动作;没有可做的动作时点击准备并返回 True。
@@ -8490,7 +8822,15 @@ class Player:
             self.talk("左侧阵容面板挡住了备战,按 ESC+空格 关闭")
             self.key(frame, "blank", "关闭阵容面板")
             return True
+        if allow_deploy and self._fast_prep_allowed(frame):
+            if self._fast_shop_buy(frame, must) or getattr(frame.view, "_wxq_consumed_frame", False):
+                return True
+            if self._fast_deploy(frame) or getattr(frame.view, "_wxq_consumed_frame", False):
+                return True
         observed = read_board_frame(frame, self.config, self.shop_slots())
+        self._release_shop_toggle(frame, observed.shop_open)
+        if self._shop_toggle_inflight(frame, observed.shop_open):
+            return True
         # 不只在回合切换时校验：错误拖拽即使发生在当前回合，也要在
         # 下一张可识别的备战画面中及时清掉，不能长期污染棋盘摘要。
         self._reconcile_empty_board(frame)
@@ -8557,83 +8897,8 @@ class Player:
                     continue
                 keep.append((watch_name, watched_at))
             self.watch_used = keep
-        # 刚拖上场的英雄顺路核对：备战席变化只是诊断信息，场上人数增加
-        # 才能确认成功。否则 5 秒后撤回乐观记录，避免假上阵污染棋盘。
         if self.watch_deploy:
-            now_ts = time.time()
-            # 这一帧的备战席读数（names）就是拖拽之后的新画面:直接拿来
-            # 核对,不再单独截一帧 + 再 OCR 一遍。
-            population = frame_population(frame)
-            deployed_now = population[0] if population else read_deployed_count(frame.view)
-            for (hero, cell), (
-                before,
-                started_at,
-                previous_record,
-                _bench_snapshot,
-                deployed_before,
-            ) in list(self.watch_deploy.items()):
-                elapsed = now_ts - started_at
-                if elapsed < 1.0:
-                    continue
-                if (
-                    deployed_before is not None
-                    and deployed_now is not None
-                    and deployed_now > deployed_before
-                ):
-                    # 只有棋盘人数增加才确认成功；备战席变化本身不够。
-                    del self.watch_deploy[(hero, cell)]
-                    if getattr(self, "_priority_pending", None) == hero:
-                        self._priority_pending = None
-                    self.deploy_position_attempts.pop(hero, None)
-                    self.deploy_position_sequences.pop(hero, None)
-                    self.deploy_position_skipped_rounds.discard((self.rounds, hero))
-                    if not self.watch_deploy:
-                        self.board.save(BOARD_STATE_PATH, self.rounds)
-                    if hero in self.board.heroes:
-                        self.talk(
-                            f"棋盘确认上阵:{self.board.heroes[hero].label()}"
-                            f"(上场次数:{self.board.heroes[hero].deploy_count})"
-                        )
-                    frame_guard.note_deploy_outcome(hero,True)
-                    wa.record_action_result(
-                        f"上阵 {hero}", True, f"第{cell[0]}排第{cell[1]}列,场上人数增加"
-                    )
-                elif elapsed > 5.0 or (
-                    elapsed > 2.0 and getattr(self, "_priority_pending", None) == hero
-                    and deployed_now is not None and deployed_before == deployed_now
-                ):
-                    # 5 秒内人数没有增加(包括备战席虽变化但实际未上场)→失败。
-                    del self.watch_deploy[(hero, cell)]
-                    if getattr(self, "_priority_pending", None) == hero:
-                        self._priority_pending = None
-                    if previous_record is None:
-                        self.board.remove(hero)
-                    else:
-                        current = self.board.heroes.get(hero)
-                        if current is not None:
-                            (
-                                current.row,
-                                current.column,
-                                current.level,
-                                current.quality,
-                                current.faction,
-                                current.equipment,
-                                current.awaken,
-                                current.deploy_count,
-                                current.screen_point,
-                                current.seen,
-                            ) = previous_record
-                    if not self.watch_deploy:
-                        self.board.save(BOARD_STATE_PATH, self.rounds)
-                    frame_guard.note_deploy_outcome(hero,False)
-                    wa.record_action_result(
-                        f"上阵 {hero}", False, "拖拽后场上人数未增加,已撤销记录"
-                    )
-                    self.talk(
-                        f"上阵核验失败:{hero} 第{cell[0]}排第{cell[1]}列未成功，"
-                        "沿用本帧识别结果切换候选位置"
-                    )
-                    self._advance_deploy_position(hero, cell)
+            self._settle_deploy_watch(frame, frame_population(frame))
 
         # 0. 天赋选完后的单卡预览:整屏只剩刚选中的那一张卡,点空白处关掉
         #    (那张卡只是展示,不关掉会一直挡住备战操作)。卡名能落回目录
@@ -8803,9 +9068,8 @@ class Player:
                     bench_snapshot=tuple(_name(c) for c in cards),
                 ):
                     self.dropped.append(hero)
-                    # 不重新走整帧分析,直接把还剩下的必拿英雄也放上去:
-                    # 每只省掉一次状态识别和商店分析(约 1~2 秒)。
-                    self.deploy_remaining(frame, skip_count=len(cards))
+                    # Return to the main frame stream. The fast path requires
+                    # confirmed population growth before dispatching another drag.
                     return True
                 # 没拖成(第二帧没复现/没有空闲格/本回合拖够次数):
                 # 短暂封禁，避免同一帧序列反复拖同一张；再换下一张。
@@ -10350,6 +10614,8 @@ def main(argv: list[str] | None = None) -> int:
     next_memory_sample = time.monotonic() + 120.0
     capture_retry = _CaptureRetry()
     idle_since = time.monotonic()
+    heartbeat = (SceneHeartbeat(_read_scene, _heartbeat_board, clock=wa.monotonic_shared, log=log_timing)
+                 if args.execute and not args.once and not args.frames else None)
 
     def pace(frame_started: float) -> None:
         """2026-12-06 用户要求删除所有 sleep：不再限制帧间隔，立刻进入下一帧。"""
@@ -10379,7 +10645,7 @@ def main(argv: list[str] | None = None) -> int:
                         break
                     continue
             try:
-                frame = Frame(args.execute)
+                frame = Frame(args.execute, heartbeat=heartbeat)
             except FramePending:
                 count -= 1
                 if (args.once or args.frames) and time.monotonic() - idle_since >= 12.0:
@@ -10396,6 +10662,9 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             capture_retry.recovered()
             idle_since = time.monotonic()
+            if getattr(frame, "scene_hold", False):
+                # No branch (including popup/key recovery) may use cached coordinates.
+                continue
             if frame.state not in (STATE_LOBBY, STATE_PREGAME):
                 player.outside_last = None
             if args.execute:
@@ -10729,6 +10998,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.execute:
             wa.record_command("-- 手动停止 --")
     finally:
+        if heartbeat is not None:
+            heartbeat.close()
         # 最后一个动作可能还没等到下一帧(--once、退出、出错):把"后"图补上。
         wa.flush_pending_after_shot(allow_capture=_take_live_frame is None)
     return 0

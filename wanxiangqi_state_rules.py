@@ -605,6 +605,23 @@ def folded_board_hud_visible(view: Image.Image) -> bool:
     return _folded_board_visible(view, gray)
 
 
+def heartbeat_shop_icon_visible(view: Image.Image) -> bool:
+    """Current-frame shop lock evidence; small cropped template, no text/scene search."""
+    item = _load_scene_anchors().get("shop_lock")
+    if item is None:
+        return False
+    _, (l,t,r,b) = item
+    l,t,r,b = max(0,l-8),max(0,t-18),r+8,b+20
+    pixels = tuple(round(v*scale) for v,scale in
+                   zip((l,t,r,b),(view.width/MATCH_W,view.height/MATCH_H,
+                                  view.width/MATCH_W,view.height/MATCH_H)))
+    crop = view.crop(pixels).convert("L").resize((r-l,b-t),Image.Resampling.BOX)
+    ref = item[0]
+    _, score, _, _ = cv2.minMaxLoc(cv2.matchTemplate(
+        _title_edges(np.asarray(crop)),ref,cv2.TM_CCOEFF_NORMED))
+    return bool(score >= .80)
+
+
 def _shop_proves_board(gray: np.ndarray) -> bool:
     # 商店锁只出现在展开的商店。刷新按钮文案随状态变化。
     return _settlement_anchor(gray, "shop_lock")[0] >= 0.80
@@ -894,7 +911,20 @@ def _paired_settlement_controls(view):
     return None,None
 
 
-def judge(view: Image.Image) -> StateRuleResult:
+def paired_settlement(view: Image.Image) -> StateRuleResult | None:
+    """Two independently matched controls outrank the board behind them."""
+    exit_point, watch_point = _paired_settlement_controls(view)
+    if exit_point is None:
+        return None
+    return StateRuleResult(label=_SETTLEMENT_LABEL, settlement_confirmed=True,
+                           exit_point=exit_point, watch_point=watch_point)
+
+
+def judge(view: Image.Image, *, settlement_checked: bool = False) -> StateRuleResult:
+    if not settlement_checked:
+        pair = paired_settlement(view)
+        if pair is not None:
+            return pair
     result = _judge(view)
     if result.label == "局外-翻奖励卡" and result.reward_next_point is None:
         gray = np.asarray(view.convert("L").resize((MATCH_W, MATCH_H), Image.BOX), dtype=np.int16)
@@ -917,10 +947,6 @@ def judge(view: Image.Image) -> StateRuleResult:
     if result.label in (*settlement_labels, _RANKING_LABEL, *_MATCH_ROOM_LABELS, _MATCH_SUCCESS):
         gray = np.asarray(view.convert("L").resize((MATCH_W, MATCH_H), Image.BOX), dtype=np.int16)
         if result.label in settlement_labels:
-            paired_exit,paired_watch = _paired_settlement_controls(view)
-            if paired_exit is not None:
-                result.exit_point,result.watch_point=paired_exit,paired_watch
-                return result
             result.watch_point = _scene_button_point(gray, "top_three_watch", 0.82)
             paired_exit = _scene_button_point(gray, "top_three_exit", 0.78, x_offset=2.5)
             # In generic settlement layouts, confirm the matched left button
