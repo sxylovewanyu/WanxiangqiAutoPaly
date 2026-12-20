@@ -65,7 +65,7 @@ def test_weak_special_bench_card_never_invokes_ocr(monkeypatch):
 @pytest.mark.parametrize(("prefix","expected"), [
     ("085035",{"镜像":3,"古币":1}),  # not used by build_special_card_templates
     ("085123",{"镜像":3,"古币":1}),
-    ("015428",{}),  # OCR-only left skill must stay unrecognized
+    ("015428",{}),  # held-out independent skill render
 ])
 def test_held_out_bench_frames(prefix,expected,monkeypatch):
     p=next((ROOT/"日志/动作截图/2026-12-16").glob(prefix+"*前*"),None)
@@ -79,7 +79,8 @@ def test_held_out_bench_frames(prefix,expected,monkeypatch):
         cards=bench.identify_pil(im)["cards"]
     if prefix == "015428":
         assert cards[0]["geometry_kind"] == "secret"
-        assert [c["name"] for c in cards] == ["未识别", "守护者之铠"]
+        assert [c["name"] for c in cards] == ["无穷镜像", "守护者之铠"]
+        assert cards[0]["disabled"] and cards[0]["method"] == "棋手特技实机模板"
         return
     for name,count in expected.items():
         found=[c for c in cards if c["name"]==name and c["special_card"] is not None]

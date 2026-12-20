@@ -48,18 +48,21 @@ def _bank(load_templates,mode):
             resized=cv2.warpAffine(gray,affine,(WIDTH,HEIGHT),flags=cv2.INTER_LINEAR,
                                   borderMode=cv2.BORDER_REPLICATE)
             groups[half].append((name,_feature(resized,mode)[3:20]))
-    return groups
+    # Resize each template profile once on the canonical card grid. Every
+    # visible width can reuse these pixels instead of rebuilding the rows.
+    return {half: (tuple(name for name, _ in items),
+                   np.stack([strip for _, strip in items]))
+            for half, items in groups.items()}
 
 
 @lru_cache(maxsize=24)
 def _visible_bank(load_templates,mode,width):
     groups=[]
-    for half,items in _bank(load_templates,mode).items():
+    for half,(names,rows) in _bank(load_templates,mode).items():
         left,right=CENTRE-half,min(CENTRE+half,width-2)
         if right-left<10:
             continue
-        names,rows=zip(*items)
-        arr=np.stack([strip[:,left:right].reshape(-1) for strip in rows])
+        arr=np.ascontiguousarray(rows[:,:,left:right]).reshape(len(names),-1)
         groups.append((left,right,names,_unit_rows(arr)))
     return groups
 
@@ -117,9 +120,9 @@ def match(strip,load_templates,*,skill_layout=False):
     return None,score,"无"
 
 def warm(load_templates, widths):
-    """Build the scaled templates/caches off the live action thread."""
+    """Pre-scale both filters, and cache common crops for the primary pass."""
     for mode in (0,1):
         _bank(load_templates,mode)
-        for width in widths:
-            if CENTRE+3 <= width <= WIDTH:
-                _visible_bank(load_templates,mode,width)
+    for width in widths:
+        if CENTRE+3 <= width <= WIDTH:
+            _visible_bank(load_templates,0,width)

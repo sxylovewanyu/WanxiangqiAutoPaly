@@ -67,11 +67,37 @@ def test_dense_secret_sample_keeps_safe_reads_and_recovers_clear_full_width_card
         d=bench_identify.identify_pil(im,"dense-secret")
     assert d["skill_present"] and d["slot_count"]==13
     names=[c["name"] for c in d["cards"]]
-    # The left skill needed OCR; without it the slot stays unknown.
-    assert names[0]=="未识别" and d["cards"][0]["geometry_kind"]=="secret"
+    # Held-out render: real template reads the independent skill without OCR.
+    assert names[0]=="无穷镜像" and d["cards"][0]["geometry_kind"]=="secret"
+    assert d["cards"][0]["disabled"] and d["cards"][0]["method"]=="棋手特技实机模板"
     assert names[2]=="速击之枪"
     assert names[8:11]==["招募战术","招募战术","庄周"]
     # The backup title is only 0.801; it must not bypass the 0.90 gate.
     assert old["cards"][-1]["name"]=="未识别"
     assert names[-1]=="甄姬"
     assert d["cards"][-1]["method"]=="左1/2中1/4卡图"
+
+
+def test_proportional_template_crop_matches_explicit_rows():
+    import numpy as np
+    from tools import bench_dense_names as dense
+
+    def records():
+        return bench_identify.bench_templates()[:35]
+
+    for mode in (0,1):
+        bases = dense._bank(records,mode)
+        for width in (76,77,78,79,93,131):
+            for left,right,names,matrix in dense._visible_bank(records,mode,width):
+                template_names, rows = bases[dense.CENTRE - left]
+                expected = dense._unit_rows(np.stack(
+                    [strip[:,left:right].reshape(-1) for strip in rows]))
+                assert names == template_names
+                np.testing.assert_array_equal(matrix, expected)
+
+
+def test_warm_covers_15_card_rounding_without_evicting_primary_cache():
+    from tools import bench_dense_names as dense
+    widths = bench_identify._dense_warm_widths()
+    assert {76,77,78,79,131} <= set(widths)
+    assert sum(dense.CENTRE+3 <= w <= dense.WIDTH for w in widths) <= dense._visible_bank.cache_info().maxsize

@@ -23,7 +23,10 @@ def test_s2_bench_manifest_only_uses_current_catalog():
     assert {'叛誓者·牛魔','永不失约·百里守约','始祖熊灵','桑启','宫本武藏','暃'}<=names
     assert names.isdisjoint({'牛魔','百里守约','虚无法杖'})
     assert all((path/data['assets'][r['asset']]['path']).is_file() for r in rows + live)
-    assert len(bench.bench_templates())==1047+len(live)
+    from wanxiangqi import bench_derived_atlas as derived
+    from wanxiangqi import bench_skill_atlas
+    assert len(bench.bench_templates()) == (1047 + len(live) + len(derived.template_rows(path))
+                                           + len(bench_skill_atlas.hand_templates(path)))
     assert all(not k.startswith(('bench_s2/','bench_real/')) for scene,keys in data['scenes'].items()
                for k in keys if scene!='备战席位')
 
@@ -93,9 +96,13 @@ def test_left_center_quarter_uses_only_the_exact_crop(profile,crop_width):
     hit=left.match(query,(0,0,crop_width+1,376),404,root,profile)
     assert hit is not None and hit[0]=='阿轲' and hit[1]>.99
     names = left.bank(root,profile)[0]
-    assert len(names) == 326 + sum(1 for k in data['scenes']['备战席位']
-                                   if k.startswith('bench_real/')
-                                   and data['templates'][k]['kind']=='Benth')
+    from wanxiangqi import bench_derived_atlas as derived
+    expected = 326 + sum(1 for k in data['scenes']['备战席位']
+                         if k.startswith('bench_real/') and data['templates'][k]['kind']=='Benth')
+    if profile == left.HALF:
+        from wanxiangqi import bench_skill_atlas
+        expected += len(derived.template_rows(root)) + len(bench_skill_atlas.hand_templates(root))
+    assert len(names) == expected
     assert left.match(query,(0,0,crop_width-1,376),404,root,profile) is None
 
 def test_backup_title_recovers_an_unread_ordinary_effect_card(monkeypatch):
@@ -109,3 +116,34 @@ def test_backup_title_recovers_an_unread_ordinary_effect_card(monkeypatch):
         cards = bench.identify_pil(im)['cards']
     assert cards[1]['name'] == '4阶效果锦囊'
     assert cards[1]['method'] == '备用名条'
+
+
+def test_awakened_bank_has_all_s2_hero_variants_and_rejects_plain_card():
+    from wanxiangqi import bench_left_atlas as left
+    names, matrices = left.awakened_bank(bench.TEMPLATE_DIR)
+    assert len(names) == 98 and len(matrices) == 2
+    data = json.loads((bench.TEMPLATE_DIR/'manifest.json').read_text())
+    for kind in (left.AWAKENED_KIND,'Benth'):
+        ref = next(data['templates'][k] for k in data['scenes']['备战席位']
+                   if data['templates'][k]['kind'] == kind and data['templates'][k]['name'] == '曹操')
+        with Image.open(bench.TEMPLATE_DIR/data['assets'][ref['asset']]['path']) as im:
+            half = im.convert('RGB').crop((0,0,202,376))
+        hit = left.awakened_match(half,(0,0,202,376),404,bench.TEMPLATE_DIR)
+        if kind == left.AWAKENED_KIND:
+            assert hit and hit[0] == '曹操' and hit[1] > .99
+        else:
+            assert hit is None
+
+
+def test_equipment_emblem_matches_visible_part_only():
+    from wanxiangqi import bench_equipment_atlas as equipment
+
+    labels, _ = equipment.bank(bench.TEMPLATE_DIR, 12)
+    assert len(labels) == 110
+    face = next(im for name, im in equipment._faces(bench.TEMPLATE_DIR) if name == '速击之枪')
+    cut = face.crop((0,0,262,376))
+    hit = equipment.match(cut,(0,0,262,376),404,bench.TEMPLATE_DIR)
+    assert hit and hit[0]=='速击之枪' and hit[1]>.99
+    assert equipment.match(cut,(0,0,200,376),404,bench.TEMPLATE_DIR) is None
+    assert equipment.match(Image.new('RGB',(262,376)), (0,0,262,376), 404,
+                           bench.TEMPLATE_DIR) is None

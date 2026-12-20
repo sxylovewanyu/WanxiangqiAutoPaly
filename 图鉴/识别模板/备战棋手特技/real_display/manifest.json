@@ -1,0 +1,33 @@
+{
+  "patch": "2.0.1.2",
+  "samples": [
+    {
+      "key": "player-yaomei:info:91199",
+      "path": "real_display/91199_0151.png",
+      "source_frame": 151,
+      "source_capture": "014527_0047",
+      "stage": "bench_display_only"
+    },
+    {
+      "key": "player-yaomei:info:91199",
+      "path": "real_display/91199_0201.png",
+      "source_frame": 201,
+      "source_capture": "002125_0027",
+      "stage": "bench_display_only"
+    },
+    {
+      "key": "player-jing:info:92199",
+      "path": "real_display/92199_0064.png",
+      "source_frame": 64,
+      "source_capture": "221628_0209",
+      "stage": "bench_display_only"
+    },
+    {
+      "key": "player-jing:info:92199",
+      "path": "real_display/92199_0495.png",
+      "source_frame": 495,
+      "source_capture": "072119_2213",
+      "stage": "bench_display_only"
+    }
+  ]
+}

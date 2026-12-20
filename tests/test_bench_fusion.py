@@ -27,7 +27,7 @@ def test_bench_fusion_does_not_bypass_disabled_or_occluded(monkeypatch):
         calls.append(box)
         return '曹操',.54,.52,.1
     monkeypatch.setattr(b.bench_left_atlas,'candidate',raw)
-    r=b.identify_pil(bench,use_derived_templates=False)['cards']
+    r=b.identify_pil(bench)['cards']
     assert r[0]['name']=='曹操' and r[0]['fusion_scores']['sum']==1.03
     assert r[1]['name']=='未识别' and r[1]['disabled']
     assert calls==[(620,1136,743,1280)]

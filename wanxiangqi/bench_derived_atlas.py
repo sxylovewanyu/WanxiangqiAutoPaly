@@ -14,18 +14,23 @@ ART_MIN, ART_MARGIN = .70, .08
 
 
 @lru_cache(maxsize=4)
-def bank(root, text_canvas, abin_vec):
+def template_rows(root):
+    """Return only initialized, version-pinned assets for the main bench bank."""
     base = Path(root) / BANK_DIR
     try:
         manifest = json.loads((base/'manifest.json').read_text(encoding='utf-8'))
     except FileNotFoundError:
-        return (), None, ()
+        return ()
     if (manifest.get('dataset'),manifest.get('scene')) != ('s2-live-20261210','备战席位'):
         raise ValueError('unexpected derived-bench template bank')
+    return tuple(row for row in manifest['items'] if row['state']=='已初始化')
+
+
+@lru_cache(maxsize=4)
+def bank(root, text_canvas, abin_vec):
+    base = Path(root) / BANK_DIR
     rows, titles, feat = [], [], [[], []]
-    for row in manifest['items']:
-        if row['state'] != '已初始化':
-            continue
+    for row in template_rows(root):
         with Image.open(base/row['title']) as strip:
             canvas = text_canvas(strip)
         if canvas is None:

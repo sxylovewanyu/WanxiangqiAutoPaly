@@ -68,17 +68,78 @@ def bank(root, profile=LEGACY):
         for features, (x0, y0, x1, y1) in zip(bands, regions):
             features.append(_feature(image.crop((round(x0*404), round(y0*376),
                                                  round(x1*404), round(y1*376)))))
+    if profile == HALF:
+        from wanxiangqi import bench_derived_atlas
+        for row in bench_derived_atlas.template_rows(root):
+            with Image.open(root / bench_derived_atlas.BANK_DIR / row['art']) as src:
+                image = src.convert('RGB')
+            w, h = image.size
+            mid = round(h * 70 / 141)
+            names.append(row['name'])
+            bands[0].append(_feature(image.crop((0, 0, w, mid))))
+            bands[1].append(_feature(image.crop((0, mid, w, h))))
+        from wanxiangqi import bench_skill_atlas
+        for row in bench_skill_atlas.hand_templates(root):
+            path = root / bench_skill_atlas.HAND_TEMPLATE_PROFILE / row['art']
+            with Image.open(path) as src:
+                image = src.convert('RGB')
+            if image.size != (202,141):
+                raise ValueError('unexpected bench skill art size')
+            names.append(row['name'])
+            bands[0].append(_feature(image.crop((0,0,202,70))))
+            bands[1].append(_feature(image.crop((0,70,202,141))))
     return tuple(names), tuple(_unit(np.asarray(features)) for features in bands if features)
+
+
+AWAKENED_KIND = '觉醒卡上2-3'
+AWAKENED_METHOD = '觉醒双区卡图'
+
+
+@lru_cache(maxsize=2)
+def awakened_bank(root):
+    """Real S2 awakened hero variants, separate from ordinary art scores."""
+    root = Path(root)
+    manifest = json.loads((root / 'manifest.json').read_text(encoding='utf-8'))
+    names, bands = [], [[], []]
+    for key in manifest['scenes']['备战席位']:
+        row = manifest['templates'][key]
+        if (row['kind'] != AWAKENED_KIND or row['category'] != '英雄牌'
+                or row.get('dataset_id') != 's2-live-20261210'
+                or row.get('source_field') != 'awakeImage'):
+            continue
+        with Image.open(root / manifest['assets'][row['asset']]['path']) as src:
+            if src.size != (404,376):
+                continue
+            image = src.convert('RGB')
+        names.append(row['name'])
+        for features, (x0,y0,x1,y1) in zip(bands, _bands(HALF)):
+            features.append(_feature(image.crop((round(x0*404),round(y0*376),
+                                                 round(x1*404),round(y1*376)))))
+    return tuple(names), tuple(_unit(np.asarray(x)) for x in bands if x)
+
+
+def awakened_match(image, box, full_width, root):
+    names, matrices = awakened_bank(root)
+    hit = _candidate(image, box, full_width, names, matrices, HALF)
+    if hit is None:
+        return None
+    name, average, weakest, margin = hit
+    if average >= .88 and weakest >= .80 and margin >= .075:
+        return name, average
+    return None
 
 
 def candidate(image, box, full_width, root, profile=LEGACY):
     """Return the highest combined score for a single card across both zones."""
+    return _candidate(image, box, full_width, *bank(root, profile), profile)
+
+
+def _candidate(image, box, full_width, names, matrices, profile):
     x0, y0, x1, y1 = box
     fw, h = full_width, y1-y0
     min_width = _CENTER_BOXES[profile][2]/404 if profile in _CENTER_BOXES else .34
     if fw <= 0 or not .64 <= h/fw <= 1.5 or x1-x0 < round(min_width*fw):
         return None
-    names, matrices = bank(root, profile)
     if not names:
         return None
     vectors = _unit(np.asarray([

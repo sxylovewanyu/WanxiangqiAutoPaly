@@ -29,7 +29,7 @@ except ImportError:
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT))
-from wanxiangqi import bench_derived_atlas, bench_geometry, bench_left_atlas, bench_skill_atlas
+from wanxiangqi import bench_derived_atlas, bench_equipment_atlas, bench_geometry, bench_left_atlas, bench_skill_atlas
 import wanxiangqi_special_cards as special
 from tools.bench_dense_names import accepts_primary_name, high_title_score
 
@@ -164,14 +164,23 @@ def bench_templates():
                         templates.append((r['name'],'卡名',path))
     except (OSError,ValueError,KeyError):
         pass
+    base = TEMPLATE_DIR / bench_derived_atlas.BANK_DIR
+    templates.extend((r['name'], '卡名', base / r['title'])
+                     for r in bench_derived_atlas.template_rows(TEMPLATE_DIR))
+    skill_base = TEMPLATE_DIR / bench_skill_atlas.HAND_TEMPLATE_PROFILE
+    templates.extend((r['name'], '卡名', skill_base / r['title'])
+                     for r in bench_skill_atlas.hand_templates(TEMPLATE_DIR))
     return templates
 
 
 @lru_cache(maxsize=1)
 def name_mat():
     rows, names = [], []
+    skill_base = TEMPLATE_DIR / bench_skill_atlas.HAND_TEMPLATE_PROFILE
+    live_skill_titles = {skill_base / r['title']
+                         for r in bench_skill_atlas.hand_templates(TEMPLATE_DIR)}
     for name, kind, path in bench_templates():
-        if kind != '卡名' or (len(name)>=6 and '·' in name):
+        if kind != '卡名' or (len(name)>=6 and '·' in name and path not in live_skill_titles):
             # Pale backgrounds on full S2 hero epithets can look like text
             # after stretching. Keep the official crop in the dense/visual
             # banks, but do not accept it from flattened title alone.
@@ -317,6 +326,16 @@ _FALLBACK_WORKERS = ThreadPoolExecutor(max_workers=4)
 
 
 
+def _dense_warm_widths():
+    # Derive dimensions on the same proportional 2048-wide grid used by
+    # recognition. Compression keeps the visible prefix, never stretches it.
+    widths = {name_box(r-l, 139)[2] - NAME_X0
+              for skill in (False,True) for count in range(13,18)
+              for l,r in boxes_for(skill,count)}
+    # The 15-card pitch can round in either direction after ROI localization.
+    return tuple(sorted(widths | set(range(76,80))))
+
+
 def warm_reference_data(shared_recognizer=None):
     """Warm stable template banks off the round's critical path."""
     global _RECOG
@@ -326,14 +345,12 @@ def warm_reference_data(shared_recognizer=None):
                 _RECOG = shared_recognizer
     name_mat()
     bench_left_atlas.bank(TEMPLATE_DIR, bench_left_atlas.HALF)
-    bench_derived_atlas.bank(TEMPLATE_DIR, text_canvas, abin_vec)
+    bench_left_atlas.awakened_bank(TEMPLATE_DIR)
     _special_bench_bank()
     bench_skill_atlas.bank()
+    bench_skill_atlas.display_bank()
     from tools import bench_dense_names
-    widths = {name_box(r-l, 139)[2]-NAME_X0
-              for skill in (False,True) for count in (13,14)
-              for l,r in boxes_for(skill,count)}
-    bench_dense_names.warm(bench_templates, widths)
+    bench_dense_names.warm(bench_templates, _dense_warm_widths())
 
 def card_fit_many(cards):
     """Legacy offline/reference tool only; not used by live bench recognition."""
@@ -542,9 +559,17 @@ def _low_gap_recheck(im, strip, first, rect, alternatives, display_ratio, art_pr
     return None
 
 
+def _record_read_only_skill(item, hit, method):
+    score, row = hit
+    item.update(name=row['name'], score=round(score, 3), method=method, disabled=True,
+                special_card={'key':row['key'], 'raw_id':row['raw_id'],
+                              'kind':'player_skill_identity', 'player_id':row['player_id'],
+                              'stage':'bench_display_only', 'auto_action_verified':False})
+
+
 def identify_pil(im, image_name='', *, action_epoch=None, board_confirmed=False,
                  use_left_templates=True, left_profile=bench_left_atlas.HALF,
-                 use_derived_templates=True, use_name_art_fusion=True,
+                 use_name_art_fusion=True,
                  allow_full_width_recheck=True, use_low_gap_recheck=True,
                  use_band_sum_recheck=True, use_bench_roi_resize=True):
     """在输入帧上定位，原图坐标归一化后供现有识别和棋盘读取使用。"""
@@ -556,7 +581,7 @@ def identify_pil(im, image_name='', *, action_epoch=None, board_confirmed=False,
     key = None
     if action_epoch is not None:
         # 新几何会检查放大手牌；旧缓存从 .88 开始会漏掉这些牌顶。
-        key = (action_epoch, board_confirmed, use_left_templates, left_profile, use_derived_templates, use_name_art_fusion, allow_full_width_recheck, use_low_gap_recheck, use_band_sum_recheck, use_bench_roi_resize, im.size,
+        key = (action_epoch, board_confirmed, use_left_templates, left_profile, use_name_art_fusion, allow_full_width_recheck, use_low_gap_recheck, use_band_sum_recheck, use_bench_roi_resize, im.size,
                im.crop((0, int(height * .785), width, height)).tobytes())
         cached = _LAST_BENCH
         if cached is not None and cached[0] == key:
@@ -713,14 +738,14 @@ def identify_pil(im, image_name='', *, action_epoch=None, board_confirmed=False,
     left_full = detected[0].get('display_ratio',0)>=.91
     if left_full and (skill or separate) and not out[0].get('occluded') and (
             out[0]['name']=='未识别' or out[0]['method'] in ('名条','可见名条','可见名条双判')):
-        hit=bench_skill_atlas.identify(source_image.crop(detected[0]['bbox']))
+        skill_crop = source_image.crop(detected[0]['bbox'])
+        hit = bench_skill_atlas.identify(skill_crop)
+        method = '棋手特技图标'
+        if hit is None and detected[0]['kind'] == 'secret' and out[0]['name'] == '未识别':
+            hit = bench_skill_atlas.identify_display(skill_crop)
+            method = '棋手特技实机模板'
         if hit:
-            score,row=hit
-            out[0].update(name=row['name'],score=round(score,3),method='棋手特技图标',
-                          disabled=True,special_card={
-                              'key':row['key'],'raw_id':row['raw_id'],'kind':'player_skill_identity',
-                              'player_id':row['player_id'],'stage':'bench_display_only',
-                              'auto_action_verified':False})
+            _record_read_only_skill(out[0], hit, method)
 
     for item, box in zip(out, boxes):
         if item.get('occluded'):
@@ -743,18 +768,6 @@ def identify_pil(im, image_name='', *, action_epoch=None, board_confirmed=False,
                 row = special.exact(name, 'bench')
                 item.update(name=name, score=round(score, 3), method=bench_left_atlas.method(left_profile),
                             special_card=special.public_meta(row) if row else None)
-    if use_derived_templates:
-        for index, (item, shape) in enumerate(zip(out, detected)):
-            if (item['name'] != '未识别' or item.get('disabled')
-                    or item['geometry_kind'] != 'normal' or item['index'] in conflicting):
-                continue
-            hit = bench_derived_atlas.match(source_image, shape['bbox'], item['full_width_px'],
-                                           strips[index], TEMPLATE_DIR, text_canvas, abin_vec)
-            if hit:
-                name, score = hit
-                row = special.exact(name, 'bench')
-                item.update(name=name, score=round(score,3), method=bench_derived_atlas.METHOD,
-                            special_card=special.public_meta(row) if row else None)
     # Fuse only after the independent readers declined. Keep scene/geometry,
     # disabled/occluded slots, special conflicts, and width rules unchanged.
     if use_name_art_fusion:
@@ -774,14 +787,6 @@ def identify_pil(im, image_name='', *, action_epoch=None, board_confirmed=False,
                         total=same_name_fusion(title[0],title[1],art[0],art[1])
                         if total is not None:
                             picks.append((title[0],total,title[1],art[1],'普通'))
-            if use_derived_templates:
-                q=bench_derived_atlas.evidence(source_image,shape['bbox'],item['full_width_px'],
-                                               strips[index],TEMPLATE_DIR,text_canvas,abin_vec,weak=True)
-                if q:
-                    name,title_score,art_score,*_=q
-                    total=same_name_fusion(name,title_score,name,art_score)
-                    if total is not None:
-                        picks.append((name,total,title_score,art_score,'派生'))
             if not picks or len({p[0] for p in picks})!=1:
                 continue
             name,total,title_score,art_score,route=max(picks,key=lambda p:p[1])
@@ -825,14 +830,6 @@ def identify_pil(im, image_name='', *, action_epoch=None, board_confirmed=False,
                     name, mean, _, margin = art
                     if bench_left_atlas.passes_band_sum(mean, margin, bench_left_atlas.MIN_MARGIN):
                         picks.append((name, mean))
-            if use_derived_templates:
-                hit = bench_derived_atlas.evidence(
-                    source_image, shape['bbox'], item['full_width_px'],
-                    strips[index], TEMPLATE_DIR, text_canvas, abin_vec)
-                if hit:
-                    name, _, mean, _, _, margin = hit
-                    if bench_left_atlas.passes_band_sum(mean, margin, bench_derived_atlas.ART_MARGIN):
-                        picks.append((name, mean))
             if not picks or len({p[0] for p in picks}) != 1:
                 continue
             name, mean = max(picks, key=lambda p: p[1])
@@ -864,6 +861,70 @@ def identify_pil(im, image_name='', *, action_epoch=None, board_confirmed=False,
             row = special.exact(name, 'bench')
             out[i].update(name=name, score=round(score, 3), method='备用名条',
                           special_card=special.public_meta(row) if row else None)
+    # A gold awakened portrait is a distinct template. Only supplement
+    # unresolved normal slots; never replace an already recognized card.
+    if use_left_templates:
+        for item, shape in zip(out, detected):
+            if (item['name'] != '未识别' or item['geometry_kind'] != 'normal'
+                    or item.get('disabled') or item.get('occluded')
+                    or item['index'] in conflicting):
+                continue
+            hit = bench_left_atlas.awakened_match(
+                source_image, shape['bbox'], shape['full_width_px'], TEMPLATE_DIR)
+            if hit:
+                name, score = hit
+                item.update(name=name, score=round(score,3),
+                            method=bench_left_atlas.AWAKENED_METHOD, awakened=True)
+    if use_left_templates:
+        for item, shape in zip(out, detected):
+            if (item['name'] != '未识别' or item['geometry_kind'] != 'normal'
+                    or item.get('disabled') or item.get('occluded')
+                    or item['index'] in conflicting):
+                continue
+            equipment = bench_equipment_atlas.match(
+                source_image, shape['bbox'], shape['full_width_px'], TEMPLATE_DIR)
+            if equipment:
+                name, score = equipment
+                row = special.exact(name, 'bench')
+                item.update(name=name, score=round(score,3), method=bench_equipment_atlas.METHOD,
+                            special_card=special.public_meta(row) if row else None)
+    # Ordinary hand slots may carry the same visible skill face. Match it
+    # only after all ordinary readers declined, without altering actions.
+    for item, shape in zip(out, detected):
+        if (item['name'] != '未识别' or item['geometry_kind'] != 'normal'
+                or item.get('disabled') or item.get('occluded')
+                or item['index'] in conflicting or item['display_ratio'] < .90):
+            continue
+        hit = bench_skill_atlas.identify_display(source_image.crop(shape['bbox']))
+        if hit is not None:
+            _record_read_only_skill(item, hit, '手牌特技实机模板')
+    # A match through the ordinary banks is not proof a special card is
+    # actionable. Do not change any independently verified special route.
+    read_only = {r['name']: r for r in bench_skill_atlas.hand_templates(TEMPLATE_DIR)}
+    deer_variants = {name for name in read_only if name.startswith('神奇小鹿·')}
+    for item, shape in zip(out, detected):
+        if item['name'] in deer_variants and item['method'] != '实机名条+卡图':
+            # A clipped common prefix can score >.90 for the wrong suffix.
+            # The visual variants have different art, so use the same
+            # ordinary half-card score/margin gate to resolve the variant.
+            art = bench_left_atlas.match(source_image, shape['bbox'], shape['full_width_px'],
+                                         TEMPLATE_DIR, bench_left_atlas.HALF)
+            if art is None or art[0] not in deer_variants:
+                item.update(name='未识别', method='无', special_card=None)
+                item.pop('fusion_scores', None)
+                continue
+            if item['name'] != art[0]:
+                item.update(name=art[0], score=round(art[1],3), method='小鹿卡图复核',
+                            special_card=None)
+                item.pop('fusion_scores', None)
+        row = read_only.get(item['name'])
+        if row and item['method'] != '实机名条+卡图' and not item.get('disabled'):
+            item['disabled'] = True
+            item['special_card'] = {**(item['special_card'] or {}),
+                                    'key': row['key'], 'raw_id': row['raw_id'],
+                                    'player_id': row['player_id'],
+                                    'stage': 'bench_display_only',
+                                    'auto_action_verified': False}
     meta = {'image': str(image_name), 'slot_count': n, 'skill_present': skill, 'cards': out,
             'geometry_state': geometry_state}
     if recog_log is not None:
