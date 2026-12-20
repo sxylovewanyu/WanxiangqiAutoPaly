@@ -8799,7 +8799,7 @@ class Player:
         self._block("锦囊选择框", HERO_CHOICE_BLOCK_SECONDS)
         return True
 
-    def _fill_open_seat(self, frame: Frame, cards: list[dict[str, Any]]) -> bool:
+    def _fill_open_seat(self, frame: Frame, cards: list[dict[str, Any]], *, bench_snapshot=None) -> bool:
         """有空位就优先上现成的阵容英雄，不等到残血才补。"""
         if getattr(self, "_waiting_battle", False) or not (
             getattr(frame, "visual_vote", {}).get("board_context", {}).get("confirmed")
