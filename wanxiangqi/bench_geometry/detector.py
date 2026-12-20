@@ -9,6 +9,7 @@ from .row_recovery import BenchEvidence
 from .badge_recovery import recover_badge_layout
 
 W,H=1024,640
+ROI_FIRST_ROW = 500  # above enlarged layouts, badges, and raised-card checks
 NORMAL_FULL_WIDTH=77.5
 SECRET_FULL_WIDTH=75.5
 @dataclass(frozen=True)
@@ -26,7 +27,7 @@ class Card:
 def blur(a,k=5):
     return np.convolve(a,np.ones(k)/k,'same')
 
-def canon(im,viewport):
+def _viewport_bounds(im, viewport):
     if viewport is None:
         w,h=im.size
         if not 1.53 <= w/h <= 1.65:
@@ -35,7 +36,34 @@ def canon(im,viewport):
     x,y,w,h=map(int,viewport)
     if min(x,y)<0 or x+w>im.width or y+h>im.height or min(w,h)<64:
         raise ValueError("viewport 超出原图")
-    return np.asarray(im.convert("RGB").crop((x,y,x+w,y+h)).resize((W,H),Image.Resampling.BILINEAR),np.float32),(x,y,w,h)
+    return x, y, w, h
+
+
+def canon(im, viewport):
+    x, y, w, h = _viewport_bounds(im, viewport)
+    rgb = im.convert("RGB").crop((x, y, x+w, y+h))
+    return np.asarray(rgb.resize((W, H), Image.Resampling.BILINEAR), np.float32), (x, y, w, h)
+
+
+def _canon_bench_roi(im, viewport):
+    x, y, width, height = _viewport_bounds(im, viewport)
+    if im.mode != "RGB":
+        im = im.convert("RGB")
+    top = ROI_FIRST_ROW
+    y0 = top * height / H
+    # Bilinear needs source rows outside the nominal output interval.
+    source_top = max(0, int(y0 - max(1., height / H) - 3))
+    src = im.crop((x, y + source_top, x + width, y + height))
+    filt = Image.Resampling.BILINEAR
+    if width != W:
+        src = src.resize((W, height - source_top), filt)
+    sub = src.resize((W, H - top), filt,
+                     box=(0, y0 - source_top, W, height - source_top))
+    # Keep canonical row numbers for every downstream geometry check.
+    out = np.zeros((H, W, 3), dtype=np.float32)
+    out[top:] = np.asarray(sub, np.float32)
+    return out, (x, y, width, height)
+
 
 def layout(n,skill):
     """Geometric prior only. All boxes must still pass visual evidence."""
@@ -646,8 +674,8 @@ def _scaled_secret_similarity(a, l, r, y, scale):
     return float((_templates() @ (g/max(.001, np.linalg.norm(g)))).max())
 
 
-def detect(im, viewport=None, *, board_confirmed=False):
-    a, vp = canon(im, viewport)
+def detect(im, viewport=None, *, board_confirmed=False, use_roi_resize=False):
+    a, vp = (_canon_bench_roi if use_roi_resize else canon)(im, viewport)
     primary = _primary_detect(a, vp, board_confirmed)
     if primary["state"] == "empty":
         return primary
@@ -662,7 +690,17 @@ def detect(im, viewport=None, *, board_confirmed=False):
                                      _scaled_secret_similarity)
     if recovered is None:
         return primary
-    y, boxes, secret, scale = recovered
+    y, boxes, secret, scale = recovered[:4]
+    occluded_from = recovered[4] if len(recovered)==5 else None
+    if not boxes:
+        return dict(state="partial", normal_count=None, has_secret=None, cards=[],
+                    reason="密集牌排的可见间距与原卡框冲突，末端边界未确认")
     secret = bool(secret)
-    return _publish(boxes, y, H, secret, len(boxes)-int(secret), vp,
-                    layout_scale=scale, evidence="badge_and_physical_edges")
+    result=_publish(boxes, y, H, secret, len(boxes)-int(secret), vp,
+                    layout_scale=scale,
+                    evidence="visible_footer_rails" if occluded_from is not None else "badge_and_physical_edges")
+    if occluded_from is not None:
+        for card,(l,_) in zip(result["cards"],boxes):
+            if l>=occluded_from:
+                card["occluded"]=True
+    return result

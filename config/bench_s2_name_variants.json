@@ -1,0 +1,17 @@
+{
+  "dataset_id": "s2-live-20261210",
+  "variants": [
+    {
+      "name": "曹操",
+      "category": "英雄牌",
+      "card_id": "1281",
+      "asset": "199a028d4b28d526eb4394ff95677f907d5b27ba964e21033f4f2bcbf3589c86"
+    },
+    {
+      "name": "鼓舞之戒",
+      "category": "装备牌",
+      "card_id": "641006",
+      "asset": "1c2a0bfc37582f5710416e68190f9e5141fbe1ce72c192f2180f763f22afef43"
+    }
+  ]
+}

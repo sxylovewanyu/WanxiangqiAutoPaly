@@ -2,12 +2,13 @@
 """备战席单图全链识别管线
 输入一张游戏区域图：
   1) 在原图检测每张卡的可见边界与牌名区域，不均分槽位。
-  2) 使用现有名条、专项卡、密集名条和卡面识别对检测到的卡片命名。
+  2) 普通卡仅使用名条和左侧牌面模板；独立特技及禁用标记另行处理。
   3) 无可靠边界返回未确认，不对推测位置进行名称识别。
 输出包括 geometry_state、原图宽度比例、卡框与牌名框的归一化坐标。
 用法：python3 tools/bench_identify.py <图片> [--out out.json]
 """
 import sys, json, argparse, time
+from math import isfinite
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
@@ -28,9 +29,9 @@ except ImportError:
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT))
-from wanxiangqi import bench_geometry
+from wanxiangqi import bench_derived_atlas, bench_geometry, bench_left_atlas, bench_skill_atlas
 import wanxiangqi_special_cards as special
-import wanxiangqi_card_hash as card_hash
+from tools.bench_dense_names import accepts_primary_name, high_title_score
 
 W, H = 2048, 1281
 SKILL_BOX, SKILL_GAP, PEEK, FULL = 151, 33, 148, 155
@@ -148,24 +149,49 @@ def bench_templates():
     manifest = json.loads((TEMPLATE_DIR / 'manifest.json').read_text(encoding='utf-8'))
     if manifest['schema_version'] != 2:
         raise ValueError('备战席识别模板需要 v2 索引')
-    return [
-        (entry['name'], entry['kind'], TEMPLATE_DIR / manifest['assets'][entry['asset']]['path'])
-        for key in manifest['scenes']['备战席位']
-        for entry in (manifest['templates'][key],)
-    ]
+    entries = [manifest['templates'][key] for key in manifest['scenes']['备战席位']]
+    templates = [(r['name'], r['kind'], TEMPLATE_DIR / manifest['assets'][r['asset']]['path'])
+                 for r in entries if r['kind']!='上部左1-3']
+    active = {(r['category'],r['card_id'],r['name']) for r in entries
+              if r['kind']=='卡名' and r.get('dataset_id')=='s2-live-20261210'}
+    try:
+        extra=json.loads((PROJECT/'config/bench_s2_name_variants.json').read_text())
+        if extra['dataset_id']=='s2-live-20261210':
+            for r in extra['variants']:
+                if (r['category'],r['card_id'],r['name']) in active:
+                    path=TEMPLATE_DIR/manifest['assets'][r['asset']]['path']
+                    if path.is_file():
+                        templates.append((r['name'],'卡名',path))
+    except (OSError,ValueError,KeyError):
+        pass
+    return templates
 
 
 @lru_cache(maxsize=1)
 def name_mat():
     rows, names = [], []
     for name, kind, path in bench_templates():
-        if kind != '卡名':
+        if kind != '卡名' or (len(name)>=6 and '·' in name):
+            # Pale backgrounds on full S2 hero epithets can look like text
+            # after stretching. Keep the official crop in the dense/visual
+            # banks, but do not accept it from flattened title alone.
             continue
         with Image.open(path) as image:
             canvas = text_canvas(image)
         if canvas is not None:
             rows.append(abin_vec(canvas))
             names.append(name)
+    # Available real-game title strips can improve the ordinary effect name
+    # bank, but their paired artwork must not introduce a third route.
+    for row in special.records():
+        if row["stage"] != "shop_effect":
+            continue
+        for ref in row.get("bench", ()):
+            with Image.open(special.ROOT / ref["title"]) as image:
+                canvas = text_canvas(image)
+            if canvas is not None:
+                rows.append(abin_vec(canvas))
+                names.append(row["name"])
     # 实机复印机的名条与安琪拉近似，旧图鉴只有超级复印机。
     copier = PROJECT / "config/state_templates/bench_copier.png"
     if copier.is_file():
@@ -187,6 +213,11 @@ def _confident_name(match):
     return bool(name and score >= NAME_TH and score - runner >= NAME_MARGIN)
 
 
+def _primary_name_confident(match):
+    name, score, runner = match
+    return bool(name and accepts_primary_name(score, score - runner, NAME_TH, NAME_MARGIN))
+
+
 def name_fit_many(strips):
     matches = [(None, 0.0, 0.0)] * len(strips)
     usable = []
@@ -205,18 +236,16 @@ def name_fit_many(strips):
 
 @lru_cache(maxsize=1)
 def _special_bench_bank():
-    return special.bench_bank(text_canvas, abin_vec)
+    return special.bench_bank(text_canvas, abin_vec, stages=("bench_card",))
 
 
 def _special_bench_match(im, boxes, alt_boxes, strips, name_matches, skill):
     """Supplement weak legacy slots; keep strong unrelated cards unchanged."""
-    needed = {}
     strong = {}
-    name_hints = {}
     collision = {"古币", "破损古币", "精致古币", "古币多多", "镜像", "无穷镜像", "万镜"}
     for i, (box, alt_box, strip, match) in enumerate(zip(boxes,alt_boxes,strips,name_matches)):
         is_special_slot = skill and i == 0
-        legacy_name,legacy_score,_ = match
+        legacy_name,_,_ = match
         # The dedicated skill slot is not proof of any particular chessmaster.
         if not is_special_slot and _confident_name(match) and legacy_name not in collision:
             continue
@@ -226,34 +255,10 @@ def _special_bench_match(im, boxes, alt_boxes, strips, name_matches, skill):
         alt=im.crop(alt_box)
         if alt.width<=0 or alt.height<=0:continue
         picks=special.bench_scores(card,(strip,alt),_special_bench_bank(),text_canvas,abin_vec)
-        if not picks:
-            if is_special_slot or not _confident_name(match):
-                needed[i]=alt
-                name_hints[i]={}
-            continue
-        r, score, art_score, method=picks[0]
-        if method=="实机名条+卡图" and (r["name"]!="无穷镜像" or is_special_slot):
-            strong[i]=(r,score,method)
-            continue
-        if is_special_slot or (not _confident_name(match) and score>=.62) or (
-            legacy_name in collision and r["name"]!=legacy_name and score>=max(.72,legacy_score+.035)
-        ):
-            needed[i]=alt
-            name_hints[i]={q[0]["key"]:q[1] for q in picks}
-    if needed:
-        import wanxiangqi_actions as wa
-        try:
-            verified=special.localized_ocr(dict(list(needed.items())[:5]),wa.read_visible_texts)
-        except (OSError,ValueError,KeyError,RuntimeError):
-            verified={}
-        for i,row in verified.items():
-            has_real_reference = bool(row["bench"])
-            if (row["key"] in name_hints[i] or has_real_reference
-                    or row.get("exact_live_ocr_only")
-                    or (skill and i==0 and row.get("player_id"))):
-                if row["name"] == "无穷镜像" and not (skill and i==0):
-                    continue
-                strong[i]=(row, max(.80,name_hints[i].get(row["key"],0)), "专项精确OCR")
+        if picks:
+            row, score, _, method = picks[0]
+            if method == "实机名条+卡图" and (row["name"] != "无穷镜像" or is_special_slot):
+                strong[i] = (row, score, method)
     return strong
 
 
@@ -320,25 +325,18 @@ def warm_reference_data(shared_recognizer=None):
             if _RECOG is None:
                 _RECOG = shared_recognizer
     name_mat()
+    bench_left_atlas.bank(TEMPLATE_DIR, bench_left_atlas.HALF)
+    bench_derived_atlas.bank(TEMPLATE_DIR, text_canvas, abin_vec)
     _special_bench_bank()
-    card_hash.warm()
+    bench_skill_atlas.bank()
     from tools import bench_dense_names
     widths = {name_box(r-l, 139)[2]-NAME_X0
               for skill in (False,True) for count in (13,14)
               for l,r in boxes_for(skill,count)}
     bench_dense_names.warm(bench_templates, widths)
-    for width in (FULL, PEEK, SKILL_BOX):
-        _art_mat(width)
-    import wanxiangqi_art as art
-    # 模板匹配失败才会走图鉴和装备回退，却最容易把首张帧卡住。
-    art._atlas(include_talent=True)
-    art._awakened_atlas()
-    art._equipment_icons()
-    with _SIFT_LOCK:
-        # 后台等待同一个 SIFT 实例加载完；不让备战线程首次重建。
-        rec()._ensure_sift()
 
 def card_fit_many(cards):
+    """Legacy offline/reference tool only; not used by live bench recognition."""
     matches = [None] * len(cards)
     pending = {}
     for i, card in enumerate(cards):
@@ -401,7 +399,7 @@ def _compat_card_fit(card_img):
     try:
         import wanxiangqi_art as art
         art_img = art.card_art(card_img, {'xywh': [0, 0, 1, 1]}, window=art.BENCH_ART_WINDOW)
-        m = art.match_art(art_img, include_talent=True)
+        m = art.match_art(art_img, include_talent=True, bench_only=True)
         score = float(m.get('score') or 0)
         name = m.get('name')
         if (m.get('kind') == '装备牌') or not name:
@@ -475,7 +473,80 @@ def _matcher_title_boxes(boxes, detected_titles, skill):
     return inside(result), inside(alternatives)
 
 
-def identify_pil(im, image_name='', *, action_epoch=None, board_confirmed=False):
+def same_name_fusion(title_name, title_score, art_name, art_score):
+    """Two first choices for the same canonical card; never use runner-up votes."""
+    if not title_name or title_name != art_name:
+        return None
+    if not all(isfinite(s) and 0. < s <= 1.00001 for s in (title_score, art_score)):
+        return None
+    total = min(1.,title_score) + min(1.,art_score)
+    return total if total > 1.0 else None
+
+
+def _low_name_gap(match):
+    name, score, runner = match
+    return bool(name and score >= NAME_TH and score - runner < NAME_MARGIN)
+
+
+@lru_cache(maxsize=1)
+def _voucher_digit_bank():
+    matrix, names = name_mat()
+    # text_canvas stretches the title into a 300px band with a 27px inset.
+    # The leftmost 75 columns favor the voucher digit over its shared suffix.
+    rows = [i for i, n in enumerate(names)
+            if n[:1] in ('1', '2', '3', '4', '5') and n[1:] == '阶英雄兑换券']
+    selected = matrix[rows].reshape(len(rows), 53, 355)[:, :, :75].reshape(len(rows), 53 * 75)
+    norm = np.linalg.norm(selected, axis=1, keepdims=True)
+    return selected / np.maximum(norm, 1e-6), [names[i] for i in rows]
+
+
+def _voucher_digit_recheck(strip, first, display_ratio):
+    name, score, _ = first
+    if not name.endswith('阶英雄兑换券') or score < .90 or display_ratio < .85:
+        return None
+    templates, names = _voucher_digit_bank()
+    canvas = text_canvas(strip)
+    if len(set(names)) < 2 or canvas is None:
+        return None
+    query = abin_vec(canvas).reshape(53, 355)[:, :75].ravel()
+    norm = np.linalg.norm(query)
+    if norm <= 1e-6:
+        return None
+    best, score, runner = _rank(templates @ (query / norm), names)
+    if best == name and score >= .90 and score - runner >= .05:
+        return name, score
+    return None
+
+
+def _low_gap_recheck(im, strip, first, rect, alternatives, display_ratio, art_probe):
+    if not _low_name_gap(first):
+        return None
+    digit = _voucher_digit_recheck(strip, first, display_ratio)
+    if digit:
+        return (*digit, '低分差补测·阶数')
+    fresh_boxes = tuple(dict.fromkeys(box for box in alternatives if box != rect))
+    if not fresh_boxes:
+        return None
+    # A strong alternate title can correct the original first choice, but
+    # only a separately matched card image can confirm that switch.
+    matches = [m for m in name_fit_many([im.crop(box) for box in fresh_boxes])
+               if _confident_name(m) and m[1] >= .85]
+    if len({m[0] for m in matches}) != 1:
+        return None
+    name, score, _ = max(matches, key=lambda m: m[1])
+    art = art_probe()
+    if (art and art[0] == name and art[1] >= .75 and art[2] >= .60
+            and bench_left_atlas.passes_art_margin(art[1], art[3], .12)
+            and same_name_fusion(name, score, art[0], art[1]) is not None):
+        return name, min(score, art[1]), '低分差补测·名条+牌图'
+    return None
+
+
+def identify_pil(im, image_name='', *, action_epoch=None, board_confirmed=False,
+                 use_left_templates=True, left_profile=bench_left_atlas.HALF,
+                 use_derived_templates=True, use_name_art_fusion=True,
+                 allow_full_width_recheck=True, use_low_gap_recheck=True,
+                 use_band_sum_recheck=True, use_bench_roi_resize=True):
     """在输入帧上定位，原图坐标归一化后供现有识别和棋盘读取使用。"""
     _t0 = time.perf_counter()
     global _LAST_BENCH
@@ -485,7 +556,7 @@ def identify_pil(im, image_name='', *, action_epoch=None, board_confirmed=False)
     key = None
     if action_epoch is not None:
         # 新几何会检查放大手牌；旧缓存从 .88 开始会漏掉这些牌顶。
-        key = (action_epoch, board_confirmed, im.size,
+        key = (action_epoch, board_confirmed, use_left_templates, left_profile, use_derived_templates, use_name_art_fusion, allow_full_width_recheck, use_low_gap_recheck, use_band_sum_recheck, use_bench_roi_resize, im.size,
                im.crop((0, int(height * .785), width, height)).tobytes())
         cached = _LAST_BENCH
         if cached is not None and cached[0] == key:
@@ -495,7 +566,10 @@ def identify_pil(im, image_name='', *, action_epoch=None, board_confirmed=False)
         verdict = {"state": "unconfirmed", "cards": [], "has_secret": None,
                    "reason": "截图不在已校验的游戏区域尺寸或比例内"}
     else:
-        verdict = bench_geometry.detect(im, board_confirmed=board_confirmed)
+        geometry_kwargs = {"board_confirmed": board_confirmed}
+        if use_bench_roi_resize:
+            geometry_kwargs["use_roi_resize"] = True
+        verdict = bench_geometry.detect(im, **geometry_kwargs)
     geometry_state = verdict["state"]
     detected = verdict['cards'] if geometry_state == 'confirmed' else []
     n = len(detected)
@@ -516,12 +590,48 @@ def identify_pil(im, image_name='', *, action_epoch=None, board_confirmed=False)
         return (round(x0 * W / width), round(y0 * H / height),
                 round(x1 * W / width), round(y1 * H / height))
 
-    if im.size != (W, H):
-        im = im.resize((W, H), Image.Resampling.LANCZOS)
+    source_image = im
     boxes = [matcher_box(card['bbox']) for card in detected]
     name_boxes = [matcher_box(card['title_bbox']) for card in detected]
     template_boxes, alt_boxes = _matcher_title_boxes(boxes, name_boxes, skill)
+    if im.size != (W, H):
+        if use_bench_roi_resize:
+            # Keep the old sampling grid and the full source available to
+            # Lanczos; use only the output rows the bench readers can touch.
+            bounds = boxes + name_boxes + template_boxes + alt_boxes
+            top = max(0, min(box[1] for box in bounds) - 4)
+            bottom = min(H, max(box[3] for box in bounds) + 4)
+            if 0 <= top < bottom <= H:
+                # Match the old horizontal-then-vertical pass order, but
+                # retain only the source rows needed by the vertical kernel.
+                y0, y1 = top * height / H, bottom * height / H
+                pad = 3 * max(1., height / H) + 2
+                source_top = max(0, int(y0 - pad))
+                source_bottom = min(height, int(y1 + pad) + 1)
+                im = im.crop((0, source_top, width, source_bottom))
+                if width != W:
+                    im = im.resize((W, source_bottom-source_top),
+                                   Image.Resampling.LANCZOS)
+                im = im.resize((W, bottom-top), Image.Resampling.LANCZOS,
+                               box=(0, y0-source_top, W, y1-source_top))
+                def localize(rects):
+                    return [(l, t-top, r, b-top) for l, t, r, b in rects]
+                boxes, name_boxes, template_boxes, alt_boxes = (
+                    localize(rects) for rects in (boxes, name_boxes, template_boxes, alt_boxes))
+            else:
+                im = im.resize((W, H), Image.Resampling.LANCZOS)
+        else:
+            im = im.resize((W, H), Image.Resampling.LANCZOS)
     strips = [im.crop(box) for box in template_boxes]
+    left_matches = {}
+
+    def left_hit(index):
+        if index not in left_matches:
+            shape = detected[index]
+            left_matches[index] = bench_left_atlas.match(
+                source_image, shape['bbox'], shape['full_width_px'], TEMPLATE_DIR, left_profile)
+        return left_matches[index]
+
     dense = n > 12
     if dense:
         from tools import bench_dense_names
@@ -529,13 +639,22 @@ def identify_pil(im, image_name='', *, action_epoch=None, board_confirmed=False)
                          if not (skill and i==0) else (None,0.0,"无")
                          for i,strip in enumerate(strips)]
         # Confirmed normal names need no legacy art fallback. Preserve the dedicated
-        # secret slot and the existing special-card name+art / exact-OCR paths.
+        # secret slot and the existing special-card name+art matching.
         name_matches = [(name,max(score,.75),0.0) if name else (None,0.0,0.0)
                         for name,score,_ in dense_matches]
     else:
         name_matches = name_fit_many(strips)
+        raw_name_matches = list(name_matches)
+        for i, match in enumerate(name_matches):
+            if not (_primary_name_confident(match) and match[0] in {"庄周","瑶"}):
+                continue
+            # Preserve the collision guard using only the approved left ROI.
+            # A covered slot is rejected without calling a matcher.
+            hit = None if (not use_left_templates or detected[i].get('occluded')
+                           or detected[i]['kind'] != 'normal' or (skill and i == 0)) else left_hit(i)
+            if not hit or hit[0] != match[0]:
+                name_matches[i] = (None, 0., 0.)
     specialized = _special_bench_match(im, boxes, alt_boxes, strips, name_matches, skill)
-    fallback = {}
     conflicting = set()
     out = []
     for i, ((x0, y0, x1, y1), shape, (name, score, score2)) in enumerate(
@@ -543,6 +662,7 @@ def identify_pil(im, image_name='', *, action_epoch=None, board_confirmed=False)
     ):
         special_match = specialized.get(i-1)
         confirmed_skill = skill and i == 1
+        occluded = bool(shape.get('occluded'))
         if dense:
             name, score, dense_method = dense_matches[i-1]
             if special_match and name and special_match[0]["name"] != name:
@@ -552,16 +672,15 @@ def identify_pil(im, image_name='', *, action_epoch=None, board_confirmed=False)
                 name = None
             confident = bool(special_match or name)
         else:
-            confident = bool(special_match) or (not confirmed_skill and _confident_name((name, score, score2)))
+            confident = bool(special_match) or (not confirmed_skill and _primary_name_confident((name, score, score2)))
+        if occluded:
+            special_match = None
+            name,score,confident = None,0.0,False
         if special_match:
             row, score, special_method = special_match
             name = row['name']
-        if crop_archive is not None or not confident:
-            card = im.crop((x0, y0, x1, y1))
-            if crop_archive is not None:
-                crop_archive.save(card, 'b', name)
-            if not confident and not confirmed_skill and not dense:
-                fallback[i - 1] = card
+        if crop_archive is not None:
+            crop_archive.save(im.crop((x0, y0, x1, y1)), 'b', name)
         if not confident:
             name = '未识别'
         method = special_method if special_match else (dense_method if dense else '名条') if confident else '无'
@@ -585,31 +704,166 @@ def identify_pil(im, image_name='', *, action_epoch=None, board_confirmed=False)
             'full_width_px': shape['full_width_px'],
             'display_ratio': shape['display_ratio'],
         })
-    fallback_matches = card_fit_many(list(fallback.values())) if fallback else ()
-    for index, (name, score, method) in zip(fallback, fallback_matches):
-        row = special.exact(name,'bench')
-        out[index].update(name=name, score=round(score, 3), method=method,
-                          special_card=special.public_meta(row) if row else None)
+        if occluded:
+            out[-1].update(method='弹窗遮挡', disabled=True, occluded=True)
+    # Independent left active/passive skill is an identity result only. Do
+    # not feed it to the equipment, hero or playable hand-card strategies.
+    left = boxes[0]
+    separate = len(boxes)>1 and boxes[1][0]-left[2]>=8
+    left_full = detected[0].get('display_ratio',0)>=.91
+    if left_full and (skill or separate) and not out[0].get('occluded') and (
+            out[0]['name']=='未识别' or out[0]['method'] in ('名条','可见名条','可见名条双判')):
+        hit=bench_skill_atlas.identify(source_image.crop(detected[0]['bbox']))
+        if hit:
+            score,row=hit
+            out[0].update(name=row['name'],score=round(score,3),method='棋手特技图标',
+                          disabled=True,special_card={
+                              'key':row['key'],'raw_id':row['raw_id'],'kind':'player_skill_identity',
+                              'player_id':row['player_id'],'stage':'bench_display_only',
+                              'auto_action_verified':False})
+
     for item, box in zip(out, boxes):
+        if item.get('occluded'):
+            continue
         if item["geometry_kind"] != "secret" and _disabled_mirror(im, box):
             row = special.exact("镜像","bench")
             item.update(name="镜像", method="禁用镜像", disabled=True,
                         special_card=special.public_meta(row) if row else None)
-        elif item['index'] not in conflicting and not (skill and item['index'] == 1):
-            hit = None
-            if item['name'] in ('庄周', '未识别') and card_hash.enabled():
-                crop = im.crop(box)
-                # One audited collision is allowed to correct an existing name,
-                # but only from the separate dark-title and portrait bank.
-                audited = card_hash.lookup(crop, 'bench_dark')
-                if audited and audited.name == '万镜':
-                    hit = audited
-                elif item['name'] == '未识别':
-                    hit = card_hash.lookup(crop, 'bench')
-            if hit is not None:
-                row = special.exact(hit.name, 'bench')
-                item.update(name=hit.name, score=round(hit.title_score, 3), method='双区哈希',
+    # Last resort only: never override an existing name or type. In dense
+    # hands use the measured full-card pitch, not a third of visible width.
+    if use_left_templates:
+        for index, item in enumerate(out):
+            if (item['name'] != '未识别' or item.get('disabled')
+                    or item['geometry_kind'] != 'normal' or item['index'] in conflicting
+                    or (not allow_full_width_recheck and item['display_ratio'] >= .90)):
+                continue
+            hit = left_hit(index)
+            if hit:
+                name, score = hit
+                row = special.exact(name, 'bench')
+                item.update(name=name, score=round(score, 3), method=bench_left_atlas.method(left_profile),
                             special_card=special.public_meta(row) if row else None)
+    if use_derived_templates:
+        for index, (item, shape) in enumerate(zip(out, detected)):
+            if (item['name'] != '未识别' or item.get('disabled')
+                    or item['geometry_kind'] != 'normal' or item['index'] in conflicting):
+                continue
+            hit = bench_derived_atlas.match(source_image, shape['bbox'], item['full_width_px'],
+                                           strips[index], TEMPLATE_DIR, text_canvas, abin_vec)
+            if hit:
+                name, score = hit
+                row = special.exact(name, 'bench')
+                item.update(name=name, score=round(score,3), method=bench_derived_atlas.METHOD,
+                            special_card=special.public_meta(row) if row else None)
+    # Fuse only after the independent readers declined. Keep scene/geometry,
+    # disabled/occluded slots, special conflicts, and width rules unchanged.
+    if use_name_art_fusion:
+        for index, (item, shape) in enumerate(zip(out, detected)):
+            if (item['name'] != '未识别' or item.get('disabled')
+                    or item['geometry_kind'] != 'normal' or item['index'] in conflicting
+                    or (skill and index==0)):
+                continue
+            picks = []
+            if use_left_templates and (allow_full_width_recheck or item['display_ratio'] < .90):
+                title = (bench_dense_names._ranks(strips[index],bench_templates,0)
+                         if dense else name_matches[index])
+                if title[0]:
+                    art=bench_left_atlas.candidate(source_image, shape['bbox'],
+                                                  item['full_width_px'],TEMPLATE_DIR,left_profile)
+                    if art:
+                        total=same_name_fusion(title[0],title[1],art[0],art[1])
+                        if total is not None:
+                            picks.append((title[0],total,title[1],art[1],'普通'))
+            if use_derived_templates:
+                q=bench_derived_atlas.evidence(source_image,shape['bbox'],item['full_width_px'],
+                                               strips[index],TEMPLATE_DIR,text_canvas,abin_vec,weak=True)
+                if q:
+                    name,title_score,art_score,*_=q
+                    total=same_name_fusion(name,title_score,name,art_score)
+                    if total is not None:
+                        picks.append((name,total,title_score,art_score,'派生'))
+            if not picks or len({p[0] for p in picks})!=1:
+                continue
+            name,total,title_score,art_score,route=max(picks,key=lambda p:p[1])
+            row=special.exact(name,'bench')
+            item.update(name=name, score=round(total/2,3), method='名条+牌图同名合分',
+                        fusion_scores={'title':round(title_score,4), 'art':round(art_score,4),
+                                       'sum':round(total,4),'bank':route},
+                        special_card=special.public_meta(row) if row else None)
+    if use_low_gap_recheck and use_left_templates:
+        for index, (item, shape) in enumerate(zip(out, detected)):
+            if (item['name'] != '未识别' or item.get('disabled')
+                    or item['geometry_kind'] != 'normal' or item['index'] in conflicting
+                    or (skill and index == 0)):
+                continue
+            first = (bench_dense_names._ranks(strips[index], bench_templates, 0)
+                     if dense else name_matches[index])
+            hit = _low_gap_recheck(
+                im, strips[index], first, template_boxes[index],
+                (alt_boxes[index], name_boxes[index]), item['display_ratio'],
+                lambda: bench_left_atlas.candidate(source_image, shape['bbox'],
+                                                    item['full_width_px'], TEMPLATE_DIR, left_profile))
+            if hit:
+                name, score, method = hit
+                row = special.exact(name, 'bench')
+                item.update(name=name, score=round(score, 3), method=method,
+                            special_card=special.public_meta(row) if row else None)
+    # Last fallback: use the combined score for a single candidate.
+    # Leave previously recognized cards and specialized guards untouched.
+    if use_band_sum_recheck:
+        for index, (item, shape) in enumerate(zip(out, detected)):
+            if (item['name'] != '未识别' or item.get('disabled')
+                    or item['geometry_kind'] != 'normal' or item['index'] in conflicting
+                    or (skill and index == 0)):
+                continue
+            picks = []
+            if (use_left_templates and left_profile == bench_left_atlas.HALF
+                    and (allow_full_width_recheck or item['display_ratio'] < .90)):
+                art = bench_left_atlas.candidate(
+                    source_image, shape['bbox'], item['full_width_px'], TEMPLATE_DIR, left_profile)
+                if art:
+                    name, mean, _, margin = art
+                    if bench_left_atlas.passes_band_sum(mean, margin, bench_left_atlas.MIN_MARGIN):
+                        picks.append((name, mean))
+            if use_derived_templates:
+                hit = bench_derived_atlas.evidence(
+                    source_image, shape['bbox'], item['full_width_px'],
+                    strips[index], TEMPLATE_DIR, text_canvas, abin_vec)
+                if hit:
+                    name, _, mean, _, _, margin = hit
+                    if bench_left_atlas.passes_band_sum(mean, margin, bench_derived_atlas.ART_MARGIN):
+                        picks.append((name, mean))
+            if not picks or len({p[0] for p in picks}) != 1:
+                continue
+            name, mean = max(picks, key=lambda p: p[1])
+            first = (bench_dense_names._ranks(strips[index], bench_templates, 0)
+                     if dense else raw_name_matches[index])
+            if _confident_name(first) and first[0] != name:
+                continue
+            row = special.exact(name, 'bench')
+            item.update(name=name, score=round(mean, 3), method='备战上下区合分',
+                        special_card=special.public_meta(row) if row else None)
+    # Give a genuinely different backup title the same high-score escape
+    # hatch, only after all existing ordinary readers declined the slot.
+    pending = [
+        i for i, item in enumerate(out)
+        if item['name'] == '未识别' and item['geometry_kind'] == 'normal'
+        and not item.get('disabled') and not item.get('occluded')
+        and item['index'] not in conflicting and not (skill and i == 0)
+        and alt_boxes[i] != template_boxes[i]
+    ]
+    if pending:
+        backup_matches = name_fit_many([im.crop(alt_boxes[i]) for i in pending])
+        for i, (name, score, _) in zip(pending, backup_matches):
+            if not name or not high_title_score(score):
+                continue
+            if name in {'庄周', '瑶'}:
+                corroborated = left_hit(i) if use_left_templates else None
+                if not corroborated or corroborated[0] != name:
+                    continue
+            row = special.exact(name, 'bench')
+            out[i].update(name=name, score=round(score, 3), method='备用名条',
+                          special_card=special.public_meta(row) if row else None)
     meta = {'image': str(image_name), 'slot_count': n, 'skill_present': skill, 'cards': out,
             'geometry_state': geometry_state}
     if recog_log is not None:

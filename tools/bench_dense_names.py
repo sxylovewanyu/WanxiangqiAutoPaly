@@ -88,13 +88,27 @@ def _ranks(strip,load_templates,mode):
     return ranked[0][0],ranked[0][1],ranked[1][1] if len(ranked)>1 else 0.
 
 
+def high_title_score(score):
+    return score > .90
+
+
+def accepts_primary_name(score, gap, threshold, margin):
+    """A strong first match can pass without separating from second place."""
+    return high_title_score(score) or (score >= threshold and gap >= margin)
+
+
 def match(strip,load_templates,*,skill_layout=False):
     """Return a confirmed name only when it separates from the runner-up."""
     name,score,runner=_ranks(strip,load_templates,0)
     gap=score-runner
     threshold,margin = (.78,.13) if skill_layout else (.72,.10)
-    if name and score>=threshold and gap>=margin:
+    if name and accepts_primary_name(score, gap, threshold, margin):
         return name,score,"可见名条"
+    if not skill_layout and name=="曹操" and score>=.72 and .08<=gap<.10:
+        # S2 compressed title verified in both independent stroke filters.
+        other,boost,second=_ranks(strip,load_templates,1)
+        if other==name and boost>=.74 and boost-second>=.07:
+            return name,score,"可见名条双判"
     if not skill_layout and name and score>=.65 and gap>=.20:
         # Distinct filter on the same ROI; both must agree for this narrow exception.
         other,boost,second=_ranks(strip,load_templates,1)

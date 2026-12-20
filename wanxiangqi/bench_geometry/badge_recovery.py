@@ -200,6 +200,119 @@ def enlarged(a, template):
     if results:return max(results,key=lambda it:it[0])[1:]
 
 
+def _visible_footer_row(a, y, first, end_hint, pitch, previous_count, detached):
+    """Recover an occluded tail only from observed lower rails, not predicted boxes."""
+    def lower_edges(low, high):
+        stripe=np.abs(np.diff(a[low:high],axis=1)).mean(2)
+        return np.r_[0.,np.minimum(stripe,70).mean(0)],np.r_[0.,(stripe>=10).mean(0)]
+    lower, persist=lower_edges(y+44,y+66)
+    upper, upper_persist=lower_edges(y+8,y+28)
+    ends=np.arange(end_hint-4,end_hint+5)
+    end=int(ends[np.argmax(lower[ends]*persist[ends]-.9*np.abs(ends-end_hint))])
+    if lower[end]<21 or persist[end]<.79:
+        return None
+    count=round((end-78-first)/pitch)+1
+    if not previous_count+1<=count<=16:
+        return None
+    if abs((end-78-first)/(count-1)-pitch)>1.:
+        return None
+    step=(end-78-first)/(count-1)
+    starts=[]
+    occluded_edges=[]
+    for index in range(count):
+        nominal=first+index*step
+        window=np.arange(round(nominal)-4,round(nominal)+5)
+        score=np.minimum(lower[window],46)*persist[window]-1.5*np.abs(window-nominal)
+        x=int(window[np.argmax(score)])
+        if lower[x]<14 or persist[x]<.60:
+            return None
+        starts.append(x)
+        local=np.arange(x-2,x+3)
+        if np.max(upper[local]*upper_persist[local])<10:
+            occluded_edges.append(index)
+    # This path is for a right-side pop-up: the bottom has multiple strong
+    # rails under it while those same rails disappear across upper artwork.
+    if len(occluded_edges)<2 or occluded_edges[0]<count-4:
+        return None
+    gaps=np.diff(starts)
+    if np.max(np.abs(gaps-step))>5 or not 73<=end-starts[-1]<=83:
+        return None
+    first_occluded=starts[occluded_edges[0]-1]
+    return y,[detached]+list(zip(starts,starts[1:]+[end])),False,1.,first_occluded
+
+
+def _dense_detached_passive(a, prior, py, proposal):
+    """Recount a compressed row only with a detached passive and observed rails."""
+    if not proposal or not (564 <= py <= 573) or (prior and len(prior)<9):
+        return None
+    y, _, _, _, starts = proposal
+    if len(starts)<3:
+        return None
+    edge=RowEdges(a,y,640-y)
+    first=starts[0][0]
+    if starts[0][1]<.93:
+        return None
+    left=[(s,l,r) for s,l,r in edge.rectangles()
+          if 8<=first-r<=20 and min(edge.edge[l],edge.edge[r])>=23
+          and edge.gap(r+2,first-2)<=14]
+    if not left:
+        return None
+    # Recognize the left detached emblem independently. A shop icon or a
+    # normally adjacent first card must not trigger the dense recount.
+    from PIL import Image
+    from wanxiangqi import bench_skill_atlas
+    _,l,r=max(left)
+    hit=bench_skill_atlas.identify(Image.fromarray(a[y:640,l:r].astype(np.uint8)))
+    if not hit:
+        return None
+    last=[(s,u,v) for s,u,v in edge.rectangles()
+          if u>=first+420 and min(edge.edge[u],edge.edge[v])>=13]
+    out=[]
+    for _,tail,end in last:
+        for n in range(max(10,len(prior)),17):
+            pitch=(tail-first)/(n-1)
+            if not 35<=pitch<=67:
+                continue
+            nominal=first+np.arange(n)*pitch
+            badge=[max((s for x,s,z in starts if abs(x-v)<=5),default=0.) for v in nominal]
+            if sum(s>=.78 for s in badge)<4:
+                continue
+            if any(s>=.94 and min(abs(v-x) for v in nominal)>6 for x,s,z in starts):
+                continue
+            xs=[first]; missing=0
+            for k,x in enumerate(nominal[1:-1],1):
+                possible=np.arange(round(x)-4,round(x)+5)
+                u=int(possible[np.argmax(np.minimum(42,edge.edge[possible])-2.1*np.abs(possible-x))])
+                if edge.edge[u]<8 and badge[k]<.78:
+                    missing+=1
+                xs.append(u)
+            xs.append(tail)
+            stops=xs[1:]+[end]
+            if missing>1 or min(edge.support(u,v) for u,v in zip(xs,stops))<10:
+                continue
+            if min(edge.edge[xs[0]],edge.edge[xs[-1]])<13:
+                continue
+            score=3*sum(s>=.78 for s in badge)+sum(min(edge.edge[x],30) for x in xs)/11-3*missing
+            out.append((score,[(l,r)]+list(zip(xs,stops))))
+    if not out:
+        # A long, well-supported visible prefix contradicts a too-wide
+        # prior fit. When the overlay hides the far end, refuse to guess it.
+        if (len(prior)>=9 and abs(prior[0][1]-prior[1][0])<=3
+                and max(v-u for (_,u),(v,_) in zip(prior,prior[1:]))<=8):
+            step=starts[1][0]-first
+            if 40<=step<=65 and starts[1][1]>=.93:
+                prefix=first+step*np.arange(7)
+                peaks=[max(edge.edge[x-4:x+5]) for x in prefix]
+                estimate=round((prior[-1][1]-78-first)/step)+2
+                if min(peaks)>=12 and estimate>=len(prior)+2:
+                    visible=_visible_footer_row(a,y,first,prior[-1][1],step,len(prior),(l,r))
+                    return visible if visible else (y,[],False,1.)
+        return None
+    out.sort(reverse=True)
+    if len(out)>1 and len(out[0][1])!=len(out[1][1]) and out[0][0]-out[1][0]<3:
+        return None
+    return y,out[0][1],False,1.
+
 def recover_badge_layout(a, old, py, secret, secret_template):
     """Propose a replacement only if distinct visual evidence contradicts the prior."""
     if len(old)==1 and not secret:
@@ -215,6 +328,8 @@ def recover_badge_layout(a, old, py, secret, secret_template):
         shifted=shifted_pair(a,old,secret_template)
         if shifted:return shifted
     p=_badge_row(a,old,py,secret,secret_template)
+    dense=_dense_detached_passive(a,old,py,p)
+    if dense:return dense
     fixed=left_passive(a,old,secret,p,secret_template)
     if fixed:return fixed
     if not p:return

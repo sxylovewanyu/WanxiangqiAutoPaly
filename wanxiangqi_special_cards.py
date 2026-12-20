@@ -135,11 +135,11 @@ def shop(card, legacy_name=None, legacy_score=0):
 def _image_vec(path, fun):
     with Image.open(ROOT/path) as im:return fun(im)
 
-def bench_bank(text_canvas, abin_vec):
+def bench_bank(text_canvas, abin_vec, *, stages=("bench_card", "shop_effect")):
     """Build once using the original game's title normalization."""
     units=[];names=[];arts=[]
     for row in records():
-        if row["stage"] not in {"bench_card","shop_effect"}:continue
+        if row["stage"] not in stages:continue
         variants=[(row["title"],None)]
         variants.extend((b["title"],b["card"]) for b in row["bench"])
         for title, card in variants:
@@ -154,6 +154,10 @@ def bench_bank(text_canvas, abin_vec):
         return (),None,None
     return units,np.stack(names).astype(np.float32),np.stack(arts).astype(np.float32)
 
+def _bench_pair_passes(title, art, gap):
+    return title > .80 and title + art > 1.40 and gap >= .065
+
+
 def bench_scores(card,strips,bank,text_canvas,abin_vec):
     units,names,arts=bank
     if not units:return []
@@ -167,7 +171,7 @@ def bench_scores(card,strips,bank,text_canvas,abin_vec):
         for i,(row,actual) in enumerate(units):
             k=row["key"]; val=float(values[i])
             if k not in cue or cue[k][1]<val:cue[k]=(row,val)
-            if actual and val>=.72:real[i]=max(val,real.get(i,0))
+            if actual and val > .80:real[i]=max(val,real.get(i,0))
     ordered=sorted(cue.values(),key=lambda q:-q[1])
     if not ordered:return []
     av=arts@vector(card,(28,24)) if real else None
@@ -175,27 +179,9 @@ def bench_scores(card,strips,bank,text_canvas,abin_vec):
     other=ordered[1][1] if len(ordered)>1 else 0.
     for index,sim in real.items():
         row,actual=units[index]
-        if sim>=.85 and ordered[0][0]["key"]==row["key"] and ordered[0][1]-other>=.065 and av[index]>=.86:
+        if (ordered[0][0]["key"] == row["key"]
+                and _bench_pair_passes(sim, float(av[index]), ordered[0][1]-other)):
             picked.append((row,sim,float(av[index]),"实机名条+卡图"))
     if picked and len({q[0]["key"] for q in picked})==1:
         return sorted(picked,key=lambda q:-q[1])
-    # These are only OCR hints, never name matches by themselves.
-    return [(r,v,0.,"图鉴名条候选") for r,v in ordered[:6] if v>=.54]
-
-def localized_ocr(strips, ocr):
-    """Return a single exact eligible name only when wholly inside its slot."""
-    imgs={str(i):im.resize((im.width*2,im.height*3),Image.LANCZOS) for i,im in strips.items()
-          if im.width>=55 and im.height>=12}
-    if not imgs:return {}
-    result={}
-    for k,texts in ocr(imgs,cjk_only=False,dedupe=False).items():
-        good={}
-        contradictory=False
-        for name,x,w in texts:
-            if w<=0 or x<.025 or x+w>.975:continue
-            row=exact(name,"bench")
-            if row:good[row["key"]]=row
-            elif re.search(r"[\u3400-\u9fff]", str(name)):
-                contradictory=True  # may be a split/occluded name or a tooltip
-        if len(good)==1 and not contradictory:result[int(k)]=next(iter(good.values()))
-    return result
+    return []

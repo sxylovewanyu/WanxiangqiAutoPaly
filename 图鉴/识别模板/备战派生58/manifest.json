@@ -1,0 +1,1301 @@
+{
+  "schema": 1,
+  "dataset": "s2-live-20261210",
+  "patch": "2.0.1.2",
+  "scene": "备战席位",
+  "template_profile": "left_half_center_quarter",
+  "items": [
+    {
+      "name": "2级电磁弹簧",
+      "state": "已初始化",
+      "reference_ids": [
+        "681019"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "681019",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "0d932b1519a3934a19155d28181063afd5b4c0428b765dc9ba3a8948baf25633",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/0d932b1519a3934a19155d28181063afd5b4c0428b765dc9ba3a8948baf25633.webp",
+      "title": "assets/681019_名条.png",
+      "art": "assets/681019_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "一刀穷一刀富",
+      "state": "已初始化",
+      "reference_ids": [
+        "6710092"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "6710092",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "51a5a01e7c6c122823316f4d0eb456476dae8597676f3ceed2ef5b587fff2cfd",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/51a5a01e7c6c122823316f4d0eb456476dae8597676f3ceed2ef5b587fff2cfd.webp",
+      "title": "assets/6710092_名条.png",
+      "art": "assets/6710092_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "二象坍缩",
+      "state": "已初始化",
+      "reference_ids": [
+        "6710102"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "6710102",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "3991f8af170c5c1e413c605bb15e674058b21e4a78c0d3974b2630bc0d7021be",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/3991f8af170c5c1e413c605bb15e674058b21e4a78c0d3974b2630bc0d7021be.webp",
+      "title": "assets/6710102_名条.png",
+      "art": "assets/6710102_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "人才搜寻",
+      "state": "已初始化",
+      "reference_ids": [
+        "651004"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "651004",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "8ee87056dba69115b7894377207f0ed40af77b39c53f81096f3c72ea2aa9be26",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/8ee87056dba69115b7894377207f0ed40af77b39c53f81096f3c72ea2aa9be26.webp",
+      "title": "assets/651004_名条.png",
+      "art": "assets/651004_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "传世珍宝",
+      "state": "已初始化",
+      "reference_ids": [
+        "text:传世珍宝"
+      ],
+      "source": "已人工标注的实机手牌",
+      "reason": "",
+      "id": "live-chuanshizhenbao",
+      "identity_verified_by": "reviewed live frame 821 slot 7",
+      "training_sample": 35,
+      "source_sha256": "d71eeeb1107d731750d9aaaaa499675e4982168af2f8399f2b001225c823b738",
+      "title": "assets/live-chuanshizhenbao_名条.png",
+      "art": "assets/live-chuanshizhenbao_左半宽.png",
+      "title_size": [
+        112,
+        22
+      ],
+      "art_size": [
+        79,
+        55
+      ]
+    },
+    {
+      "name": "体面离场",
+      "state": "已初始化",
+      "reference_ids": [
+        "6810024"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "6810024",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "63a022ef2328aec9a9c4d8d2c3195862f457be32eda9a5d45574ec404b5a551d",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/63a022ef2328aec9a9c4d8d2c3195862f457be32eda9a5d45574ec404b5a551d.webp",
+      "title": "assets/6810024_名条.png",
+      "art": "assets/6810024_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "听天由命",
+      "state": "已初始化",
+      "reference_ids": [
+        "6710172"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "6710172",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "adcd2e64b125994e7f10b203e04a29a9f8a4cc2be2717d5a7b6e0df2f5cc89b8",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/adcd2e64b125994e7f10b203e04a29a9f8a4cc2be2717d5a7b6e0df2f5cc89b8.webp",
+      "title": "assets/6710172_名条.png",
+      "art": "assets/6710172_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "失败预言",
+      "state": "已初始化",
+      "reference_ids": [
+        "6710123"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "6710123",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "a5dc63611944c43d73f12fecf6b59ffb11cccb4f2349507c80865943e2166ddf",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/a5dc63611944c43d73f12fecf6b59ffb11cccb4f2349507c80865943e2166ddf.webp",
+      "title": "assets/6710123_名条.png",
+      "art": "assets/6710123_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "契约瓶",
+      "state": "已初始化",
+      "reference_ids": [
+        "6810023"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "6810023",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "94d9642576a6ea6d6cb646d59d00d31619fab090de7f6d08640b1f6817195fb2",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/94d9642576a6ea6d6cb646d59d00d31619fab090de7f6d08640b1f6817195fb2.webp",
+      "title": "assets/6810023_名条.png",
+      "art": "assets/6810023_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "快速成长",
+      "state": "已初始化",
+      "reference_ids": [
+        "652007"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "652007",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "22d6ffbd866e5346dceb0bbc3e06983c43e8a03abbaa36b878f43f6bbdb6a570",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/22d6ffbd866e5346dceb0bbc3e06983c43e8a03abbaa36b878f43f6bbdb6a570.webp",
+      "title": "assets/652007_名条.png",
+      "art": "assets/652007_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "挂帅",
+      "state": "待补正确牌面",
+      "reference_ids": [
+        "text:挂帅"
+      ],
+      "source": "",
+      "reason": "缺独立手牌原图或身份尚不能确认"
+    },
+    {
+      "name": "混沌裂隙",
+      "state": "已初始化",
+      "reference_ids": [
+        "681017"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "681017",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "219763bc9e845d96260ea9c3595e8c573a0fde9ab91ded0b79b488127d927d6d",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/219763bc9e845d96260ea9c3595e8c573a0fde9ab91ded0b79b488127d927d6d.webp",
+      "title": "assets/681017_名条.png",
+      "art": "assets/681017_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "留级证明",
+      "state": "已初始化",
+      "reference_ids": [
+        "68100251"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "68100251",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "773df0839b5b85bdc75e07a10dafbb1c6ac9bc85de14f29360ae4dca71540996",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/773df0839b5b85bdc75e07a10dafbb1c6ac9bc85de14f29360ae4dca71540996.webp",
+      "title": "assets/68100251_名条.png",
+      "art": "assets/68100251_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "白色扭蛋",
+      "state": "已初始化",
+      "reference_ids": [
+        "7400082"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "7400082",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "3636fe41bd418bc8717efd43217ff8dc6c269aac0ff834e249715957660c76ff",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/3636fe41bd418bc8717efd43217ff8dc6c269aac0ff834e249715957660c76ff.webp",
+      "title": "assets/7400082_名条.png",
+      "art": "assets/7400082_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "盗火",
+      "state": "已初始化",
+      "reference_ids": [
+        "636116"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "636116",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "76bca64d7fee4fa6ab4a564822b26812f206e75021627fabcff0d0e016296f59",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/76bca64d7fee4fa6ab4a564822b26812f206e75021627fabcff0d0e016296f59.webp",
+      "title": "assets/636116_名条.png",
+      "art": "assets/636116_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "碰碰运气",
+      "state": "已初始化",
+      "reference_ids": [
+        "6710112"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "6710112",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "7861c63842871c9b988aa47e905f3a7ddfa96149d383b4220db72df4e3260164",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/7861c63842871c9b988aa47e905f3a7ddfa96149d383b4220db72df4e3260164.webp",
+      "title": "assets/6710112_名条.png",
+      "art": "assets/6710112_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "神装插槽",
+      "state": "已初始化",
+      "reference_ids": [
+        "6367171"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "6367171",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "0ed609e1f27bdf236dfb7b95c077646eca4d2954111d5ce85fa7b9324d05f0bf",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/0ed609e1f27bdf236dfb7b95c077646eca4d2954111d5ce85fa7b9324d05f0bf.webp",
+      "title": "assets/6367171_名条.png",
+      "art": "assets/6367171_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "空手道",
+      "state": "已初始化",
+      "reference_ids": [
+        "6810026"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "6810026",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "35ed094d16c604c71b658e49083f9013ef88364e4647b880cfa64f410ece4468",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/35ed094d16c604c71b658e49083f9013ef88364e4647b880cfa64f410ece4468.webp",
+      "title": "assets/6810026_名条.png",
+      "art": "assets/6810026_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "站这别动",
+      "state": "已初始化",
+      "reference_ids": [
+        "6810012"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "6810012",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "829fe2ba00e39f1330b79477d5493e620295050ecb7dc8f2eb5ef446f5a6f626",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/829fe2ba00e39f1330b79477d5493e620295050ecb7dc8f2eb5ef446f5a6f626.webp",
+      "title": "assets/6810012_名条.png",
+      "art": "assets/6810012_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "等价交换",
+      "state": "已初始化",
+      "reference_ids": [
+        "6710012"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "6710012",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "bbc8d53ff26444f913e01ab9fd4623c0aba12a511011870bfea5b6c9e02f2c2d",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/bbc8d53ff26444f913e01ab9fd4623c0aba12a511011870bfea5b6c9e02f2c2d.webp",
+      "title": "assets/6710012_名条.png",
+      "art": "assets/6710012_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "胜利预言",
+      "state": "已初始化",
+      "reference_ids": [
+        "6710122"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "6710122",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "6aa30c4d0ade80dad57b02b2fd5269b5a4532061fd83bdff41f4c6b4ed3d6d5e",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/6aa30c4d0ade80dad57b02b2fd5269b5a4532061fd83bdff41f4c6b4ed3d6d5e.webp",
+      "title": "assets/6710122_名条.png",
+      "art": "assets/6710122_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "锦囊",
+      "state": "已初始化",
+      "reference_ids": [
+        "6363141"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "6363141",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "6ee90ab920e7a69a15cbe9a297f1433fc7d353535df1eff54d6b26417f84fc6d",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/6ee90ab920e7a69a15cbe9a297f1433fc7d353535df1eff54d6b26417f84fc6d.webp",
+      "title": "assets/6363141_名条.png",
+      "art": "assets/6363141_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "险中求富",
+      "state": "已初始化",
+      "reference_ids": [
+        "6710093"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "6710093",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "e3ec91bb5b49aa0444f639611d7f28a097c901a6b32b11b67f8454105b862d3c",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/e3ec91bb5b49aa0444f639611d7f28a097c901a6b32b11b67f8454105b862d3c.webp",
+      "title": "assets/6710093_名条.png",
+      "art": "assets/6710093_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "黑色扭蛋",
+      "state": "已初始化",
+      "reference_ids": [
+        "7400081"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "7400081",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "3115098c292c8e5ec49373d9e5ad59f86ed979b078a161d1747f924bee22814d",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/3115098c292c8e5ec49373d9e5ad59f86ed979b078a161d1747f924bee22814d.webp",
+      "title": "assets/7400081_名条.png",
+      "art": "assets/7400081_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "五福临门",
+      "state": "已初始化",
+      "reference_ids": [
+        "652001"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "652001",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "9a637c969f554d0a639d221f58d79aaf48b2aa720c2a5d64f975d12cac51d139",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/9a637c969f554d0a639d221f58d79aaf48b2aa720c2a5d64f975d12cac51d139.webp",
+      "title": "assets/652001_名条.png",
+      "art": "assets/652001_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "人口扭蛋",
+      "state": "已初始化",
+      "reference_ids": [
+        "7400091"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "7400091",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "5d01bc306f21459001b5c40858b53d2a5c3f3dcf681d86cbdafc0281ce7d74ac",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/5d01bc306f21459001b5c40858b53d2a5c3f3dcf681d86cbdafc0281ce7d74ac.webp",
+      "title": "assets/7400091_名条.png",
+      "art": "assets/7400091_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "全军列阵",
+      "state": "已初始化",
+      "reference_ids": [
+        "635025"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "635025",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "b648b1f8c3c54e3299eead78d14ee196436adc779f5832c5758616ac1e6833fc",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/b648b1f8c3c54e3299eead78d14ee196436adc779f5832c5758616ac1e6833fc.webp",
+      "title": "assets/635025_名条.png",
+      "art": "assets/635025_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "前浪的荣光",
+      "state": "已初始化",
+      "reference_ids": [
+        "635022"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "635022",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "b7f3ed924e42a86acb2bef5594aec88b74213c4e3b41b6d9b796c28d2291ca57",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/b7f3ed924e42a86acb2bef5594aec88b74213c4e3b41b6d9b796c28d2291ca57.webp",
+      "title": "assets/635022_名条.png",
+      "art": "assets/635022_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "加速成长",
+      "state": "已初始化",
+      "reference_ids": [
+        "652006"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "652006",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "af38f934bec09e3940276b2c55777786996380071c00a97097b70555b37b7239",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/af38f934bec09e3940276b2c55777786996380071c00a97097b70555b37b7239.webp",
+      "title": "assets/652006_名条.png",
+      "art": "assets/652006_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "双黄蛋",
+      "state": "已初始化",
+      "reference_ids": [
+        "7400061"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "7400061",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "ea4bb399e349bd23333acc555380c3c020b8cae57d1c1a55aab3eaf9b081b4b6",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/ea4bb399e349bd23333acc555380c3c020b8cae57d1c1a55aab3eaf9b081b4b6.webp",
+      "title": "assets/7400061_名条.png",
+      "art": "assets/7400061_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "回马枪",
+      "state": "已初始化",
+      "reference_ids": [
+        "6363191"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "6363191",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "5b873b58ad73d92c2074f2d692c7ffeb7bc83c724be22177d9c4735b1970e5c7",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/5b873b58ad73d92c2074f2d692c7ffeb7bc83c724be22177d9c4735b1970e5c7.webp",
+      "title": "assets/6363191_名条.png",
+      "art": "assets/6363191_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "大明星",
+      "state": "已初始化",
+      "reference_ids": [
+        "651003"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "651003",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "45865d593cb185ca618eb93a53ca4dc0f5de12bd9cdee68c5323fd93d48c9102",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/45865d593cb185ca618eb93a53ca4dc0f5de12bd9cdee68c5323fd93d48c9102.webp",
+      "title": "assets/651003_名条.png",
+      "art": "assets/651003_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "存款扭蛋",
+      "state": "已初始化",
+      "reference_ids": [
+        "7400071"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "7400071",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "5e6bce1f43528177c0bab53ddc580262836bd6a896dde57cf93862197db34666",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/5e6bce1f43528177c0bab53ddc580262836bd6a896dde57cf93862197db34666.webp",
+      "title": "assets/7400071_名条.png",
+      "art": "assets/7400071_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "延迟满足",
+      "state": "已初始化",
+      "reference_ids": [
+        "652004"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "652004",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "1ceb409021e41fd76781d69e9f44e9e25f6a1ffe5f2605bcf3cdecf6c0a9453d",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/1ceb409021e41fd76781d69e9f44e9e25f6a1ffe5f2605bcf3cdecf6c0a9453d.webp",
+      "title": "assets/652004_名条.png",
+      "art": "assets/652004_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "抉择扭蛋",
+      "state": "已初始化",
+      "reference_ids": [
+        "7400181"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "7400181",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "e158908a489aa01c42c93e4c1d0a0b65f0b286389aaaba84299fce99f765e7c4",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/e158908a489aa01c42c93e4c1d0a0b65f0b286389aaaba84299fce99f765e7c4.webp",
+      "title": "assets/7400181_名条.png",
+      "art": "assets/7400181_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "投资扭蛋",
+      "state": "已初始化",
+      "reference_ids": [
+        "7400111"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "7400111",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "df71af5475868c63644c9282db1be90c8891ed1ab019547ecc62515725f8b0e0",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/df71af5475868c63644c9282db1be90c8891ed1ab019547ecc62515725f8b0e0.webp",
+      "title": "assets/7400111_名条.png",
+      "art": "assets/7400111_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "援军",
+      "state": "已初始化",
+      "reference_ids": [
+        "652003"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "652003",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "198162616b5792ea8cea14450265c699f08625a2a6fda6a34dc0442918097bf3",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/198162616b5792ea8cea14450265c699f08625a2a6fda6a34dc0442918097bf3.webp",
+      "title": "assets/652003_名条.png",
+      "art": "assets/652003_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "望梅止渴",
+      "state": "已初始化",
+      "reference_ids": [
+        "636502"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "636502",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "b7a3f112214eb424cce046bdaa0f2a1f6221279641fd0ef820814296d3697ceb",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/b7a3f112214eb424cce046bdaa0f2a1f6221279641fd0ef820814296d3697ceb.webp",
+      "title": "assets/636502_名条.png",
+      "art": "assets/636502_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "机械扭蛋",
+      "state": "已初始化",
+      "reference_ids": [
+        "7400171"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "7400171",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "86753c3feaf28842e6b9a8ff7c314b517d8d65b0219d826bbb44556b0cc064d3",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/86753c3feaf28842e6b9a8ff7c314b517d8d65b0219d826bbb44556b0cc064d3.webp",
+      "title": "assets/7400171_名条.png",
+      "art": "assets/7400171_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "极速扭蛋",
+      "state": "已初始化",
+      "reference_ids": [
+        "7400211"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "7400211",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "92993360082539c072fa92e0049e4fabf82896ce6339e8fd2f7f13200c46fcd8",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/92993360082539c072fa92e0049e4fabf82896ce6339e8fd2f7f13200c46fcd8.webp",
+      "title": "assets/7400211_名条.png",
+      "art": "assets/7400211_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "梦幻扭蛋",
+      "state": "已初始化",
+      "reference_ids": [
+        "7400051"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "7400051",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "9137adb38f0029962d96c43a78427b31a8e06e0c85a12f7972293e67c5e8b988",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/9137adb38f0029962d96c43a78427b31a8e06e0c85a12f7972293e67c5e8b988.webp",
+      "title": "assets/7400051_名条.png",
+      "art": "assets/7400051_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "混沌扭蛋",
+      "state": "已初始化",
+      "reference_ids": [
+        "7400201"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "7400201",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "177770d89fe9e8354eda7db3608363531e6e9285eb3f0cb7ed14cfb3533171f6",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/177770d89fe9e8354eda7db3608363531e6e9285eb3f0cb7ed14cfb3533171f6.webp",
+      "title": "assets/7400201_名条.png",
+      "art": "assets/7400201_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "点兵点将",
+      "state": "已初始化",
+      "reference_ids": [
+        "635023"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "635023",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "301ae377cdfbfe7a5d79148b0ef292f619e0b294fe522a13ef2c8ee434bfed2f",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/301ae377cdfbfe7a5d79148b0ef292f619e0b294fe522a13ef2c8ee434bfed2f.webp",
+      "title": "assets/635023_名条.png",
+      "art": "assets/635023_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "终极复印机",
+      "state": "已初始化",
+      "reference_ids": [
+        "651008"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "651008",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "5893a286f99462754b3a5ec6108d854f52961053a5d649bf3aea514305dd9f19",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/5893a286f99462754b3a5ec6108d854f52961053a5d649bf3aea514305dd9f19.webp",
+      "title": "assets/651008_名条.png",
+      "art": "assets/651008_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "群星扭蛋",
+      "state": "已初始化",
+      "reference_ids": [
+        "7400241"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "7400241",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "ff41d32f62af6761d084fbe80b4034e3e9bb6efe394356d98c50305c37520e60",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/ff41d32f62af6761d084fbe80b4034e3e9bb6efe394356d98c50305c37520e60.webp",
+      "title": "assets/7400241_名条.png",
+      "art": "assets/7400241_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "胜之不武",
+      "state": "已初始化",
+      "reference_ids": [
+        "6380032"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "6380032",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "759e36e70e4f09f33b4f3ee05b60435c7243db9fd0185a42b3fb4cc4f0b591b0",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/759e36e70e4f09f33b4f3ee05b60435c7243db9fd0185a42b3fb4cc4f0b591b0.webp",
+      "title": "assets/6380032_名条.png",
+      "art": "assets/6380032_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "胜利扭蛋",
+      "state": "已初始化",
+      "reference_ids": [
+        "7400191"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "7400191",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "6004edcfe31e1ffcd0697a736f7411fff3db4a204e48c7f8030ed3d34c79d890",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/6004edcfe31e1ffcd0697a736f7411fff3db4a204e48c7f8030ed3d34c79d890.webp",
+      "title": "assets/7400191_名条.png",
+      "art": "assets/7400191_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "自适应武装",
+      "state": "已初始化",
+      "reference_ids": [
+        "652005"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "652005",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "091fab9683949a8137ed44a8a602771279ccafdc8fd3ecdee02c24b3c980c977",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/091fab9683949a8137ed44a8a602771279ccafdc8fd3ecdee02c24b3c980c977.webp",
+      "title": "assets/652005_名条.png",
+      "art": "assets/652005_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "记号扭蛋",
+      "state": "已初始化",
+      "reference_ids": [
+        "7400221"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "7400221",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "d5e34a8a563ddf055bfdcdfaccfe4c0dbf659878cf8e59dea08204c81ffd36aa",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/d5e34a8a563ddf055bfdcdfaccfe4c0dbf659878cf8e59dea08204c81ffd36aa.webp",
+      "title": "assets/7400221_名条.png",
+      "art": "assets/7400221_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "集魂扭蛋",
+      "state": "已初始化",
+      "reference_ids": [
+        "7400231"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "7400231",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "2ccc9852c4ed4e199a37b9993e1086a628267be8506cbd64d59fd156dc10e020",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/2ccc9852c4ed4e199a37b9993e1086a628267be8506cbd64d59fd156dc10e020.webp",
+      "title": "assets/7400231_名条.png",
+      "art": "assets/7400231_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "魔力扭蛋",
+      "state": "已初始化",
+      "reference_ids": [
+        "7400031"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "7400031",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "47057c908606600186c2742ba6014c398927ad337dcdf41f860f28ac0491c9a9",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/47057c908606600186c2742ba6014c398927ad337dcdf41f860f28ac0491c9a9.webp",
+      "title": "assets/7400031_名条.png",
+      "art": "assets/7400031_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "黑市扭蛋",
+      "state": "已初始化",
+      "reference_ids": [
+        "7400131"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "7400131",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "65ff0ee5c4961c539045675e10698f40cc36a7d556d95f772f0f3598c519c31f",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/65ff0ee5c4961c539045675e10698f40cc36a7d556d95f772f0f3598c519c31f.webp",
+      "title": "assets/7400131_名条.png",
+      "art": "assets/7400131_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "群星宝箱",
+      "state": "待补正确牌面",
+      "reference_ids": [],
+      "source": "",
+      "reason": "缺独立手牌原图或身份尚不能确认"
+    },
+    {
+      "name": "全员增幅",
+      "state": "已初始化",
+      "reference_ids": [
+        "652009"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "652009",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "4db41f226f1c2e69d40e23ba9cb8dea9008ca6fa7701c49aa56862f9e046dfe5",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/4db41f226f1c2e69d40e23ba9cb8dea9008ca6fa7701c49aa56862f9e046dfe5.webp",
+      "title": "assets/652009_名条.png",
+      "art": "assets/652009_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "神巫·云中神君",
+      "lookup_alias": "云中君",
+      "id": "1015061",
+      "state": "复用现有备战席模板",
+      "reference_ids": [
+        "1015061"
+      ],
+      "source": "S2 英雄正式模板；旧称由用户确认",
+      "reason": ""
+    },
+    {
+      "name": "始祖熊灵",
+      "state": "已初始化",
+      "reference_ids": [
+        "31191"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "31191",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "c8ea41f6b282e148f4035d30926e977c222ac6d3a927c7fcedf841024761f3cb",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/c8ea41f6b282e148f4035d30926e977c222ac6d3a927c7fcedf841024761f3cb.webp",
+      "title": "assets/31191_名条.png",
+      "art": "assets/31191_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "王维",
+      "state": "已初始化",
+      "reference_ids": [
+        "1381"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "1381",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "379b9127be7a8743d69a6a00f0a26e419e2eb681155e6e3e019daf4764290e52",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/379b9127be7a8743d69a6a00f0a26e419e2eb681155e6e3e019daf4764290e52.webp",
+      "title": "assets/1381_名条.png",
+      "art": "assets/1381_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    },
+    {
+      "name": "神秘英雄",
+      "state": "已初始化",
+      "reference_ids": [
+        "6810022"
+      ],
+      "source": "S2 关联手牌原图",
+      "reason": "",
+      "id": "6810022",
+      "identity_verified_by": "pinned reference id and image checksum",
+      "source_sha256": "62d3799825ef3332222ec186727cae7893ea7e28246f39a9c98bcbb22143c329",
+      "source_url": "https://wzwxq.com/datasets/s2-live-20261210/media/62d3799825ef3332222ec186727cae7893ea7e28246f39a9c98bcbb22143c329.webp",
+      "title": "assets/6810022_名条.png",
+      "art": "assets/6810022_左半宽.png",
+      "title_size": [
+        355,
+        57
+      ],
+      "art_size": [
+        202,
+        141
+      ]
+    }
+  ]
+}
