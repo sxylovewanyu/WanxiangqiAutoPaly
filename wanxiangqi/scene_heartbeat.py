@@ -67,6 +67,7 @@ class SceneHeartbeat:
         self._latest = None
         self._result = None
         self._enabled = False
+        self._change_pending = False
 
     def seed(self, view, stamp, scene):
         # Non-board frames use the original synchronous state / target reads.
@@ -80,6 +81,7 @@ class SceneHeartbeat:
                 self._enabled = True
                 self._latest = None
                 self._result = snap
+                self._change_pending = False
                 if self._worker is None:
                     self._worker = Thread(target=self._run, name="wxq-scene-heartbeat", daemon=True)
                     self._worker.start()
@@ -89,30 +91,53 @@ class SceneHeartbeat:
             self._epoch += 1
             self._enabled = False
             self._latest = self._result = None
+            self._change_pending = False
+
+    def signal_change(self, view, stamp):
+        """Treat a current-frame marker mismatch as a scene change too."""
+        with self._lock:
+            if not self._enabled or self._result is None or stamp < self._result.captured_at:
+                return
+            self._change_pending = True
+            if self._latest is None or stamp >= self._latest[1]:
+                self._latest = (view, stamp)
 
     def observe(self, view, stamp):
-        # Never classify or wait for the classifier in the calling thread.
-        with self._lock:
-            if not self._enabled:
-                return "sync", None
-            if self._latest is None or stamp > self._latest[1]:
-                self._latest = (view, stamp)
-            snap = self._result
-        if snap is None or stamp < snap.captured_at or self._clock()-snap.captured_at > self._max_age:
-            return "hold", None
-        if not self._board_check(snap.scene):
-            self.reset()
-            return "sync", None
-        current = signature(view)
-        if not compatible(snap.signature, current):
-            return "hold", None
-        return "cached", snap.scene
+        # Compare the latest frame to the last confirmed scene, not to a
+        # deadline. Unchanged frames never schedule full state recognition.
+        current = None
+        while True:
+            with self._lock:
+                if not self._enabled:
+                    return "sync", None
+                snap = self._result
+                if snap is None or stamp < snap.captured_at:
+                    return "hold", None
+                if not self._board_check(snap.scene):
+                    self._epoch += 1
+                    self._enabled = self._change_pending = False
+                    self._latest = self._result = None
+                    return "sync", None
+                if self._change_pending:
+                    if self._latest is None or stamp > self._latest[1]:
+                        self._latest = (view, stamp)
+                    return "hold", None
+            if current is None:
+                current = signature(view)
+            changed = not compatible(snap.signature, current)
+            with self._lock:
+                if self._result is not snap or self._change_pending:
+                    continue
+                if changed:
+                    self._change_pending = True
+                    self._latest = (view, stamp)
+                    return "hold", None
+                return "cached", snap.scene
 
     def _tick(self):
         with self._lock:
             epoch, item = self._epoch, self._latest
-            if (not self._enabled or not item or self._result is not None
-                    and item[1] <= self._result.captured_at):
+            if not self._enabled or not self._change_pending or not item:
                 return
         view, stamp = item
         if self._clock() - stamp > self._max_age:
@@ -127,6 +152,8 @@ class SceneHeartbeat:
         with self._lock:
             if self._enabled and epoch == self._epoch and not self._stop.is_set():
                 self._result = snap
+                self._latest = None
+                self._change_pending = False
         self._log(f"耗时[局内状态心跳识别]:{self._clock()-start:.3f}秒")
 
     def _run(self):

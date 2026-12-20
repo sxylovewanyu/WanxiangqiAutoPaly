@@ -4486,6 +4486,7 @@ class Frame:
                 or ("heartbeat_shop_icon" in scene.vote
                     and state_rules.heartbeat_shop_icon_visible(self.view)
                     != scene.vote["heartbeat_shop_icon"])):
+                heartbeat.signal_change(self.view, self.capture_stamp)
                 mode = "hold"
         if mode == "hold":
             self.scene_hold = True

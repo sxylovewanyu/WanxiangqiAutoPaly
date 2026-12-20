@@ -38,8 +38,15 @@ def test_latest_only_classification_does_not_block_caller(hb):
     assert svc.observe(img, 100.4)[0] == "cached"
     classify.assert_not_called()
     svc._tick()
+    classify.assert_not_called()
+    changed = picture("white")
+    clock[0] = 100.6
+    assert svc.observe(changed, 100.5) == ("hold", None)
+    assert svc.observe(changed, 100.6) == ("hold", None)
+    svc._tick()
     classify.assert_called_once()
-    assert svc._result.captured_at == 100.4
+    assert svc._result.captured_at == 100.6
+    assert svc.observe(changed, 100.6)[0] == "cached"
     svc._tick()
     classify.assert_called_once()
 
@@ -55,15 +62,27 @@ def test_modal_holds_current_frame_and_discards_background_targets(hb):
     assert svc.observe(overlay, 100.4) == ("sync", None)
 
 
-def test_stale_heartbeat_and_already_older_frame_do_not_route(hb):
+def test_unchanged_scene_does_not_expire_but_older_frame_does_not_route(hb):
     svc, clock, classify = hb
     img = picture("black")
     svc.seed(img, 100., known())
     assert svc.observe(img, 99.) == ("hold", None)
     clock[0] = 103.5
-    assert svc.observe(img, 103.5) == ("hold", None)
-    svc._tick()
     assert svc.observe(img, 103.5)[0] == "cached"
+    svc._tick()
+    classify.assert_not_called()
+
+
+def test_explicit_marker_signal_requests_recognition_on_same_image(hb):
+    svc, clock, classify = hb
+    img = picture("black")
+    svc.seed(img, 100., known())
+    clock[0] = 100.2
+    svc.signal_change(img, 100.2)
+    assert svc.observe(img, 100.2) == ("hold", None)
+    classify.return_value = known(w.STATE_BATTLE)
+    svc._tick()
+    assert svc.observe(img, 100.2)[1].state == w.STATE_BATTLE
 
 
 def test_small_card_update_is_not_a_scene_restart_but_shop_toggle_is():
@@ -88,13 +107,14 @@ def test_frame_reuses_only_board_state_and_vetoes_new_battle_stats(monkeypatch):
     monkeypatch.setattr(w.action_regions,"publish_scene", Mock())
     snap = known()
     snap.rule.watch_point = (.2,.4)
-    heart = NS(observe=lambda *a:("cached",snap))
+    heart = NS(observe=lambda *a:("cached",snap), signal_change=Mock())
     stats = Mock(side_effect=[False,True])
     monkeypatch.setattr(w.state_rules,"battle_stats_visible",stats)
     f = w.Frame(True,heartbeat=heart)
     assert f.state == w.STATE_PREP and f.round == 8 and f.screen is None
     assert not hasattr(f.rule,"watch_point")
     assert w.Frame(True,heartbeat=heart).scene_hold
+    heart.signal_change.assert_called_once_with(img, 100.)
     calls.assert_not_called()
 
 
@@ -108,7 +128,7 @@ def test_classifier_can_stall_without_holding_main_thread():
     svc = SceneHeartbeat(classify, w._heartbeat_board, interval=.02, log=Mock())
     try:
         svc.seed(image, svc._clock(), known())
-        svc.observe(image, svc._clock())
+        svc.signal_change(image, svc._clock())
         assert entered.wait(1.)
         output = []
         def check_current():
@@ -116,7 +136,7 @@ def test_classifier_can_stall_without_holding_main_thread():
             returned.set()
         Thread(target=check_current, daemon=True).start()
         assert returned.wait(.5)
-        assert output == ["cached"]
+        assert output == ["hold"]
     finally:
         release.set()
         svc.close()
