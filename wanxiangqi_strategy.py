@@ -120,6 +120,9 @@ import threading
 import time
 from dataclasses import dataclass, field
 from functools import wraps
+
+from wanxiangqi_shop_back import looks_like_card_back as _looks_like_card_back
+from wanxiangqi_shop_visual import is_shop_fei, shop_yao_score
 import wanxiangqi_timing as timing
 from wanxiangqi_timing import log_timing, timed, time_methods
 from pathlib import Path
@@ -132,7 +135,7 @@ ensure_dependencies()
 import cv2
 import math
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 import wanxiangqi_action_api as act
 from wanxiangqi import login
@@ -2419,6 +2422,8 @@ SHOP_LINE_KINDS = {
 _SHOP_RECOGNIZER: Any = None
 _SHOP_RECOGNIZER_FAILED = False
 _SHOP_CROP_SLOTS: list[dict[str, Any]] | None = None
+_SHOP_VISIBLE_RIGHT_TRIM: list[tuple[float, tuple[float, ...]]] = []
+_SHOP_MAX_ASPECT_DELTA = 0.0025
 
 
 def _strip_json_comments(text: str) -> str:
@@ -2426,24 +2431,62 @@ def _strip_json_comments(text: str) -> str:
     return re.sub(r"^\s*//.*$", "", text, flags=re.M)
 
 
-def shop_crop_slots() -> list[dict[str, Any]]:
-    """读 ``策略/裁切规则/目标商店裁切区域`` 的四个整卡槽位。
+def shop_crop_slots(view_size: tuple[int, int] | None = None) -> list[dict[str, Any]]:
+    """商店整卡槽位。传入截图尺寸时返回去掉右侧背景的牌面范围。
 
-    槽位是归一化坐标；在 2206×1379 的游戏画面上裁出来正好是
-    ShopCardRecognizer 需要的 262×364 整卡。
+    不传尺寸仍返回原识别/购牌复核的标定范围，避免旧模板因裁片横向重采样错位。
+    同布局按比例缩放；宽高比超出标定范围时保留原边界。
     """
-    global _SHOP_CROP_SLOTS
-    if _SHOP_CROP_SLOTS is not None:
+    global _SHOP_CROP_SLOTS, _SHOP_VISIBLE_RIGHT_TRIM
+    if _SHOP_CROP_SLOTS is None:
+        try:
+            shop = json.loads(
+                _strip_json_comments(SHOP_CROP_RULE.read_text("utf-8"))
+            )["shop"]
+            slots = list(shop["slots"])
+            trims = shop.get("visible_right_trim_normalized")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            slots, trims = [], None
+        _SHOP_CROP_SLOTS = slots
+        _SHOP_VISIBLE_RIGHT_TRIM = []
+        for entry in trims if isinstance(trims, list) else []:
+            try:
+                aspect = float(entry["aspect_ratio"])
+                insets = tuple(float(x) for x in entry["insets"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if 1.0 < aspect < 3.0 and len(insets) == len(slots) and all(0.0 <= x <= .01 for x in insets):
+                _SHOP_VISIBLE_RIGHT_TRIM.append((aspect, insets))
+    if view_size is None or not _SHOP_VISIBLE_RIGHT_TRIM:
         return _SHOP_CROP_SLOTS
-    try:
-        data = json.loads(
-            _strip_json_comments(SHOP_CROP_RULE.read_text("utf-8"))
-        )
-        slots = list(data["shop"]["slots"])
-    except (OSError, ValueError, KeyError, TypeError):
-        slots = []
-    _SHOP_CROP_SLOTS = slots
-    return slots
+    width, height = view_size
+    if width <= 0 or height <= 0:
+        return _SHOP_CROP_SLOTS
+    aspect = width / height
+    sample_aspect, insets = min(_SHOP_VISIBLE_RIGHT_TRIM, key=lambda item: abs(aspect - item[0]))
+    if abs(aspect - sample_aspect) > _SHOP_MAX_ASPECT_DELTA:
+        return _SHOP_CROP_SLOTS
+    out = []
+    for slot, inset in zip(_SHOP_CROP_SLOTS, insets):
+        # 最后一步才转换为像素，避免逐层取整；保留历史标定下的精确边界。
+        trim = round(inset * width)
+        if 0 < trim < slot["w"] * width:
+            right = round((slot["x"] + slot["w"]) * width) - trim
+            slot = dict(slot, w=right / width - slot["x"])
+        out.append(slot)
+    return out
+
+
+def shop_card_crops(view: Image.Image) -> list[Image.Image]:
+    """用于牌面留图、比对和新模板输入的紧边界裁片，不改旧验证坐标。"""
+    return [
+        view.crop((
+            round(s["x"] * view.width), round(s["y"] * view.height),
+            round((s["x"] + s["w"]) * view.width),
+            round((s["y"] + s["h"]) * view.height),
+        ))
+        for s in shop_crop_slots(view.size)
+    ]
 
 
 def shop_slot_click_points(
@@ -2569,21 +2612,127 @@ def _parse_shop_line(
 # 实机牌背名条 >170 的亮像素为 0；真实牌至少有几百个（最暗的也有 366）。
 SHOP_CARD_W, SHOP_CARD_H = 262, 364
 SHOP_NAME_ROI = (47, 193, 215, 228)
-CARD_BACK_MIN_BRIGHT = 50
+_SHOP_LIVE_TITLE_ADDITIONS = {
+    # Exact names read and manually checked on S2 live shop screenshots.
+    # Keep the variant distinct; do not merge it with the ordinary 武则天.
+    "金蝉": "英雄", "王昭君": "英雄", "真假女帝·武则天": "英雄",
+    "神巫·云中神君": "英雄", "永不失约·百里守约": "英雄", "曜": "英雄",
+    "宫本武藏": "英雄",
+}
+_SHOP_SINGLE_TITLE = frozenset({"曜"})
+# A known top-hat rendering confusion; it is only a trigger for a third
+# reading, never an accepted alias or a fuzzy match.
+_SHOP_INK_RECHECK = {
+    "神巫云中神君": "神巫云中神看",
+}
+_SHOP_TITLE_INK_KERNEL = np.ones((15, 15), dtype=np.uint8)
 
 
-def _looks_like_card_back(card: Image.Image) -> bool:
-    """这张商店卡是不是牌背/翻牌动画（空白名条）。
+def _shop_title_key(text):
+    return "".join(re.findall(r"[\u3400-\u9fff0-9A-Za-z]", str(text))).casefold()
 
-    牌背会先被名条拟合误判成“李信”（约 0.5 分），然后触发一次约 0.4 秒
-    的 SIFT 核验；这里用名条亮度直接排除，等下一帧再识别。
-    """
-    if card.size != (SHOP_CARD_W, SHOP_CARD_H):
-        card = card.resize((SHOP_CARD_W, SHOP_CARD_H))
-    gray = np.asarray(card.convert("L"), dtype=np.int16)
-    x0, y0, x1, y1 = SHOP_NAME_ROI
-    strip = gray[y0:y1, x0:x1]
-    return int((strip > 170).sum()) < CARD_BACK_MIN_BRIGHT
+
+def _shop_ocr_recovery_enabled() -> bool:
+    """Temporary opt-in for store name OCR; other OCR paths are unchanged."""
+    return os.environ.get("WXQ_SHOP_OCR_RECOVERY", "0") == "1"
+
+
+def _recover_shop_titles(pending, results, *, allow_ocr=True):
+    """Read unresolved slots only, with a scoped third check for fragile titles."""
+    bands = {}
+    crops = {}
+    for index, card in pending:
+        if results[index]["match_name"] is not None:
+            continue
+        # Full width avoids clipping long S2 variant prefixes/suffixes.
+        _, y0, _, y1 = SHOP_NAME_ROI
+        normal = card.resize((SHOP_CARD_W, SHOP_CARD_H))
+        band = normal.crop((10, y0, 252, y1))
+        gray = np.asarray(band.convert("L"))
+        strokes = cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, _SHOP_TITLE_INK_KERNEL)
+        # True blank backs in the replay are below 210; the dimmed title was
+        # above 1,390. Avoid OCR for blank/early reveal slots.
+        if int((strokes > 26).sum()) < 650:
+            continue
+        if is_shop_fei(normal):
+            results[index].update(
+                kind="英雄", match_name="暃", name="暃", text="暃",
+                line="牌名复核:暃", identify_method="字形+卡图",
+            )
+            continue
+        if not allow_ocr:
+            continue
+        bands[index] = band
+        for kind, strip in (("color", band), ("ink", Image.fromarray(strokes))):
+            crops[f"{index}_{kind}"] = ImageOps.expand(
+                strip.resize((484, 70), Image.Resampling.BICUBIC), border=10
+            )
+    if not crops:
+        return
+    catalog = {}
+    for kind in ("英雄", "效果牌", "装备"):
+        for item in wa.load_catalogs().get(kind, ()):
+            name = str(item.get("name") or "")
+            key = _shop_title_key(name)
+            if key:
+                catalog.setdefault(key, set()).add((kind, name))
+    for name, kind in _SHOP_LIVE_TITLE_ADDITIONS.items():
+        catalog.setdefault(_shop_title_key(name), set()).add((kind, name))
+    try:
+        readings = wa.read_visible_texts(crops, cjk_only=False, dedupe=False)
+    except (RuntimeError, OSError, ValueError, KeyError):
+        return
+
+    def title_key(rows):
+        eligible = {
+            name for text, left, width in rows
+            if .08 <= width <= .86 and .36 <= left + width / 2 <= .64
+            and (
+                len(name := _shop_title_key(text)) >= 2
+                or (name in _SHOP_SINGLE_TITLE and width <= .15
+                    and .44 <= left + width / 2 <= .56)
+            )
+        }
+        return next(iter(eligible)) if len(eligible) == 1 else None
+
+    confirmed = {}
+    recheck = {}
+    for index in bands:
+        if results[index]["match_name"] is not None:
+            continue
+        color = title_key(readings.get(f"{index}_color", ()))
+        ink = title_key(readings.get(f"{index}_ink", ()))
+        exact = catalog.get(color, ())
+        if len(exact) != 1:
+            continue
+        if color == ink and color not in _SHOP_SINGLE_TITLE:
+            confirmed[index] = (next(iter(exact)), "双渲染精确OCR")
+        elif (color == ink and color in _SHOP_SINGLE_TITLE) or (
+            color in _SHOP_INK_RECHECK and ink == _SHOP_INK_RECHECK[color]
+        ):
+            recheck[index] = color
+    if recheck:
+        extra = {
+            str(index): ImageOps.expand(
+                ImageOps.autocontrast(bands[index].convert("L"), cutoff=3)
+                .resize((484, 70), Image.Resampling.BICUBIC), border=10
+            )
+            for index in recheck
+        }
+        try:
+            third = wa.read_visible_texts(extra, cjk_only=False, dedupe=False)
+        except (RuntimeError, OSError, ValueError, KeyError):
+            third = {}
+        for index, expected in recheck.items():
+            if title_key(third.get(str(index), ())) == expected:
+                confirmed[index] = (next(iter(catalog[expected])), "限定灰度复核")
+
+    for index, ((category, title), method) in confirmed.items():
+        row = results[index]
+        row.update(kind=category, match_name=title, name=title if category == "英雄" else None,
+                   text=title, line=f"牌名复核:{title}", identify_method=method)
+        # The template score is deliberately unchanged; standard purchase
+        # validation still checks the fresh card-name template at dispatch.
 
 
 def recognize_shop_cards(
@@ -2599,12 +2748,14 @@ def recognize_shop_cards(
     if recognizer is None or len(slots) < 4:
         return action_regions.publish_cards(view,"shop",art.shop_heroes(view, fallback_slots or []))
     cards = []
+    raw_cards = []
     for slot in slots:
         left = round(float(slot["x"]) * view.width)
         top = round(float(slot["y"]) * view.height)
         right = round((float(slot["x"]) + float(slot["w"])) * view.width)
         bottom = round((float(slot["y"]) + float(slot["h"])) * view.height)
         card = view.crop((left, top, max(left + 1, right), max(top + 1, bottom)))
+        raw_cards.append(card)
         cards.append(None if _looks_like_card_back(card) else card)
 
     try:
@@ -2617,6 +2768,7 @@ def recognize_shop_cards(
         matches = None
 
     results: list[dict[str, Any]] = []
+    yao_conflicts: set[int] = set()
     for index, (slot, card) in enumerate(zip(slots, cards), start=1):
         sx,sy,sw,sh=(float(slot[k]) for k in ("x","y","w","h"))
         a,b,c,d=SHOP_NAME_ROI
@@ -2658,7 +2810,10 @@ def recognize_shop_cards(
         kind, name, price, tier = _parse_shop_line(line)
         recognized = bool(name) and kind not in (None, "牌背")
         score = float(meta.get("名条分") or 0.0)
-        if meta.get("来源") == "sift":
+        source = meta.get("来源") or ""
+        if name == "影牙" and (source == "sift" or source.startswith(("居中","左右","左侧","右侧"))):
+            yao_conflicts.add(index - 1)
+        if source == "sift":
             # SIFT 全图核验通过的牌，名条分可能低于 0.5；按可靠处理。
             score = max(score, 0.75)
         results.append(
@@ -2685,6 +2840,79 @@ def recognize_shop_cards(
                 "special_card": meta.get("专项牌面"),
             }
         )
+        if source.startswith(("居中","左右","左侧","右侧")):
+            results[-1]["identify_method"] = source
+    for i, row in enumerate(results):
+        if row["match_name"] and i not in yao_conflicts:
+            continue
+        if (score := shop_yao_score(raw_cards[i])) is not None:
+            row.update(
+                kind="英雄", match_name="曜", name="曜", text="曜",
+                score=score, hero_score=score, other_score=0.0,
+                price=None, tier=None, special_card=None,
+                line="牌名复核:曜", identify_method="曜人物+字形",
+            )
+    pending = [(i, raw_cards[i]) for i, row in enumerate(results) if not row["match_name"]]
+    if pending:
+        _recover_shop_titles(pending, results, allow_ocr=_shop_ocr_recovery_enabled())
+    if os.environ.get("WXQ_SHOP_CENTER_RECOVERY", "1") == "1":
+        from wanxiangqi_shop_center import match as match_center
+
+        probe = getattr(recognizer, "_name_fit", None)
+        ranked_probe = getattr(recognizer, "_name_fit_top", None)
+        for i, row in enumerate(results):
+            if row["match_name"]:
+                continue
+            raw = raw_cards[i]
+            fallback = (
+                (lambda: probe(raw if raw.size == (SHOP_CARD_W, SHOP_CARD_H)
+                               else raw.resize((SHOP_CARD_W, SHOP_CARD_H))))
+                if probe is not None and row.get("kind") != "牌背" else None
+            )
+            possible_back = row.get("kind") == "牌背"
+            fixed_first = not possible_back and getattr(recognizer, "center_fixed_first", False) is True
+            fixed_card = (raw if raw.size == (SHOP_CARD_W, SHOP_CARD_H)
+                          else raw.resize((SHOP_CARD_W, SHOP_CARD_H))) if fixed_first else None
+            hit = match_center(
+                raw, fallback, possible_back=possible_back,
+                skip_fixed=fixed_first, fixed_card=fixed_card,
+                ranked_probe=(lambda: ranked_probe(fixed_card if fixed_card is not None else
+                                                     raw.resize((SHOP_CARD_W,SHOP_CARD_H))))
+                if ranked_probe is not None and not possible_back else None,
+            )
+            if hit is not None:
+                name, kind, score, route = hit
+                row.update(
+                    kind=kind, match_name=name, name=name if kind=="英雄" else None,
+                    text=name, score=score, hero_score=score if kind=="英雄" else 0.0,
+                    other_score=score if kind!="英雄" else 0.0,
+                    price=None, tier=None, line=f"居中复核:{name}", identify_method=route,
+                )
+    if os.environ.get("WXQ_SHOP_WIDE_SLIDE", "0") == "1":
+        from wanxiangqi_shop_slide import align
+        from wanxiangqi_shop_verify import NAME_BOX, subbox
+
+        for row in results:
+            if row["match_name"]:
+                continue
+            hit = align(view, row["bbox_xyxy_normalized"], _looks_like_card_back)
+            if hit is None:
+                continue
+            name, kind, score, _, box = hit
+            row.update(
+                kind=kind, match_name=name, name=name if kind=="英雄" else None,
+                text=name, score=score, hero_score=score if kind=="英雄" else 0.0,
+                other_score=score if kind!="英雄" else 0.0,
+                price=None, tier=None, line=f"滑动复核:{name}", identify_method="宽窗滑动+牌名",
+                x=(box[0]+box[2])/2, bbox_xyxy_normalized=box,
+                name_bbox_xyxy_normalized=subbox(box,NAME_BOX),
+                crop_bbox_xyxy_normalized=box,
+            )
+    for row, slot in zip(results, shop_crop_slots(view.size)):
+        if "crop_bbox_xyxy_normalized" in row:
+            continue
+        x, y, width, height = (slot[k] for k in ("x", "y", "w", "h"))
+        row["crop_bbox_xyxy_normalized"] = [x, y, x + width, y + height]
     return action_regions.publish_cards(view,"shop",results)
 
 

@@ -49,13 +49,21 @@ def test_flat_title_has_no_hash_and_flag_retains_legacy(monkeypatch):
     assert ch.lookup(None,"shop") is None
 
 
-def test_shop_fallback_does_not_override(monkeypatch):
-    rec=bi.rec()
-    monkeypatch.setattr(ch,"lookup",lambda *a:ch.Match("弈星","英雄",.92,.98))
-    known=("英雄","赵云",.80,"name",0)
-    assert rec._hash_unknown(None,known)==known
-    assert rec._hash_unknown(None,(None,None,.20,"无",0))[:4]==("英雄","弈星",.92,"双区哈希")
-    assert rec._hash_unknown(None,("背","正面未知",.20,"sift",8))[1]=="正面未知"
+def test_shop_single_and_batch_do_not_query_shared_hash(monkeypatch):
+    from collections import OrderedDict
+
+    def forbidden(*args):
+        raise AssertionError("shop recognition must not query the shared hash")
+
+    monkeypatch.setattr(ch, "lookup", forbidden)
+    rec = bi.rec()
+    monkeypatch.setattr(rec, "_match_cache", OrderedDict())
+    monkeypatch.setattr(rec, "_match_before_sift", lambda *args: None)
+    monkeypatch.setattr(rec, "_match_sift", lambda *args: (None, None, .20, "无", 0))
+    card = Image.new("RGB", (262, 364), "silver")
+    assert rec.recognize(card, with_price=False)[0] == "未识别"
+    assert rec.recognize_many([card], with_price=False)[0][0] == "未识别"
+
 
 def test_dark_title_bank_is_separate_and_still_checks_art():
     f=sample("bench_dark",107,139)

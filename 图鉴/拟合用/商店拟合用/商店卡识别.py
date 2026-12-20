@@ -37,7 +37,7 @@ TEMPLATE_DIR = Path(HERE).parent.parent / '识别模板'
 sys.path.insert(0, str(Path(HERE).parent.parent.parent))   # 项目 OCR
 
 import wanxiangqi_special_cards as special
-import wanxiangqi_card_hash as card_hash
+from wanxiangqi_shop_visual import GuardedShopArt
 
 CARD_W, CARD_H = 262, 364
 NAME_TH = 0.7          # 名条拟合可靠阈值
@@ -101,6 +101,7 @@ class ShopCardRecognizer:
             raise ValueError('商店识别模板需要 v2 索引')
         self.names = []
         self.faces = []
+        guarded_faces = []
         for template_id in manifest['scenes']['商店']:
             template = manifest['templates'][template_id]
             asset = manifest['assets'][template['asset']]
@@ -111,7 +112,11 @@ class ShopCardRecognizer:
                     strip = image.crop(NAME_TEMPLATE_ROI).convert('L')
                 self.names.append((category, name, _vec(strip), np.asarray(strip)))
             elif template['kind'] == '主卡':
-                self.faces.append((category, name, path))
+                if template.get('shop_art_enabled', True):
+                    self.faces.append((category, name, path))
+                else:
+                    guarded_faces.append((category, name, path))
+        self.guarded_art = GuardedShopArt(guarded_faces)
         self.NAME_MAT = np.stack([x[2] for x in self.names])
         # 星级规则（徽记点数=品阶）
         self.star = {}
@@ -129,7 +134,6 @@ class ShopCardRecognizer:
 
     def _ensure_sift(self):
         special.shop_bank()  # share the existing background warm-up
-        card_hash.warm()
         if self.flann is not None:
             return
         self.sift = cv2.SIFT_create(nfeatures=400)
@@ -162,6 +166,21 @@ class ShopCardRecognizer:
         sims = self.NAME_MAT @ v
         j = int(np.argmax(sims))
         return self.names[j][0], self.names[j][1], float(sims[j])
+
+    def _rank_name_scores(self, scores):
+        seen = set()
+        ranked = []
+        for i in np.argsort(-scores,kind="stable"):
+            category,name=self.names[i][:2]
+            if name not in seen:
+                ranked.append((category,name,float(scores[i])))
+                seen.add(name)
+                if len(ranked)==3:
+                    break
+        return tuple(ranked)
+
+    def _name_fit_top(self, card):
+        return self._rank_name_scores(self.NAME_MAT @ _vec(card.crop(ROI_NAME)))
 
     def _sift_verify(self, card):
         self._ensure_sift()
@@ -236,6 +255,8 @@ class ShopCardRecognizer:
                 return t
         return None
 
+    center_fixed_first = True
+
     def recognize(self, card, with_price=True):
         """识别一张牌；``with_price=False`` 不查价格，输出 ``price:?``。
 
@@ -247,7 +268,7 @@ class ShopCardRecognizer:
         if _crop_archive is not None:
             _crop_archive.save(card, 's')
         match = self._match(card, self._name_fit(card))
-        return self._finish(card, self._hash_unknown(card, match), with_price, _t0)
+        return self._finish(card, match, with_price, _t0)
 
     def recognize_many(self, cards, with_price=True):
         """按槽位顺序批量识别，复用相同像素的卡片匹配结果。"""
@@ -258,8 +279,9 @@ class ShopCardRecognizer:
         if not cards:
             return []
         started = _time.perf_counter() if _recog_log is not None else None
+        center_enabled = os.environ.get("WXQ_SHOP_CENTER_RECOVERY", "1") == "1"
         keys = [
-            (card.mode, blake2b(card.tobytes(), digest_size=16).digest())
+            (center_enabled, card.mode, blake2b(card.tobytes(), digest_size=16).digest())
             for card in cards
         ]
         matches = {}
@@ -277,8 +299,14 @@ class ShopCardRecognizer:
                 key: (*self.names[j][:2], float(scores[j, column]))
                 for column, (key, j) in enumerate(zip(pending, np.argmax(scores, axis=0)))
             }
-            fallback = {key: card for key, card in pending.items()
-                        if name_matches[key][2] <= NAME_TH}
+            pre_sift = {
+                key: self._match_before_sift(
+                    card,name_matches[key],center_enabled,
+                    lambda column=column: self._rank_name_scores(scores[:,column]),
+                )
+                for column,(key, card) in enumerate(pending.items())
+            }
+            fallback = {key: card for key, card in pending.items() if pre_sift[key] is None}
             sift_matches = {}
             if len(fallback) > 1:
                 self._ensure_sift()
@@ -290,8 +318,9 @@ class ShopCardRecognizer:
                 }
                 sift_matches = {key: self._sift_votes(job.result()) for key, job in futures.items()}
             for key, card in pending.items():
-                match = self._match(card, name_matches[key], sift_matches.get(key))
-                match = self._hash_unknown(card, match)
+                match = pre_sift[key]
+                if match is None:
+                    match = self._match_sift(card, name_matches[key][2], sift_matches.get(key))
                 matches[key] = match
                 self._match_cache[key] = match
                 if len(self._match_cache) > 256:
@@ -309,15 +338,12 @@ class ShopCardRecognizer:
             )
         return results
 
-    def _hash_unknown(self, card, match):
-        if match[1] is not None:
-            return match
-        hit = card_hash.lookup(card, 'shop')
-        if hit is None:
-            return match
-        return hit.category, hit.name, hit.title_score, '双区哈希', 0
-
     def _match(self, card, name_match, sift_match=None):
+        center_enabled = os.environ.get("WXQ_SHOP_CENTER_RECOVERY", "1") == "1"
+        return (self._match_before_sift(card, name_match, center_enabled)
+                or self._match_sift(card, name_match[2], sift_match))
+
+    def _match_before_sift(self, card, name_match, center_enabled, ranked_probe=None):
         cat, name, score = name_match
         scoped = special.shop(card, name, score)
         if scoped is not None:
@@ -325,6 +351,21 @@ class ShopCardRecognizer:
             return '效果牌', row['name'], name_score, '专项名条+卡图', 0
         if score > NAME_TH:
             return cat, name, score, 'name', 0
+        if guarded := self.guarded_art.match(card):
+            category, name, guarded_score = guarded
+            return category, name, guarded_score, '补采名条+卡图', 0
+        if center_enabled:
+            from wanxiangqi_shop_center import match as match_center
+            hit = match_center(
+                card,lambda: name_match,fixed_only=True,
+                ranked_probe=ranked_probe or (lambda: self._name_fit_top(card)),
+            )
+            if hit is not None:
+                label, category, quality, route = hit
+                return category, label, quality, route, 0
+        return None
+
+    def _match_sift(self, card, score, sift_match=None):
         entry, votes = self._sift_verify(card) if sift_match is None else sift_match
         if entry is None or votes < SIFT_VOTES:
             return None, None, score, '无', votes
