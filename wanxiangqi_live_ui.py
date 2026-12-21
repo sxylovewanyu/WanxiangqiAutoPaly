@@ -143,7 +143,64 @@ def live_foreground(view,previous=None):
 
 PROTECTION_CANCEL_BOX = (203, 274, 351, 300)
 
+# Match the exact question, close symbol and Cancel glyphs as separate anchors.
+# The button fill is deliberately not an input: both light and dark fills exist.
+_PROTECTION_TEXT_LAYOUTS = {
+    "wide": ({"body":(207,198,509,225),"x":(507,115,532,137),
+              "cancel":(262,283,291,302)}, (203,279,351,310)),
+    "narrow": ({"body":(207,196,509,225),"x":(499,122,535,151),
+                "cancel":(263,278,292,295)}, PROTECTION_CANCEL_BOX),
+}
+
+
+@lru_cache(maxsize=2)
+def _protection_text_templates(profile):
+    regions,_ = _PROTECTION_TEXT_LAYOUTS[profile]
+    return {name:cv2.imread(str(ROOT/f"protection_text_{profile}_{name}.png"),cv2.IMREAD_GRAYSCALE)
+            for name in regions}
+
+
+def _protection_text_cancel(view):
+    # Shape and text are measured on normalized current-window pixels only.
+    work = cv2.Laplacian(gray_scene(view),cv2.CV_32F)
+    for profile,(regions,cancel_box) in _PROTECTION_TEXT_LAYOUTS.items():
+        locations={}
+        template_set = _protection_text_templates(profile)
+        for key,threshold in (("body",.80),("x",.74),("cancel",.78)):
+            template=template_set[key]
+            if template is None:
+                break
+            x,y,X,Y=regions[key]
+            l,t=max(0,x-25),max(0,y-22)
+            chip=work[t:Y+22,l:X+25]
+            match=cv2.matchTemplate(chip,cv2.Laplacian(template,cv2.CV_32F),cv2.TM_CCOEFF_NORMED)
+            _,score,_,(a,b)=cv2.minMaxLoc(match)
+            if score < threshold:
+                break
+            locations[key]=(l+a-x,t+b-y)
+        if len(locations)!=3:
+            continue
+        ox,oy=locations["body"]
+        if any(max(abs(dx-ox),abs(dy-oy))>10 for dx,dy in locations.values()):
+            continue
+        dx,dy=locations["cancel"]
+        x,y,X,Y=cancel_box
+        # No evidence from the right confirmation button may generate a target.
+        if X+dx >= 360:
+            continue
+        return _matched_control(((x+X+2*dx)/1440,(y+Y+2*dy)/900),cancel_box)
+    return None
+
+
 def protection_cancel_point(view):
+    if view.width < 320 or view.height < 180 or not 1.5 <= view.width/view.height <= 1.85:
+        return None
+    if (target:=_protection_cancel_legacy(view)) is not None:
+        return target
+    return _protection_text_cancel(view)
+
+
+def _protection_cancel_legacy(view):
     if view.width<320 or view.height<180 or not 1.5<=view.width/view.height<=1.72:
         return None
     work=gray_scene(view)
