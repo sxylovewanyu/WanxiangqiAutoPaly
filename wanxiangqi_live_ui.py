@@ -165,6 +165,7 @@ def _protection_text_cancel(view):
     work = cv2.Laplacian(gray_scene(view),cv2.CV_32F)
     for profile,(regions,cancel_box) in _PROTECTION_TEXT_LAYOUTS.items():
         locations={}
+        scores={}
         template_set = _protection_text_templates(profile)
         for key,threshold in (("body",.80),("x",.74),("cancel",.78)):
             template=template_set[key]
@@ -175,8 +176,14 @@ def _protection_text_cancel(view):
             chip=work[t:Y+22,l:X+25]
             match=cv2.matchTemplate(chip,cv2.Laplacian(template,cv2.CV_32F),cv2.TM_CCOEFF_NORMED)
             _,score,_,(a,b)=cv2.minMaxLoc(match)
+            # The dim narrow dialog can blend into the background. Relax only
+            # the Cancel glyph when its exact question and close mark are strong.
+            if (key == "cancel" and profile == "narrow"
+                    and scores.get("body", 0) >= .94 and scores.get("x", 0) >= .93):
+                threshold = .67
             if score < threshold:
                 break
+            scores[key]=score
             locations[key]=(l+a-x,t+b-y)
         if len(locations)!=3:
             continue
