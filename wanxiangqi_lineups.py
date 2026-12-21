@@ -18,6 +18,7 @@ HEADER = re.compile(r"本局禁(?:用)?|禁用|禁[:：]?")
 def configuration():
     return json.loads(PATH.read_text(encoding="utf-8"))
 
+ali_mode = False
 _active = False
 
 def reset():
@@ -36,10 +37,15 @@ def active():
     return _active
 
 def roster():
+    if ali_mode:
+        from wanxiangqi.ali_strategy import FINAL, OPENER, ENGINE
+        return tuple("武则天" if n == ENGINE else n for n in (*FINAL, OPENER))
     return tuple(configuration()["必拿英雄"]) if _active else ()
 
 def wanted_chessmaster():
     """每套阵容单独指定；名称为空则只保留手动操作。"""
+    if ali_mode:
+        return "阿离"
     # Only a deliberately started test process receives this variable.
     # It does not rewrite either lineup's saved default.
     if os.getenv("WXQ_TEST_CHESSMASTER", "").strip() in {"瑶", "瑶妹"}:

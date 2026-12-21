@@ -16,10 +16,12 @@ from pathlib import Path
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import blake2b
+from tempfile import NamedTemporaryFile
+from zipfile import BadZipFile, ZIP_STORED, ZipFile
 
 import numpy as np
 import cv2
-from PIL import Image
+from PIL import Image, __version__ as PIL_VERSION
 
 try:
     import os as _os
@@ -57,6 +59,112 @@ ROI_PRICE = (203, 9, 257, 65)     # 右上价格 54x56
 ROI_BADGE = (7, 9, 61, 65)        # 左上星级徽 54x56
 
 CAT_MAP = {'英雄': 'hero', '英雄牌': 'hero', '效果': 'effect', '效果牌': 'effect', '装备': 'equip', '装备牌': 'equip', '牌背': 'back'}
+
+
+_SIFT_FEATURES = 400
+_SIFT_DESCRIPTOR_WIDTH = 128
+_SIFT_CACHE = Path(HERE).parents[2] / '日志' / '识别缓存' / '商店SIFT描述子-v1.npz'
+_SIFT_CACHE_VERSION = 1
+_SIFT_CACHE_MAX_ROWS = 1_000_000
+_SIFT_CACHE_KEYS = {'digest.npy', 'descriptors.npy', 'labels.npy', 'source_indices.npy'}
+
+
+def _sift_digest(sources):
+    """Exact identity of model inputs, including ordered asset contents and tool versions."""
+    digest = blake2b(digest_size=32)
+    settings = (_SIFT_CACHE_VERSION, _SIFT_FEATURES, _SIFT_DESCRIPTOR_WIDTH,
+                cv2.__version__, cv2.getBuildInformation(), PIL_VERSION, np.__version__)
+    digest.update(json.dumps(settings, ensure_ascii=False).encode())
+    digest.update(Path(__file__).read_bytes())
+    for category, name, path in sources:
+        digest.update(json.dumps((category, name, str(path)), ensure_ascii=False).encode())
+        with path.open('rb') as asset:
+            asset_digest = blake2b(digest_size=32)
+            for chunk in iter(lambda: asset.read(1024 * 1024), b''):
+                asset_digest.update(chunk)
+        digest.update(asset_digest.digest())
+    return digest.digest()
+
+
+def _sift_read_array(archive, key, dtype, shape_ok, max_size):
+    # Read and check the NPY header before allocating data. Never allow pickle or
+    # allocate from an unchecked shape, even if a local cache is damaged.
+    info = archive.getinfo(key)
+    if info.compress_type != ZIP_STORED or info.file_size > max_size + 1024:
+        raise ValueError('SIFT cache entry too large')
+    with archive.open(info) as handle:
+        if np.lib.format.read_magic(handle) != (1, 0):
+            raise ValueError('Unsupported SIFT NPY format')
+        shape, fortran_order, actual_dtype = np.lib.format.read_array_header_1_0(handle, max_header_size=1024)
+        dtype = np.dtype(dtype)
+        if actual_dtype != dtype or fortran_order or not shape_ok(shape):
+            raise ValueError('Invalid SIFT cache array header')
+        size = int(np.prod(shape, dtype=np.int64)) * dtype.itemsize
+        if size > max_size or handle.tell() + size != info.file_size:
+            raise ValueError('Invalid SIFT cache array size')
+        raw = handle.read(size)
+        if len(raw) != size:
+            raise ValueError('Truncated SIFT cache array')
+    return np.frombuffer(raw, dtype=dtype).reshape(shape)
+
+
+def _sift_load(path, digest, source_count):
+    """Return cached descriptors, labels and included source indices, or None."""
+    max_rows = min(_SIFT_CACHE_MAX_ROWS, source_count * _SIFT_FEATURES * 2)
+    try:
+        if path.stat().st_size > max_rows * 520 + 65_536:
+            return None
+        with ZipFile(path) as archive:
+            members = archive.namelist()
+            if len(members) != 4 or set(members) != _SIFT_CACHE_KEYS:
+                return None
+            got_digest = _sift_read_array(archive, 'digest.npy', np.uint8,
+                                          lambda s: s == (32,), 32)
+            if got_digest.tobytes() != digest:
+                return None
+            source_indices = _sift_read_array(
+                archive, 'source_indices.npy', np.int64,
+                lambda s: len(s) == 1 and 0 < s[0] <= source_count, source_count * 8)
+            if (np.any(source_indices < 0) or np.any(source_indices >= source_count)
+                    or np.any(source_indices[1:] <= source_indices[:-1])):
+                return None
+            descriptors = _sift_read_array(
+                archive, 'descriptors.npy', np.float32,
+                lambda s: len(s) == 2 and 10 <= s[0] <= max_rows and s[1] == _SIFT_DESCRIPTOR_WIDTH,
+                max_rows * _SIFT_DESCRIPTOR_WIDTH * 4)
+            labels = _sift_read_array(archive, 'labels.npy', np.int64,
+                                      lambda s: s == (len(descriptors),), max_rows * 8)
+            if (labels[0] != 0 or labels[-1] != len(source_indices) - 1
+                    or np.any(labels < 0) or np.any(labels >= len(source_indices))
+                    or np.any((labels[1:] != labels[:-1]) & (labels[1:] - labels[:-1] != 1))
+                    or np.any(np.bincount(labels, minlength=len(source_indices)) < 10)
+                    or not np.isfinite(descriptors).all()):
+                return None
+            return descriptors, labels, source_indices
+    except (OSError, ValueError, TypeError, OverflowError, EOFError, BadZipFile,
+            KeyError, RuntimeError, NotImplementedError):
+        return None
+
+
+def _sift_save(path, digest, descriptors, labels, source_indices):
+    temporary = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=path.parent, prefix='shop-sift-', suffix='.tmp',
+                                delete=False) as handle:
+            temporary = Path(handle.name)
+            np.savez(handle, digest=np.frombuffer(digest, dtype=np.uint8),
+                     descriptors=descriptors, labels=labels, source_indices=source_indices)
+        os.replace(temporary, path)
+    except OSError:
+        # Read-only project/running out of space does not disable SIFT recognition.
+        pass
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _vec(img160x32):
@@ -136,29 +244,51 @@ class ShopCardRecognizer:
         special.shop_bank()  # share the existing background warm-up
         if self.flann is not None:
             return
-        self.sift = cv2.SIFT_create(nfeatures=400)
-        descriptors, labels, entries = [], [], []
+        sift = cv2.SIFT_create(nfeatures=_SIFT_FEATURES)
         backs = [
             ('牌背', Path(path).stem, Path(path))
             for path in sorted(glob.glob(os.path.join(HERE, '牌背', '*.jpg')))
         ]
-        for category, name, path in (*self.faces, *backs):
-            with Image.open(path) as image:
-                gray = np.asarray(image.convert('L'))
-            _, features = self.sift.detectAndCompute(gray, None)
-            if features is None or len(features) < 10:
-                continue
-            labels.extend([len(entries)] * len(features))
-            entries.append((category, name))
-            descriptors.append(features)
-        self.D = np.vstack(descriptors).astype(np.float32)
-        self.L = np.array(labels)
-        self.E = entries
-        self.flann = cv2.FlannBasedMatcher({'algorithm': 1, 'trees': 5}, {'checks': 32})
-        # 预建索引（一次建树，确定性且约150x快于每次调用重建）
-        if self.D is not None:
-            self.flann.add([np.ascontiguousarray(self.D, dtype=np.float32)])
-            self.flann.train()
+        sources = (*self.faces, *backs)
+        cache_enabled = os.environ.get('WXQ_SHOP_SIFT_CACHE', '1') != '0'
+        digest = None
+        if cache_enabled:
+            try:
+                digest = _sift_digest(sources)
+            except OSError:
+                pass
+        cached = _sift_load(_SIFT_CACHE, digest, len(sources)) if digest is not None else None
+        if cached is None:
+            descriptors, labels, source_indices = [], [], []
+            for index, (_, _, path) in enumerate(sources):
+                with Image.open(path) as image:
+                    gray = np.asarray(image.convert('L'))
+                _, features = sift.detectAndCompute(gray, None)
+                if features is None or len(features) < 10:
+                    continue
+                labels.extend([len(source_indices)] * len(features))
+                source_indices.append(index)
+                descriptors.append(features)
+            D = np.vstack(descriptors).astype(np.float32)
+            L = np.array(labels, dtype=np.int64)
+            source_indices = np.array(source_indices, dtype=np.int64)
+            if digest is not None:
+                try:
+                    unchanged = _sift_digest(sources) == digest
+                except OSError:
+                    unchanged = False
+                if unchanged:
+                    _sift_save(_SIFT_CACHE, digest, D, L, source_indices)
+        else:
+            D, L, source_indices = cached
+        E = [sources[index][:2] for index in source_indices]
+        # Rebuild the native FLANN index from identical validated numeric data.
+        # Publish only a fully trained index to keep interrupted preheat retryable.
+        flann = cv2.FlannBasedMatcher({'algorithm': 1, 'trees': 5}, {'checks': 32})
+        flann.add([np.ascontiguousarray(D, dtype=np.float32)])
+        flann.train()
+        self.sift, self.D, self.L, self.E = sift, D, L, E
+        self.flann = flann
 
     def _name_fit(self, card):
         strip = card.crop(ROI_NAME)
@@ -349,7 +479,7 @@ class ShopCardRecognizer:
         if scoped is not None:
             row, name_score, _art_score = scoped
             return '效果牌', row['name'], name_score, '专项名条+卡图', 0
-        if score > NAME_TH:
+        if score >= NAME_TH:
             return cat, name, score, 'name', 0
         if guarded := self.guarded_art.match(card):
             category, name, guarded_score = guarded

@@ -17,6 +17,7 @@ def _isolated_auction_bids(tmp_path, monkeypatch):
 def _disable_project_roi_logs(monkeypatch):
     """Tests explicitly opt in to a temporary archive, never the live project log."""
     monkeypatch.setenv("WXQ_LOG_ACTION_ROI","0")
+    monkeypatch.setenv("WXQ_PIC_SAVE_FLAG","0")
 
 
 @pytest.fixture(autouse=True)

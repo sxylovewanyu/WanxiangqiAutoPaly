@@ -34,6 +34,27 @@ def read_votes(view):
     return result
 
 
+def preferred_template_bank(previous, vote):
+    """Previous verified family permits optimization only if this frame agrees."""
+    if previous in {"备战","战斗","拍卖","强化选择"}:
+        family = vote.get("family")
+        context = vote.get("board_context", {})
+        board_and_round = (
+            context.get("confirmed") and context.get("has_players_or_field")
+            and {"board_controls","round"} <= set(vote.get("deciding_features", ()))
+            and not vote.get("vetoes")
+        )
+        if family == "preparation" and (prep_vote_clear(vote) or board_and_round):
+            return "preparation"
+        if family == "auction" and not vote.get("transition"):
+            return "auction"
+    if (isinstance(previous, str) and previous.startswith("局外")
+            and not vote.get("family") and not vote.get("board_context", {}).get("confirmed")):
+        # The state-rule layer must also find a present-frame match-room button.
+        return "outside"
+    return None
+
+
 def prep_vote_clear(vote):
     """A visible phase button can remain behind an overlay. Require the lower HUD too."""
     context = vote.get("board_context", {})
@@ -50,8 +71,27 @@ def prep_route_clear(vote):
     return prep_vote_clear(vote) or bool(vote.get("prep_phase_fallback"))
 
 
+def ali_hud_phase(state, screen, rule, vote, read_hud):
+    """Use the local player's current HP and clover, not the old five-vote gate."""
+    if (read_hud is None or screen is not None
+            or state not in {"未识别", BOARD_WAIT, "局内-棋盘", "备战", "战斗"}
+            or getattr(rule, "selection_kind", None)
+            or str(getattr(rule,"label","") or "").startswith(("拍卖","局外","对局准备","战斗结束"))
+            or vote.get("family") == "auction" or vote.get("transition")
+            or vote.get("reason") == "auction_preparation_conflict"
+            or set(vote.get("vetoes", ())) & {"spectator","wait","battle_warning","battle_stats"}):
+        return None
+    hud = read_hud()
+    health = getattr(hud,"health",None)
+    if type(health) is not int or not 1 <= health <= 60:
+        return None  # not a confirmed player HP row; leave the existing scene result alone
+    vote["ali_hud_verified"] = True
+    vote["prep_phase_fallback"] = getattr(hud,"clover",None) is not True
+    return "备战" if vote["prep_phase_fallback"] else "战斗"
+
+
 def select_state(state, screen, rule, vote, *, ready_visible, auction_open_text=None,
-                 auction_phase_text=None, prep_exact_text=None, folded_board_visible=None):
+                 auction_phase_text=None, prep_exact_text=None, folded_board_visible=None, open_shop_ready=False):
     """Return routing only. Never generate click coordinates or authorization."""
     label = str(getattr(rule, "label", "") or "")
     family = vote.get("family")
@@ -93,6 +133,27 @@ def select_state(state, screen, rule, vote, *, ready_visible, auction_open_text=
         return BOARD_WAIT, None
     if state == "战斗":
         return state, screen
+    # An open shop can cover the bench/level anchors used by the folded-board
+    # quorum. The exact current ready button plus independent shop controls,
+    # round title and board controls prove this alternative layout.
+    if (open_shop_ready and family in {"preparation","board"} and not vetoes
+            and not vote.get("transition") and state in {"未识别",BOARD_WAIT,"局内-棋盘","备战"}
+            and getattr(rule,"shop_open",None) is True and label=="备战-商店展开-备战中"
+            and {"round","board_controls","shop_odds","shop_refresh"} <= set(vote.get("matched",()))
+            and prep_exact_text is not None and prep_exact_text()):
+        vote["prep_controls_verified"] = True
+        vote["prep_fallback_evidence"] = "open_shop_ready"
+        return "备战", None
+    if (open_shop_ready and family in {None,"preparation","board"} and not vetoes
+            and not vote.get("transition") and state in {"未识别",BOARD_WAIT,"局内-棋盘","备战"}
+            and getattr(rule,"shop_open",None) is False and label=="备战-商店折叠-备战中"
+            and {"board_energy","round"} <= set(vote.get("matched",()))
+            and prep_exact_text is not None and prep_exact_text()):
+        # A folded shop is a valid prep layout. Round header + energy are
+        # independent of the exact ready/start text in the lower right.
+        vote["prep_controls_verified"] = True
+        vote["prep_fallback_evidence"] = "folded_shop_ready"
+        return "备战", None
     if family == "preparation":
         # 单靠旧按钮模板不够。允许棋盘纹理和头像都失配的帧，但只在两个
         # 底栏 HUD 同时在、无覆盖/战斗否决、且按钮 OCR 一致时确认。

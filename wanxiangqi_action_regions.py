@@ -35,12 +35,13 @@ def publish(frame, target_id, bbox, *, label="", point=None, actionable=True):
     return entry
 
 
-def is_shop_purchase(frame, label, bbox):
+def is_shop_purchase(frame, label, bbox, *, require_title=True):
     box = fg.xyxy(bbox)
     if not label.startswith("购买 ") or box is None:
         return False
     matches = [item for key,item in targets(frame).items()
-               if key.startswith("shop.") and item.get("shop_profile")
+               if key.startswith("shop.") and (item.get("shop_profile") if require_title
+                                                  else item.get("recognized_shop_slot"))
                and item["actionable"] and item["bbox"] == box
                and item["label"] == label.removeprefix("购买 ")]
     return len(matches) == 1
@@ -76,6 +77,7 @@ def publish_cards(frame, group, cards):
                          actionable=bool(name) and not card.get("target_stale")
                          and card.get("kind") != "牌背")
         if group == "shop" and target and target["actionable"]:
+            target["recognized_shop_slot"] = type(key) is int and 1 <= key <= 4
             label_box = fg.xyxy(card.get("name_bbox_xyxy_normalized"))
             calibrated = subbox(box, NAME_BOX)
             if label_box and all(abs(x-y) < .001 for x,y in zip(label_box, calibrated)):

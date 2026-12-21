@@ -67,6 +67,11 @@ def _in_match():
     return bool(_rejection_scope and _rejection_scope[0]=="match")
 
 
+def match_action_disabled(key: str) -> bool:
+    """Read the same match-local breaker used by send, without consuming a frame."""
+    return _in_match() and key in _match_disabled
+
+
 def _note_action_failure(key, *, wall=None):
     if not _in_match() or not key or key in _match_disabled:
         return
@@ -201,15 +206,61 @@ class Intent:
     used: bool = False
     board_exit: bool = False
     shop_purchase: str | None = None
+    archive_label: str | None = None
+    exact_center: bool = False
+    verify_shop_name: bool = True
 
 
 _intent:ContextVar[Intent|None]=ContextVar("wxq_action_intent", default=None)
 _sent:ContextVar[bool]=ContextVar("wxq_transport_authorized", default=False)
 
 
+@dataclass
+class ShopPair:
+    frame: Image.Image
+    targets: tuple
+    next_index: int = 0
+    failed: bool = False
+
+
+_shop_pair = ContextVar("wxq_shop_pair", default=None)
+
+
+@contextmanager
+def shop_pair(frame, targets):
+    """Allow exactly two ordered, disjoint shop targets from an unused frame."""
+    pair = tuple((name, xyxy(box)) for name, box in targets)
+    if (frame is None or getattr(frame,"_wxq_consumed_frame",False) or len(pair)!=2
+            or any(not name or box is None for name,box in pair) or _shop_pair.get() is not None):
+        raise ActionCancelled("连买取消：缺少两个独立的当前牌位")
+    first, second = pair[0][1],pair[1][1]
+    if min(first[2],second[2]) > max(first[0],second[0]) and min(first[3],second[3]) > max(first[1],second[1]):
+        raise ActionCancelled("连买取消：两个牌位范围重叠")
+    scope = ShopPair(frame,pair)
+    token = _shop_pair.set(scope)
+    try:
+        yield scope
+    finally:
+        _shop_pair.reset(token)
+
+
+def shop_pair_allows(frame, name, box):
+    pair = _shop_pair.get()
+    return bool(pair is not None and pair.frame is frame and not pair.failed
+                and pair.next_index < len(pair.targets)
+                and pair.targets[pair.next_index] == (name,xyxy(box)))
+
+
+def _shop_pair_intent(intent):
+    if (intent is not None and intent.shop_purchase and len(intent.boxes)==1
+            and shop_pair_allows(intent.frame,intent.shop_purchase,intent.boxes[0])):
+        return _shop_pair.get()
+    return None
+
+
 @contextmanager
 def bind(frame, boxes, points, *, geometry=None, board_exit=False, context_boxes=(),
-         shop_purchase=None):
+         shop_purchase=None, archive_label=None, exact_center=False, verify_shop_name=True):
     """Bind only the recognition frame, not whatever frame was captured last."""
     if frame is None and not boxes and not points:
         yield
@@ -228,8 +279,10 @@ def bind(frame, boxes, points, *, geometry=None, board_exit=False, context_boxes
     elif valid:
         combined=(*checked,*context)
         plan=Intent(frame,combined,points,geometry,
-                    board_exit=valid_exit,
-                    shop_purchase=shop_purchase if len(points)==len(combined)==1 else None)
+                    board_exit=valid_exit, archive_label=archive_label,
+                    shop_purchase=shop_purchase if len(points)==len(combined)==1 else None,
+                    exact_center=bool(exact_center and shop_purchase and len(combined)==1),
+                    verify_shop_name=bool(verify_shop_name))
     else:
         # Keep the origin so even a missing range makes this frame single-use.
         plan=Intent(frame,(),points,geometry)
@@ -296,17 +349,25 @@ def send(points, latest:Callable[[Intent, tuple[tuple[int,int,int,int],...]], tu
     """Track real attempts at the common entry for both input backends."""
     intent=active()
     key=_match_action_key((audit or {}).get("label")) if _in_match() else ""
-    if key and key in _match_disabled:
+    if key and match_action_disabled(key):
         # Leave this frame available for other actions. Do not log another attempt.
         raise MatchActionDisabled(f"本局已停用：{key}")
+    pair = _shop_pair_intent(intent)
     countable=bool(key and intent is not None and not intent.used
-                   and not getattr(intent.frame,"_wxq_consumed_frame",False))
+                   and (pair is not None or not getattr(intent.frame,"_wxq_consumed_frame",False)))
     try:
         result=_send_once(points,latest,action,audit=audit)
     except (RuntimeError,OSError,ValueError):
+        if pair is not None:
+            pair.failed=True
         if countable:
             _note_action_failure(key)
         raise
+    if pair is not None:
+        if result is False:
+            pair.failed=True
+        else:
+            pair.next_index += 1
     if countable:
         if result is False:
             _note_action_failure(key)
@@ -318,7 +379,10 @@ def send(points, latest:Callable[[Intent, tuple[tuple[int,int,int,int],...]], tu
 def _send_once(points, latest, action, *, audit=None):
     """Authorize once from the recognition frame; acquire fresh pixels only to buy."""
     intent=active()
-    if intent is None or intent.used or getattr(intent.frame,"_wxq_consumed_frame",False):
+    pair = _shop_pair.get()
+    if (intent is None or intent.used
+            or (pair is not None and pair.frame is intent.frame and _shop_pair_intent(intent) is None)
+            or (getattr(intent.frame,"_wxq_consumed_frame",False) and _shop_pair_intent(intent) is None)):
         raise ActionCancelled("帧验证取消：没有可用的原识别帧或完整目标范围")
     if not intent.boxes:
         invalidate()
@@ -329,15 +393,27 @@ def _send_once(points, latest, action, *, audit=None):
     ) or any(not contains(box,point) for point,box in zip(points,intent.boxes)):
         invalidate()
         raise ActionCancelled("帧验证取消：动作坐标不在原识别目标内")
-    invalidate()  # This origin cannot authorize a second action.
+    invalidate()  # Burn the ordinary frame; only the scoped shop pair can continue.
     label = _action_label((audit or {}).get("label"))
     purchase = intent.shop_purchase
+    verify_name = bool(purchase and intent.verify_shop_name)
     if not purchase and (label.startswith("购买 ") or label.startswith("购买商店牌位")):
         raise ActionCancelled("帧验证取消：购买缺少本帧已识别的牌名")
     log_success = audit is not None and archive.enabled()
+    original = {}
+    if audit is not None and archive.planned_enabled():
+        regions = []
+        for i, box in enumerate(intent.boxes[:len(points)]):
+            l, t, r, b = pixel_box(intent.frame.size, box)
+            original[i] = _crop(intent.frame, box)
+            role = ("起点" if i == 0 else "落点") if len(points) > 1 else "目标"
+            regions.append((role, (r-l,b-t), original[i]))
+        if regions:
+            archive.save_planned(intent.archive_label or label or str(audit.get("action") or "动作"),
+                                 tuple(regions))
     actual = (None,) * len(intent.boxes)
     score = cutoff = None
-    if purchase:
+    if verify_name:
         template = template_for(purchase)
         if template is None:
             raise ActionCancelled("帧验证取消：牌名模板缺失或无法可靠区分")
@@ -363,17 +439,19 @@ def _send_once(points, latest, action, *, audit=None):
     if log_success and result is not False:
         archive.save_success({
             **audit, "time":datetime.now().astimezone().isoformat(timespec="milliseconds"),
-            "result":"input_sent", "secondary_verification":bool(purchase),
+            "result":"input_sent", "secondary_verification":verify_name,
             "frame_size":intent.frame.size, "recognition_points":intent.points,
             "regions":[{"role":"context" if i>=len(points) else (
                         "target" if len(points)==1 else ("source" if i==0 else "destination")),
                         "bbox_xyxy_normalized":box, "bbox_px":pixel_box(intent.frame.size,box),
                         "similarity":round(score,4) if score is not None else None,
-                        "profile":"shop_name_template" if purchase else "verification_disabled",
+                        "profile":"shop_name_template" if verify_name else
+                                  "shop_recognition_frame" if purchase else "verification_disabled",
                         **({"shop_scores":{"name":round(score,4),"threshold":round(cutoff,4)}}
-                           if purchase else {})}
+                           if verify_name else {})}
                        for i,box in enumerate(intent.boxes)]
-        },tuple(_crop(intent.frame,box) for box in intent.boxes),actual)
+        },tuple(original[i] if i in original else _crop(intent.frame,box)
+                for i,box in enumerate(intent.boxes)),actual)
     return result
 
 
@@ -397,7 +475,12 @@ def send_click(point, latest, geometry, action, *, audit=None):
     """Verify first, then choose the actual click pixel before the single dispatch."""
     intent=active()
     def dispatch():
-        px,py=random_click_point(intent.boxes[0],geometry)
+        if intent.exact_center:
+            l,t,r,b=intent.boxes[0]
+            x,y,w,h=geometry
+            px,py=round(x+w*(l+r)/2),round(y+h*(t+b)/2)
+        else:
+            px,py=random_click_point(intent.boxes[0],geometry)
         if audit is not None:
             audit["input_points_px"]=[(px,py)]
         return action(px,py)

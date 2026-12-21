@@ -106,7 +106,7 @@ from pathlib import Path
 from typing import Any
 
 from wanxiangqi_env import ensure_dependencies
-from wanxiangqi_timing import log_timing, timed
+from wanxiangqi_timing import log_timing, timed, trace_action, trace_stage
 
 ensure_dependencies()
 
@@ -524,6 +524,11 @@ def action_capture_gap() -> float:
         0.0,
         _LAST_ACTION_GAP - (monotonic_shared() - _LAST_ACTION_AT),
     )
+
+
+def last_input_stamp() -> float:
+    """Shared-clock timestamp of the last input, including keyboard actions."""
+    return _LAST_INPUT_AT
 
 
 def capture_deadline() -> float:
@@ -1116,7 +1121,8 @@ def _mouse(*arguments: Any) -> str:
         global _CLICK_GAP_OVERRIDE
         _CLICK_GAP_OVERRIDE=None
         raise
-    save_action_shot("前",_ACTION_SHOT_LABEL or verb,allow_capture=False,view=claim.frame)
+    with trace_stage("动作前截图归档"):
+        save_action_shot("前",_ACTION_SHOT_LABEL or verb,allow_capture=False,view=claim.frame)
     return result
 
 
@@ -1134,12 +1140,13 @@ def _mouse_unchecked(*arguments: Any) -> str:
         # 画面改掉，上一张“后”图就永远拍不到了。
         flush_pending_after_shot()
         save_action_shot("前", _ACTION_SHOT_LABEL or verb)
-    result = subprocess.run(
-        [str(_helper()), *[str(argument) for argument in arguments]],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    with trace_stage(f"原生助手/{verb}"):
+        result = subprocess.run(
+            [str(_helper()), *[str(argument) for argument in arguments]],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or "鼠标助手执行失败。")
     if verb == "click" and not frame_guard.backend_authorized():
@@ -1980,14 +1987,16 @@ def cell_random_point(
     row: int,
     column: int,
     rng: Any = None,
+    *,
+    area: float = CELL_RANDOM_AREA,
 ) -> tuple[float, float]:
-    """席位中心附近、面积 30% 的矩形内的随机落点。
+    """席位中心附近、指定面积比例 的矩形内的随机落点。
 
     ``rng`` 传 ``random.Random`` 实例可以复现；不传用模块级 ``random``。
     校准/识别仍用确定的 ``cell_center``，只有真正上阵/落子才随机。
     """
     x, y, width, height = cell_rect(config, row, column)
-    side = math.sqrt(CELL_RANDOM_AREA)
+    side = math.sqrt(area)
     generator = rng or random
     point = (
         x + width / 2 + generator.uniform(-width * side / 2, width * side / 2),
@@ -3473,6 +3482,17 @@ def _talent_label(option: dict[str, Any]) -> str:
     return str(option.get("name") or option["text"]).strip()
 
 
+def actionable_talent_options(options, image, config):
+    """Filter before ranking: a title alone is not a clickable card."""
+    y = talent_click_y(config)
+    return [
+        option for option in options
+        if (bounds := action_regions.card_bounds(option)) is not None
+        and frame_guard.contains(bounds, (float(option["centre"]) / image.width, y), epsilon=0)
+        and not frame_guard.match_action_disabled(f"选择天赋 {_talent_label(option)}")
+    ]
+
+
 def choose_talent(
     options: list[dict[str, Any]],
     priority: dict[str, dict[str, Any]],
@@ -4268,32 +4288,33 @@ def press_key(
 
 
 def press_talent_space(frame, proof, owner):
-    """Send exactly one desktop space after confirming the same preview on a fresh crop."""
-    rect=getattr(frame,"rect",None)
-    if not owner or not rect or globals().get("_ADB_YIELD_ACTIONS"):
-        return False
-
-    def send_space():
-        if not _same_window_owner(frontmost_app(),owner):
-            raise frame_guard.ActionCancelled("游戏已失去焦点，取消空格")
-        _mouse_unchecked("keychar"," ")
-        return True
-
-    return frame_guard.send_scoped_shortcut(frame.view,proof,rect,send_space)
+    """Dismiss the confirmed talent preview with ordered Esc then Space."""
+    with trace_action("天赋后 Esc+空格", execute=True, frame=frame, kind="受控按键") as trace:
+        rect=getattr(frame,"rect",None)
+        if not owner or not rect or globals().get("_ADB_YIELD_ACTIONS"):
+            return trace.result(False)
+        def send_keys():
+            for key in KEY_SHORTCUTS["blank_esc_first"]:
+                if not _same_window_owner(frontmost_app(),owner):
+                    raise frame_guard.ActionCancelled("游戏已失去焦点，取消天赋后 Esc+空格")
+                _mouse_unchecked("keychar",key)
+            return True
+        with trace_stage("受控按键/帧校验与发送"):
+            return trace.result(frame_guard.send_scoped_shortcut(frame.view,proof,rect,send_keys))
 
 
 def press_recovery_space(frame, owner):
     """Emergency in-game Space only, not the older ESC+Space shortcut."""
-    if not owner or not getattr(frame,"rect",None) or globals().get("_ADB_YIELD_ACTIONS"):
-        return False
-
-    def dispatch():
-        if not _same_window_owner(frontmost_app(),owner):
-            raise frame_guard.ActionCancelled("游戏已失去焦点，取消恢复空格")
-        _mouse_unchecked("keychar"," ")
-        return True
-
-    return frame_guard.send_recovery_space(frame.view,dispatch)
+    with trace_action("恢复空格", execute=True, frame=frame, kind="受控按键") as trace:
+        if not owner or not getattr(frame,"rect",None) or globals().get("_ADB_YIELD_ACTIONS"):
+            return trace.result(False)
+        def dispatch():
+            if not _same_window_owner(frontmost_app(),owner):
+                raise frame_guard.ActionCancelled("游戏已失去焦点，取消恢复空格")
+            _mouse_unchecked("keychar"," ")
+            return True
+        with trace_stage("受控按键/帧校验与发送"):
+            return trace.result(frame_guard.send_recovery_space(frame.view,dispatch))
 
 
 def dismiss_overlay(frame, owner):
@@ -4664,7 +4685,12 @@ def talent_action(
             f"候选卡牌都没有匹配到天赋牌/装备目录（读到：{listing}）；未点击。"
             "请确认当前是天赋选择界面，或加 --name 指定要选的天赋。"
         )
-    choice, reason = choose_talent(options, talent_priority(config), name)
+    eligible = actionable_talent_options(options, image, config)
+    if not eligible:
+        raise frame_guard.ActionCancelled("天赋候选缺少可用边界或已停用，下一帧重识别")
+    choice, reason = choose_talent(eligible, talent_priority(config), name)
+    if reason == "天赋牌不在排序表里，选第一张":
+        reason = "天赋牌不在排序表里，选首个可用候选"
     position = options.index(choice) + 1
     detail = f"{_talent_label(choice)}（第{position}张；{reason}）"
     fired=click_observed(

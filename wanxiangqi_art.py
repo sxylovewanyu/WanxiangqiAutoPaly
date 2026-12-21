@@ -133,6 +133,7 @@ def _template_images(scene: str, kind: str, category: str):
 def _atlas(
     root: str = str(ATLAS_DIR),
     include_talent: bool = False,
+    bench_only: bool = False,
 ) -> tuple[tuple[tuple[str, str], ...], np.ndarray]:
     """((种类, 牌名), 归一化后的主卡图向量矩阵)，只读一次。
 
@@ -144,8 +145,11 @@ def _atlas(
     atlas_sets = ATLAS_SETS + ((("天赋牌", "天赋牌"),) if include_talent else ())
     for kind, folder in atlas_sets:
         if Path(root) == ATLAS_DIR:
-            scene = "天赋" if folder == "天赋牌" else "商店"
-            images = _template_images(scene, "主卡", folder)
+            if bench_only:
+                images = _template_images("备战席位", "Benth", folder)
+            else:
+                scene = "天赋" if folder == "天赋牌" else "商店"
+                images = _template_images(scene, "主卡", folder)
         else:
             images = ((path.stem.split("_")[1], path)
                       for path in sorted((Path(root) / folder).glob("*_主卡图.*")))
@@ -231,6 +235,7 @@ def match_art(
     min_score: float = MIN_SCORE,
     include_talent: bool = False,
     include_awakened: bool = True,
+    bench_only: bool = False,
 ) -> dict[str, Any]:
     """最像的那张牌。
 
@@ -239,7 +244,7 @@ def match_art(
     ``include_talent=True`` 时备战席的“镜像迷离”等天赋牌也参与拟合。
     ``include_awakened`` 打开时，金色觉醒卡只有在明显更准时才替换主卡图结果。
     """
-    entries, matrix = _atlas(include_talent=include_talent)
+    entries, matrix = _atlas(include_talent=include_talent, bench_only=bench_only)
     small = np.asarray(image.convert("RGB").resize(MATCH_SIZE), dtype=np.float32)
     best = _best_scores(small, matrix)
     if include_awakened:

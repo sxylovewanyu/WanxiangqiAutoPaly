@@ -144,13 +144,40 @@ def live_foreground(view,previous=None):
 PROTECTION_CANCEL_BOX = (203, 274, 351, 300)
 
 def protection_cancel_point(view):
-    scores,points=_score(view,"protection")
+    if view.width<320 or view.height<180 or not 1.5<=view.width/view.height<=1.72:
+        return None
+    work=gray_scene(view)
+    scores,points=_score(view,"protection",work)
     if (scores.get("body",0)>=.77 and scores.get("x",0)>=.79
             and scores.get("buttons",0)>=.72):
-        # 双按钮模板确认布局后，用其位移定位左侧取消按钮。
-        l,t,r,b = PROTECTION_CANCEL_BOX
-        left,top,right,bottom = PROTECTION_BOXES["buttons"]
-        x,y = points["buttons"]
-        center = (x + (l+r-left-right)/1440, y + (t+b-top-bottom)/900)
-        return _matched_control(center, PROTECTION_CANCEL_BOX)
-    return None
+        l,t,r,b=PROTECTION_CANCEL_BOX
+        left,top,right,bottom=PROTECTION_BOXES["buttons"]
+        x,y=points["buttons"]
+        return _matched_control((x+(l+r-left-right)/1440,y+(t+b-top-bottom)/900),
+                                PROTECTION_CANCEL_BOX)
+    # The right confirmation button can change appearance independently.
+    # Match the prompt, the close X, and the LEFT cancel button; never use
+    # a center derived from the confirmation button for the fallback.
+    group=templates("protection")
+    if any(group.get(n) is None for n in ("body","x","buttons")):
+        return None
+    bx,by,_,_=PROTECTION_BOXES["buttons"]
+    l,t,r,b=PROTECTION_CANCEL_BOX
+    left_button=group["buttons"][t-by:b-by,l-bx:r-bx]
+    if not left_button.size:
+        return None
+    def locate(templ,box,pad):
+        x,y,X,Y=box
+        u,v=max(0,x-pad),max(0,y-pad)
+        response=cv2.matchTemplate(work[v:Y+pad,u:X+pad],templ,cv2.TM_CCOEFF_NORMED)
+        _,score,_,(a,b)=cv2.minMaxLoc(response)
+        return score,(u+a-x,v+b-y)
+    body,offset=locate(group["body"],PROTECTION_BOXES["body"],24)
+    if body<.81:
+        return None
+    close,co=locate(group["x"],PROTECTION_BOXES["x"],28)
+    cancel,ca=locate(left_button,PROTECTION_CANCEL_BOX,28)
+    if (close<.80 or cancel<.71 or any(max(abs(x-a),abs(y-b))>13
+                                         for x,y in (co,ca) for a,b in (offset,))):
+        return None
+    return _matched_control(((l+r+2*ca[0])/1440,(t+b+2*ca[1])/900),PROTECTION_CANCEL_BOX)

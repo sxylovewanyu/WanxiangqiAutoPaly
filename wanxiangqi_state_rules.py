@@ -84,6 +84,7 @@ class StateRuleResult:
     high_scores: dict[str, float] = field(default_factory=dict)
     scores: dict[str, float] = field(default_factory=dict)
     loading_evidence: str | None = None
+    template_bank: str | None = None
 
     @property
     def action_boxes(self):
@@ -112,6 +113,7 @@ class StateRuleResult:
             "auction_high": self.auction_high,
             "selection_kind": self.selection_kind,
             "high_scores": self.high_scores,
+            **({"template_bank": self.template_bank} if self.template_bank else {}),
         }
 
 
@@ -920,12 +922,13 @@ def paired_settlement(view: Image.Image) -> StateRuleResult | None:
                            exit_point=exit_point, watch_point=watch_point)
 
 
-def judge(view: Image.Image, *, settlement_checked: bool = False) -> StateRuleResult:
+def judge(view: Image.Image, *, settlement_checked: bool = False,
+          prefer_bank: str | None = None) -> StateRuleResult:
     if not settlement_checked:
         pair = paired_settlement(view)
         if pair is not None:
             return pair
-    result = _judge(view)
+    result = _judge(view, prefer_bank=prefer_bank) if prefer_bank is not None else _judge(view)
     if result.label == "局外-翻奖励卡" and result.reward_next_point is None:
         gray = np.asarray(view.convert("L").resize((MATCH_W, MATCH_H), Image.BOX), dtype=np.int16)
         for key in ("reward_next_button", "reward_next_alt_1", "reward_next_alt_2"):
@@ -1039,7 +1042,7 @@ def _jinn_choice_result(
     )
 
 
-def _judge(view: Image.Image) -> StateRuleResult:
+def _judge(view: Image.Image, *, prefer_bank: str | None = None) -> StateRuleResult:
     """当前画面 → StateRuleResult（模板判定 + 稳定区加权 + 特例）。"""
     normalized = view.convert("L").resize((MATCH_W, MATCH_H), Image.BOX)
     gray = np.asarray(normalized, dtype=np.int16)
@@ -1050,7 +1053,8 @@ def _judge(view: Image.Image) -> StateRuleResult:
         if special_effect is not None
         else 0.0
     )
-    result = _judge_non_loading(view, normalized, gray, rules, modal_score)
+    result = _judge_non_loading(view, normalized, gray, rules, modal_score, **(
+        {"prefer_bank": prefer_bank} if prefer_bank is not None else {}))
     # A whole-frame guess of the entry screen without its entry control
     # is not positive evidence and must not suppress a real loading frame.
     if result.label == login.LABEL and result.start_point is None:
@@ -1109,7 +1113,63 @@ def _match_success_result(gray: np.ndarray) -> StateRuleResult | None:
     return None
 
 
-def _judge_non_loading(view, normalized, gray, rules, modal_score) -> StateRuleResult:
+# Shared/transition templates are never filtered. Foreground controls and exact
+# reviewed frames are checked before this whole-frame matching step as before.
+def _template_group(name: str) -> str:
+    if name in (_SETTLEMENT_LABEL, "局外-积分保护卡使用", "局外-选英雄前-特殊效果"):
+        return "shared"
+    if name.startswith(("局外-匹配", "局外-开始匹配", "局外-结算-", "局外-翻奖励卡")):
+        return "outside"
+    if name.startswith(("备战", "拍卖", "天赋选择", "锦囊使用后选择")):
+        return "inside"
+    return "shared"
+
+
+def _score_template_banks(gray, rules, modal_score, preferred=None):
+    eligible = {
+        name: pair for name, pair in rules.items()
+        if name not in _LOADING_FALLBACKS
+        and (name != "局外-选英雄前-特殊效果"
+             or modal_score >= SPECIAL_EFFECT_MODAL_THRESHOLD)
+    }
+    groups = {name: _template_group(name) for name in eligible}
+    scores = {}
+
+    def read(names):
+        for name in names:
+            if name not in scores:
+                med, mask = eligible[name]
+                scores[name] = round(_mask_score(gray, med, mask), 1)
+
+    selected = "inside" if preferred in ("preparation", "auction") else preferred
+    if selected in ("inside", "outside"):
+        read(name for name in eligible if groups[name] in (selected,"shared"))
+        winner = max(scores, key=scores.get) if scores else None
+        # The current frame must agree with the independent hint. Shared
+        # foregrounds, ties, weak hits and phase disagreement are exhaustive.
+        corroborated = winner is not None and (
+            (preferred == "preparation" and winner.startswith("备战") and "战斗中" not in winner)
+            or (preferred == "auction" and winner.startswith("拍卖"))
+            or (preferred == "outside" and winner in _MATCH_ROOM_LABELS)
+        )
+        # Animated/shop board pixels can disagree with the full-frame median.
+        # The existing independent shop-lock + tier + portrait proof establishes
+        # board context, never phase; near-reviewed images still get their
+        # all-reference check before the existing shop-board return.
+        proved_shop_board = (
+            preferred == "preparation" and winner is not None
+            and winner.startswith("备战") and _shop_proves_board(gray)
+        )
+        if ((corroborated and scores[winner] >= HIGH_THRESHOLD) or proved_shop_board) and not any(
+            score >= scores[winner] for n, score in scores.items() if groups[n] == "shared"
+        ):
+            return scores, selected
+    # Restore manifest order so cross-group ties behave just as before.
+    read(eligible)
+    return {name:scores[name] for name in eligible}, "all"
+
+
+def _judge_non_loading(view, normalized, gray, rules, modal_score, *, prefer_bank=None) -> StateRuleResult:
     match = _match_success_result(gray)
     if match is not None:
         return match
@@ -1196,18 +1256,24 @@ def _judge_non_loading(view, normalized, gray, rules, modal_score) -> StateRuleR
         not known_label.startswith("锦囊使用后选择") or three_cards
     ):
         return _reviewed_scene_result(view, known_label, 100.0)
-    scores = {
-        name: round(_mask_score(gray, med, mask), 1)
-        for name, (med, mask) in rules.items()
-        if name not in _LOADING_FALLBACKS
-        and (name != "局外-选英雄前-特殊效果"
-             or modal_score >= SPECIAL_EFFECT_MODAL_THRESHOLD)
-    }
+    # Outside-room preference also needs fresh localized button evidence.
+    if prefer_bank == "outside" and not any(_scene_button_point(gray, key, .86) is not None
+                                            for key in (_MATCH_WAIT_TEXT, _MATCH_START_BUTTON)):
+        prefer_bank = None
+    scores, template_bank = _score_template_banks(gray, rules, modal_score, prefer_bank)
     if _settlement_anchor(gray, "pregame_choice_icon")[0] >= 0.83:
         scores.pop("天赋选择", None)
         scores.pop("天赋选择后-天赋预览", None)
     if not scores:
         return StateRuleResult()
+    result = _interpret_template_scores(view, normalized, gray, rules, modal_score, scores,
+                                        references, reference_labels, three_cards)
+    result.template_bank = template_bank
+    return result
+
+
+def _interpret_template_scores(view, normalized, gray, rules, modal_score, scores,
+                               references, reference_labels, three_cards):
     best = max(scores, key=scores.get)
     if scores[best] < STATE_THRESHOLD:
         near_match = _near_reviewed_scene(normalized, reference_labels, references)

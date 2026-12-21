@@ -1,5 +1,6 @@
 {
  "schema": "wanxiangqi-screen-regions/v1",
+ "pic_save_flag": 1,
  "reference_size": {
   "width": 2206,
   "height": 1379
