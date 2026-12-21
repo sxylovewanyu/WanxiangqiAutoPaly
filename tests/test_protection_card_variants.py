@@ -16,4 +16,8 @@ def test_protection_variants_require_question_close_and_left_cancel(profile,size
     assert point and point[0]<.5 and point.bbox[2]<.5
     x,y,X,Y=regions["cancel"]
     image[y:Y,x:X]=24
+    point=ui.protection_cancel_point(Image.fromarray(image).resize(size))
+    assert point and .68 < point[0] < .77 and point.bbox[3] < .36
+    x,y,X,Y=regions["body"]
+    image[y:Y,x:X]=24
     assert ui.protection_cancel_point(Image.fromarray(image).resize(size)) is None

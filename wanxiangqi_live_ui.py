@@ -163,6 +163,7 @@ def _protection_text_templates(profile):
 def _protection_text_cancel(view):
     # Shape and text are measured on normalized current-window pixels only.
     work = cv2.Laplacian(gray_scene(view),cv2.CV_32F)
+    close_fallback = None
     for profile,(regions,cancel_box) in _PROTECTION_TEXT_LAYOUTS.items():
         locations={}
         scores={}
@@ -185,6 +186,18 @@ def _protection_text_cancel(view):
                 break
             scores[key]=score
             locations[key]=(l+a-x,t+b-y)
+        # If Cancel is unclear, close only a positively identified dialog.
+        if (close_fallback is None and scores.get("body", 0) >= .92
+                and scores.get("x", 0) >= .91):
+            ox,oy=locations["body"]
+            dx,dy=locations["x"]
+            l,t,r,b=regions["x"]
+            cx,cy=(l+r+2*dx)/1440,(t+b+2*dy)/900
+            if (max(abs(dx-ox),abs(dy-oy)) <= 8
+                    and .68 <= cx <= .77 and .24 <= cy <= .36):
+                close_fallback = _matched_control(
+                    (cx,cy), ((l+r)//2-8,(t+b)//2-8,(l+r)//2+8,(t+b)//2+8)
+                )
         if len(locations)!=3:
             continue
         ox,oy=locations["body"]
@@ -196,7 +209,7 @@ def _protection_text_cancel(view):
         if X+dx >= 360:
             continue
         return _matched_control(((x+X+2*dx)/1440,(y+Y+2*dy)/900),cancel_box)
-    return None
+    return close_fallback
 
 
 def protection_cancel_point(view):
