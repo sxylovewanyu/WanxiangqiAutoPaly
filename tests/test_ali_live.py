@@ -833,7 +833,9 @@ def test_ali_ordinary_sale_requires_full_field_and_waiting_mandatory(live, monke
     player.board.heroes["桑启"]=ws.BoardHero("桑启",1,6)
     player.board.heroes["狂铁"]=ws.BoardHero("狂铁",2,4)
     player._ali_sell_tracked_hero=Mock(return_value=True)
-    monkeypatch.setattr(ws.ali_observation,"field_capacity_reached",lambda image:full)
+    if full:
+        for col,name in enumerate(("武则天","李元芳","钟馗"),1):
+            player.board.heroes[name]=ws.BoardHero(name,3,col)
     player._ali_prep(frame,obs,[hero("盾山")] if waiting else [])
     if full and waiting:
         assert player._ali_sell_tracked_hero.call_args.args[1].name=="狂铁"
@@ -1035,7 +1037,8 @@ def test_ali_full_field_does_not_deploy_nonessential_or_sell_a_mandatory_unit(li
     p.execute=True
     p.board.heroes["武则天"]=ws.BoardHero("武则天",2,6)
     p._ali_sell_tracked_hero=Mock()
-    monkeypatch.setattr(ws.ali_observation,"field_capacity_reached",lambda _:True)
+    for col,name in enumerate(("盾山","李元芳","钟馗","程咬金"),1):
+        p.board.heroes[name]=ws.BoardHero(name,3,col)
     p._ali_prep(f,o,[hero("狂铁"),hero("公孙离")])
     p._ali_sell_tracked_hero.assert_not_called()
     p.deploy_hero.assert_not_called()
@@ -1049,7 +1052,8 @@ def test_full_field_replaces_disposable_with_recognized_bench_extra_after_sale(l
     p.board.heroes["狂铁"]=ws.BoardHero("狂铁",2,4)
     p.board.heroes["武则天"]=ws.BoardHero("武则天",2,6)
     p._ali_sell_tracked_hero=Mock(return_value=True)
-    monkeypatch.setattr(ws.ali_observation,"field_capacity_reached",lambda image:"狂铁" in p.board.heroes)
+    for col,name in enumerate(("盾山","李元芳","钟馗"),1):
+        p.board.heroes[name]=ws.BoardHero(name,3,col)
     assert p._ali_prep(f,o,[hero("苏烈")])
     assert p._ali_sell_tracked_hero.call_args.args[1].name=="狂铁"
     p.deploy_hero.assert_not_called()
@@ -1057,3 +1061,13 @@ def test_full_field_replaces_disposable_with_recognized_bench_extra_after_sale(l
     assert p._ali_prep(f,o,[hero("苏烈")])
     assert p.deploy_hero.call_args.args[2:]==("苏烈",(2,4))
     p._ali_sell_tracked_hero.assert_called_once()
+
+@pytest.mark.parametrize("tier,cap",[(1,5),(2,5),(3,6),(4,6),(5,7),(6,7)])
+def test_ali_fixed_population_limits(live,monkeypatch,tier,cap):
+    p,_,_=live
+    monkeypatch.setattr(ws.ali_observation,"field_capacity_reached",Mock(side_effect=AssertionError("不读取画面人数")))
+    for col in range(1,cap):
+        p.board.heroes[str(col)]=ws.BoardHero(str(col),1,col)
+    assert not p._ali_field_at_capacity(tier)
+    p.board.heroes[str(cap)]=ws.BoardHero(str(cap),1,cap)
+    assert p._ali_field_at_capacity(tier)

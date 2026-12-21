@@ -9745,6 +9745,11 @@ class Player:
             return None
         return inside if action_regions.board_cell(self.config,inside) == box else None
 
+    def _ali_field_at_capacity(self, tier):
+        """Compare tracked occupied cells with the fixed cap for this player level."""
+        cap=ali_observation.BASE_FIELD_CAPACITY.get(tier)
+        return cap is not None and len(self.board.occupied())>=cap
+
     def _ali_carry_neighbor(self,frame,carry=None):
         """Use the recorded Yuanfang cell; do not infer a different unit or displace one."""
         yuanfang=self.board.heroes.get(ali.COINER)
@@ -10474,9 +10479,8 @@ class Player:
             else:
                 swap_target,swap_slot=waiting_name,freed_cell
         if (self.execute and getattr(frame,"state",None)==STATE_PREP and observed.bench_readable
-                and not self.watch_deploy and isinstance(frame.view,Image.Image)
-                and any(n not in board_by_name for n in bench)):
-            full=ali_observation.field_capacity_reached(frame.view)
+                and not self.watch_deploy and any(n not in board_by_name for n in bench)):
+            full=self._ali_field_at_capacity(tier)
             waiting=[n for n in bench if n in protected and n not in board_by_name
                      and not self._deploy_position_skipped(n) and not self._blocked(f"上阵{n}")]
             if full and waiting and not self.pending_buys:
@@ -10486,7 +10490,7 @@ class Player:
                 for hero in sorted(disposable,key=lambda h:(bool(h.equipment),h.awaken,h.level,h.name)):
                     if self._ali_sell_tracked_hero(frame,hero,observed.energy):
                         baseline=ali_observation.BASE_FIELD_CAPACITY.get(tier)
-                        self.talk(f"阿离：画面确认满员（{tier}级常规{baseline or '未知'}人），出售{hero.name}给必选英雄腾位")
+                        self.talk(f"阿离：场上已达{tier}级的{baseline}人上限，出售{hero.name}给必选英雄腾位")
                         return True
             if full and not waiting and not self.pending_buys and self._ali_bench_swap_round!=self.rounds:
                 bench_extras=[n for n in bench if n not in protected and not self._deploy_position_skipped(n)
