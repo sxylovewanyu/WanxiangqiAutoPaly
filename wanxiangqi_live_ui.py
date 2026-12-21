@@ -217,7 +217,40 @@ def protection_cancel_point(view):
         return None
     if (target:=_protection_cancel_legacy(view)) is not None:
         return target
-    return _protection_text_cancel(view)
+    if (target:=_protection_text_cancel(view)) is not None:
+        return target
+    return _protection_ocr_close(view)
+
+
+@lru_cache(maxsize=32)
+def _protection_prompt_text(size, pixels):
+    from PIL import Image
+    from wanxiangqi_reader import ocr_region
+
+    patch = Image.frombytes("L",size,pixels)
+    return ocr_region(patch,{"xywh":(0,0,1,1)},psm=7,scale=3)
+
+
+def _protection_ocr_close(view):
+    # Only OCR a small title crop after the layout and close mark pass.
+    # This path never clicks either bottom button.
+    work=gray_scene(view)
+    scores,points=_score(view,"protection",work)
+    if (scores.get("body",0)<.55 or scores.get("x",0)<.90
+            or scores.get("buttons",0)<.58):
+        return None
+    x,y=points["x"]
+    if not (.69 <= x <= .75 and .27 <= y <= .34):
+        return None
+    patch=np.ascontiguousarray(work[197:229,204:518])
+    try:
+        text=_protection_prompt_text((patch.shape[1],patch.shape[0]),patch.tobytes())
+    except (OSError,RuntimeError):
+        return None
+    plain="".join(c for c in text if c.isalnum())
+    if "检测到您有未使用的积分保护卡是否使用" not in plain:
+        return None
+    return _matched_control((x,y),(509,128,525,144))
 
 
 def _protection_cancel_legacy(view):

@@ -21,3 +21,20 @@ def test_protection_variants_require_question_close_and_left_cancel(profile,size
     x,y,X,Y=regions["body"]
     image[y:Y,x:X]=24
     assert ui.protection_cancel_point(Image.fromarray(image).resize(size)) is None
+
+
+def test_protection_ocr_requires_exact_question_and_panel(monkeypatch):
+    import wanxiangqi_live_ui as ui
+    from unittest.mock import Mock
+    img=Image.new("RGB",(720,450))
+    text=Mock(return_value="积分保护卡")
+    monkeypatch.setattr(ui,"_protection_prompt_text",text)
+    scores=dict(body=.63,x=.96,buttons=.71)
+    monkeypatch.setattr(ui,"_score",lambda *_: (scores,{"x":(.725,.303)}))
+    assert ui._protection_ocr_close(img) is None
+    text.return_value="检测到您有未使用的积分保护卡，是否使用?"
+    assert ui._protection_ocr_close(img)==(.725,.303)
+    text.reset_mock()
+    scores["x"]=.80
+    assert ui._protection_ocr_close(img) is None
+    text.assert_not_called()
