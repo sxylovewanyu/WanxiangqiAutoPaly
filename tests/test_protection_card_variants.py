@@ -38,3 +38,27 @@ def test_protection_ocr_requires_exact_question_and_panel(monkeypatch):
     scores["x"]=.80
     assert ui._protection_ocr_close(img) is None
     text.assert_not_called()
+
+
+def test_protection_direct_path_returns_left_button_before_conflict(monkeypatch):
+    import wanxiangqi_strategy as ws
+    import wanxiangqi_live_ui as ui
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    im=Image.new("RGB",(720,450),(20,25,30))
+    im.paste((42,125,210),(218,276,341,300))
+    im.paste((235,234,236),(380,276,503,300))
+    monkeypatch.setattr(ui,"_protection_cancel_legacy",lambda _:None)
+    monkeypatch.setattr(ui,"_protection_text_cancel",lambda _:None)
+    slots={"body":.63,"x":.96}
+    monkeypatch.setattr(ui,"_score",lambda *_:(slots,{"x":(.725,.303)}))
+    ocr=Mock(return_value=None)
+    monkeypatch.setattr(ui,"_protection_ocr_close",ocr)
+    rule=SimpleNamespace(label="局外-积分保护卡使用")
+    _,state,screen=ws.read_frame_state(im,rule,vote={},foreground_hint=(None,None))
+    assert state==ws.STATE_LOBBY and screen["click"][0]==.385
+    assert screen["action_bbox"][2]<.5
+    ocr.assert_not_called()
+    im.paste((20,25,30),(218,276,341,300))
+    _,state,screen=ws.read_frame_state(im,rule,vote={},foreground_hint=(None,None))
+    assert state==ws.scene_bridge.SCENE_WAIT and screen is None

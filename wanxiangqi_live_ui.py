@@ -219,7 +219,37 @@ def protection_cancel_point(view):
         return target
     if (target:=_protection_text_cancel(view)) is not None:
         return target
+    if (target:=_protection_direct_cancel(view)) is not None:
+        return target
     return _protection_ocr_close(view)
+
+
+def _protection_direct_cancel(view):
+    # Direct route before generic scene conflict: prompt shape + close icon +
+    # a co-located blue left pill and white right pill. Return only the left core.
+    work=gray_scene(view)
+    scores,points=_score(view,"protection",work)
+    if scores.get("body",0)<.55 or scores.get("x",0)<.92:
+        return None
+    x,y=points["x"]
+    if not (.69<=x<=.75 and .27<=y<=.34):
+        return None
+    rgb=cv2.resize(np.asarray(view.convert("RGB")),(720,450),interpolation=cv2.INTER_AREA)
+    left=rgb[265:319,222:335].astype(np.int16)
+    right=rgb[265:319,386:496].astype(np.int16)
+    blue=((left[:,:,2]-left[:,:,0]>31)&(left[:,:,2]-left[:,:,1]>13)&(left[:,:,2]>113))
+    white=(right.min(axis=2)>160)&(np.ptp(right,axis=2)<62)
+    rows=np.flatnonzero((blue.mean(axis=1)>.73)&(white.mean(axis=1)>.77))
+    if not rows.size:
+        return None
+    runs=np.split(rows,np.flatnonzero(np.diff(rows)>1)+1)
+    band=max(runs,key=len)
+    if not 15<=len(band)<=34:
+        return None
+    cy=(265+(float(band[0])+float(band[-1]))/2)/450
+    if not .62<=cy<=.67:
+        return None
+    return _matched_control((.385,cy),(252,280,302,296))
 
 
 @lru_cache(maxsize=32)
