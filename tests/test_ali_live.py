@@ -41,7 +41,7 @@ def test_ali_live_shop_slots(live):
     player.buy.assert_called_once_with(frame, 4, "李元芳", 3, 5)
 
 
-@pytest.mark.parametrize("name,cell", [("公孙离",(4,6)), ("武则天",(2,6))])
+@pytest.mark.parametrize("name,cell", [("公孙离",(4,5)), ("武则天",(2,6))])
 def test_ali_live_deploy(live, name, cell):
     player, frame, obs = live
     obs.level = 2
@@ -82,7 +82,7 @@ def test_ali_upgrade_only_after_four_purchases_and_affordable(live, monkeypatch)
     assert player.key.call_args.args[1] == "upgrade"
 
 
-def test_ali_opener_gets_maple_and_equipment(live, monkeypatch):
+def test_ali_opener_gets_maple_but_not_equipment(live, monkeypatch):
     player, frame, obs = live
     player.board.heroes["桑启"] = ws.BoardHero("桑启", 1, 6)
     player._equip_point_for_hero = Mock(return_value=(.4, .4))
@@ -94,8 +94,8 @@ def test_ali_opener_gets_maple_and_equipment(live, monkeypatch):
     gear["match"]["category"] = "装备"
     assert player._ali_prep(frame, obs, [maple, gear])
     player.use_bench_card.assert_called_once_with(frame, maple, "枫叶舞", (.4, .4))
-    assert player._ali_prep(frame, obs, [gear])
-    assert player.equip_card.call_args.args[1:4] == ("大棒", "桑启", gear)
+    player._ali_prep(frame, obs, [gear])
+    player.equip_card.assert_not_called()
 
 
 def test_ali_confirmed_purchase_count_is_deduplicated(live):
@@ -194,10 +194,11 @@ def test_legacy_ali_uses_coin_without_manual_confirmation(live):
     p.execute=True
     p.ali_confirm_path=None
     p.board.heroes["武则天"]=ws.BoardHero("武则天",2,6)
-    p._ali_bounded_hero_drop=Mock(return_value=(.52,.49))
+    p._ali_bounded_hero_drop=Mock(side_effect=AssertionError("古币落点只读棋盘记录"))
     p.use_bench_card=Mock(return_value=True)
     p._ali_prep(f,o,[effect("古币")])
-    assert p.use_bench_card.call_args.args[2:]==("古币",(.52,.49))
+    assert p.use_bench_card.call_args.args[2:]==("古币",ws.wa.cell_center(p.config,2,6))
+    p._ali_bounded_hero_drop.assert_not_called()
 
 
 def test_ali_second_upgrade(live,tmp_path,monkeypatch):
@@ -413,6 +414,7 @@ def test_ali_ready_requires_all_three_clear(live, monkeypatch):
     o.shop_cards[-1].update(kind="效果牌",match_name="烽火令")
     assert p._ali_prep(f,o,[hero("盾山")])
     p.deploy_hero.assert_called_once()
+    p.board.heroes["公孙离"]=ws.BoardHero("公孙离",4,5)
     gear=hero("大棒")
     gear["match"]["category"]="装备"
     p._equip_point_for_hero.return_value=(.4,.4)
@@ -514,7 +516,7 @@ def test_priority_deploy_equip_buy_then_refresh(live,monkeypatch):
     p.click=Mock(return_value=True)
     p.begin_refresh=Mock()
     p.shop_price=Mock(return_value=3)
-    p.board.heroes["桑启"]=ws.BoardHero("桑启",1,6)
+    p.board.heroes["公孙离"]=ws.BoardHero("公孙离",4,5)
     p._equip_point_for_hero.return_value=(.4,.4)
     p.equip_card=Mock(return_value=True)
     monkeypatch.setattr(ws.wa,"cell_center",lambda *a:(.4,.4))
@@ -602,7 +604,8 @@ def test_two_book_carry_global_first_and_no_cap(live,monkeypatch):
     p.click.assert_not_called()
     p.buy.reset_mock()
     o.shop_cards[2].update(name="赵云",match_name="赵云")
-    p._ali_two_book_purchases[ws.ali.ENGINE].update(range(4))
+    p._ali_two_book_purchases[ws.ali.ENGINE].update(range(3))
+    p._ali_shop_claims[ws.ali.ENGINE] = 4
     assert p._ali_prep(f,o,[])
     p.buy.assert_called_once_with(f,2,"盾山",3,12)
 
@@ -615,19 +618,178 @@ def test_two_book_refresh_threshold_including_free(live,monkeypatch,energy,refre
     p.buy.assert_not_called()
 
 
-def test_two_book_upgrades_after_four_each_and_not_from_click_reservations(live,monkeypatch):
+@pytest.mark.parametrize("goal", [ws.ali.ENGINE, ws.ali.TANK])
+def test_two_book_upgrades_when_either_hero_reaches_four_confirmed(live,monkeypatch,goal):
     p,f,o=two_book_shop(live,monkeypatch,("韩信","曜","嬴政","桑启"))
     p._ali_shop_claims.update({ws.ali.ENGINE:4,ws.ali.TANK:4})
-    p._ali_two_book_purchases[ws.ali.ENGINE].update(range(4))
-    p._ali_two_book_purchases[ws.ali.TANK].update(range(3))
+    for confirmed in p._ali_two_book_purchases.values():
+        confirmed.update(range(3))
     assert not p._ali_prep(f,o,[])
     p.click.assert_not_called()
-    p._ali_two_book_purchases[ws.ali.TANK].add(3)
+    p._ali_two_book_purchases[goal].add(3)
     assert p._ali_prep(f,o,[])
     assert p.click.call_args.args[2]=="升级"
     f.capture_stamp+=.1
     p._ali_prep(f,o,[])
     p.click.assert_called_once()
+
+
+def test_two_book_saves_for_upgrade_after_one_goal_when_energy_is_short(live,monkeypatch):
+    p,f,o=two_book_shop(live,monkeypatch,("韩信","盾山","嬴政","桑启"),energy=8)
+    p._ali_two_book_purchases[ws.ali.ENGINE].update(range(4))
+    p.ali_battlefield_reader.return_value["energy"] = 8
+    p._ali_prep(f,o,[])
+    p.click.assert_not_called()
+    p.buy.assert_not_called()
+
+
+def three_book_shop(live,monkeypatch,names,energy=12,refresh="paid"):
+    p,f,o=two_book_shop(live,monkeypatch,names,energy,refresh)
+    o.level=3
+    p.ali_battlefield_reader.return_value.update(level=3,energy=energy)
+    return p,f,o
+
+
+@pytest.mark.parametrize("finished", ["程咬金","钟馗"])
+def test_level_three_upgrades_on_four_confirmed_copies_of_either(live,monkeypatch,finished):
+    p,f,o=three_book_shop(live,monkeypatch,("曜","韩信","嬴政","暃"),energy=12)
+    other=next(name for name in ws.ali.SHOP_LEVEL_GOALS[3] if name!=finished)
+    for i in range(3):
+        for name in (finished,other):
+            p._note_ali_purchase({"name":name,"started_at":i})
+    p._note_ali_purchase({"name":finished,"started_at":2})  # already counted
+    p._ali_shop_claims.update({finished:4,other:4})  # sent clicks do not unlock upgrade
+    p._block("刷新验帧退避",30.)
+    p._ali_prep(f,o,[])
+    p.click.assert_not_called()
+    p._note_ali_purchase({"name":finished,"started_at":3})
+    assert p._ali_prep(f,o,[])
+    assert p.click.call_args.args[2]=="升级"
+    assert p._ali_upgrade_sent == (3, f.capture_stamp)
+    f.capture_stamp+=.1
+    p._ali_prep(f,o,[])
+    p.click.assert_called_once()
+
+
+@pytest.mark.parametrize("target", ["程咬金","钟馗"])
+def test_level_three_hunts_matching_support_before_old_tier_targets(live,monkeypatch,target):
+    p,f,o=three_book_shop(live,monkeypatch,("武则天","盾山",target,"韩信"))
+    p._ali_two_book_purchases[ws.ali.ENGINE].update(range(4))
+    assert p._ali_prep(f,o,[])
+    p.buy.assert_called_once_with(f,3,target,3,12)
+    p.click.assert_not_called()
+
+
+def test_level_three_rerolls_if_no_live_goal_cards_and_keeps_global_carry(live,monkeypatch):
+    p,f,o=three_book_shop(live,monkeypatch,("武则天","盾山","李元芳","韩信"))
+    assert p._ali_prep(f,o,[])
+    assert p.click.call_args.args[2]=="刷新商店"
+    p.click.reset_mock()
+    p.refresh_pending=False
+    o.shop_cards[3].update(name="公孙离",match_name="公孙离")
+    o.shop_cards[1].update(name="钟馗",match_name="钟馗")
+    assert p._ali_prep(f,o,[])
+    p.buy.assert_called_once_with(f,4,"公孙离",3,12)
+    p.click.assert_not_called()
+
+
+def test_level_three_stops_hunt_and_saves_for_upgrade_when_short(live,monkeypatch):
+    p,f,o=three_book_shop(live,monkeypatch,("韩信","钟馗","嬴政","暃"),energy=8)
+    p._ali_three_book_purchases["程咬金"].update(range(4))
+    p._ali_prep(f,o,[])
+    p.click.assert_not_called()
+    p.buy.assert_not_called()
+
+
+def test_level_three_dual_purchase_cannot_exceed_four_zhongkui(live,monkeypatch):
+    p,f,o=three_book_shop(live,monkeypatch,("钟馗","钟馗"))
+    p.level=3
+    p.execute=True
+    p._ali_shop_claims["钟馗"]=3
+    offers=[dict(r,price=3,bbox=[.2+.2*i,.2,.1,.2]) for i,r in enumerate(o.shop_cards)]
+    assert p._ali_purchase_pair(f,offers[0],offers,12,[],("钟馗",))
+    p.buy.assert_called_once_with(f,1,"钟馗",3,12)
+
+
+def four_book_shop(live,monkeypatch,names,energy=12):
+    p,f,o=three_book_shop(live,monkeypatch,names,energy)
+    o.level=4
+    p.ali_battlefield_reader.return_value["level"]=4
+    return p,f,o
+
+
+@pytest.mark.parametrize("missing", ws.ali.SHOP_LEVEL_GOALS[4])
+def test_level_four_upgrades_after_any_four_distinct_heroes(live,monkeypatch,missing):
+    p,f,o=four_book_shop(live,monkeypatch,("韩信","曜","嬴政","暃"))
+    qualified=[name for name in ws.ali.SHOP_LEVEL_GOALS[4] if name!=missing]
+    for hero_name in qualified[:3]:
+        for stamp in range(5):  # extra copies do not count as a fourth hero
+            p._note_ali_purchase({"name":hero_name,"started_at":stamp})
+    for stamp in range(3):
+        p._note_ali_purchase({"name":qualified[3],"started_at":stamp})
+    p._ali_shop_claims[qualified[3]]=4  # attempted purchase is not a receipt
+    p._ali_prep(f,o,[])
+    assert p.click.call_args.args[2]=="刷新商店"
+    assert not p._ali_book_goal_met(4)
+    p.click.reset_mock()
+    p._note_ali_purchase({"name":qualified[3],"started_at":3})
+    assert p._ali_prep(f,o,[])
+    assert p.click.call_args.args[2]=="升级"
+    assert p._ali_upgrade_sent == (4,f.capture_stamp)
+
+
+def test_level_four_uses_prior_stage_totals_and_still_buys_carry_over_four(live,monkeypatch):
+    p,f,o=four_book_shop(live,monkeypatch,("武则天","程咬金","公孙离","盾山"))
+    p._ali_two_book_purchases[ws.ali.ENGINE].update(range(4))
+    p._ali_three_book_purchases["程咬金"].update(range(4))
+    p._ali_carry_purchases.update(range(7))
+    assert p._ali_prep(f,o,[])
+    p.buy.assert_called_once_with(f,3,"公孙离",3,12)
+    p.buy.reset_mock()
+    o.shop_cards[2].update(name="曜",match_name="曜")
+    assert p._ali_prep(f,o,[])
+    p.buy.assert_called_once_with(f,4,"盾山",3,12)
+
+
+def test_level_four_stops_paid_refresh_when_four_heroes_complete_but_energy_short(live,monkeypatch):
+    p,f,o=four_book_shop(live,monkeypatch,("韩信","盾山","嬴政","暃"),energy=8)
+    for name,counted in p._ali_stage_purchases(4).items():
+        if name!="盾山":
+            counted.update(range(4))
+    p._ali_prep(f,o,[])
+    p.click.assert_not_called()
+    p.buy.assert_not_called()
+
+
+def test_level_five_rerolls_until_upgrade_is_affordable_and_then_upgrades(live,monkeypatch):
+    p,f,o=three_book_shop(live,monkeypatch,("韩信","曜","嬴政","暃"),energy=8)
+    o.level=5
+    p.ali_battlefield_reader.return_value.update(level=5,energy=8)
+    assert p._ali_prep(f,o,[])
+    assert p.click.call_args.args[2]=="刷新商店"
+    p.click.reset_mock()
+    p.refresh_pending=False
+    p.ali_battlefield_reader.return_value["energy"]=12
+    o.energy=12
+    f.capture_stamp+=1
+    assert p._ali_prep(f,o,[])
+    assert p.click.call_args.args[2]=="升级"
+    assert p._ali_upgrade_sent==(5,f.capture_stamp)
+
+
+def test_level_six_stops_free_and_paid_refresh_but_can_buy_carry(live,monkeypatch):
+    p,f,o=three_book_shop(live,monkeypatch,("韩信","曜","嬴政","暃"),energy=12,refresh="free")
+    o.level=6
+    p._ali_prep(f,o,[])
+    p.click.assert_not_called()
+    p.buy.assert_not_called()
+    monkeypatch.setattr(ws,"frame_refresh_template",lambda _:SimpleNamespace(kind="paid",count=1))
+    p._ali_prep(f,o,[])
+    p.click.assert_not_called()
+    o.shop_cards[0].update(name="公孙离",match_name="公孙离")
+    assert p._ali_prep(f,o,[])
+    p.buy.assert_called_once_with(f,1,"公孙离",3,12)
+    p.click.assert_not_called()
 
 
 def test_first_round_wall_at_0713_non_target_does_not_block_free_refresh(live,monkeypatch):
@@ -781,7 +943,8 @@ def test_ali_carry_handoff_requires_bench_and_sells_before_deploy(live, monkeypa
     player._ali_maple_history_known = True
     player.board.heroes["桑启"] = ws.BoardHero("桑启",1,6)
     monkeypatch.setattr(player.board, "save", Mock())
-    player._ali_bounded_hero_drop = Mock(side_effect=lambda frame, hero, point: point)
+    player._ali_bounded_hero_drop = Mock(side_effect=AssertionError("出售不能重新识别英雄"))
+    obs.energy = 0
     player._ali_local_unit = Mock(return_value=False)
     player.use_bench_card = Mock(return_value=True)
     drag = Mock(return_value=True)
@@ -800,12 +963,14 @@ def test_ali_carry_handoff_requires_bench_and_sells_before_deploy(live, monkeypa
     assert player._ali_prep(frame,obs,[carry])
     drag.assert_called_once()
     assert drag.call_args.args[-1]=="出售 桑启"
+    assert drag.call_args.args[1] == ws.wa.cell_center(player.config,1,6)
+    player._ali_bounded_hero_drop.assert_not_called()
     assert len(drag.call_args.kwargs["target_boxes"])==2
     player.deploy_hero.assert_not_called()
     assert "桑启" in player.board.heroes
 
     # A sale dispatch is not a receipt, and the same frame cannot confirm it.
-    obs.energy=6
+    obs.energy=1
     assert player._ali_prep(frame,obs,[carry])
     player.deploy_hero.assert_not_called()
     frame.capture_stamp+=1
@@ -815,6 +980,7 @@ def test_ali_carry_handoff_requires_bench_and_sells_before_deploy(live, monkeypa
 
     frame.capture_stamp+=1
     player.board.heroes["公孙离"]=ws.BoardHero("公孙离",4,6)
+    player._ali_bounded_hero_drop = Mock(side_effect=lambda frame, hero, point: point)
     maple=dict(effect("枫叶舞"),ali_maple_verified=True)
     assert player._ali_prep(frame,obs,[maple])
     assert player.use_bench_card.call_args.args[2]=="枫叶舞"
@@ -823,6 +989,25 @@ def test_ali_carry_handoff_requires_bench_and_sells_before_deploy(live, monkeypa
     player._ali_prep(frame,obs,[maple])
     player.use_bench_card.assert_called_once()
 
+
+
+def test_ali_non_opener_sale_also_uses_recorded_position(live, monkeypatch):
+    player, frame, _ = live
+    frame.view = ws.Image.new("RGB", (2210, 1384))
+    frame.state, frame.capture_stamp, frame.rect = ws.STATE_PREP, 100, (0,0,2210,1384)
+    player.execute = True
+    player._is_catalog_hero = Mock(return_value=True)
+    player._ali_bounded_hero_drop = Mock(side_effect=AssertionError("出售不能重新识别英雄"))
+    drag = Mock(return_value=True)
+    monkeypatch.setattr(ws.act, "drag", drag)
+    candidate = ws.BoardHero("狂铁", 2, 4)
+    assert not player._ali_sell_tracked_hero(frame, candidate, 0)
+    drag.assert_not_called()
+    player.board.heroes["狂铁"] = ws.BoardHero("狂铁", 2, 5)
+    assert player._ali_sell_tracked_hero(frame, candidate, 0)
+    assert drag.call_args.args[1] == ws.wa.cell_center(player.config, 2, 5)
+    assert player._ali_field_sale[:2] == ("狂铁", (2, 5))
+    player._ali_bounded_hero_drop.assert_not_called()
 
 @pytest.mark.parametrize("full,waiting", [(True,True),(False,True),(True,False)])
 def test_ali_ordinary_sale_requires_full_field_and_waiting_mandatory(live, monkeypatch, full, waiting):
@@ -866,7 +1051,7 @@ def test_ali_live_coins_only_target_empress_and_use_each_copy_once(live, monkeyp
     frame.state,frame.capture_stamp=ws.STATE_PREP,100.
     player.execute=True
     player.board.heroes["公孙离"]=ws.BoardHero("公孙离",4,6)
-    player._ali_bounded_hero_drop=Mock(return_value=(.42,.52))
+    player._ali_bounded_hero_drop=Mock(side_effect=AssertionError("古币落点只读棋盘记录"))
     player.use_bench_card=Mock(return_value=True)
     monkeypatch.setattr(ws.wa,"record_action_result",Mock())
     card=effect(name)
@@ -874,12 +1059,58 @@ def test_ali_live_coins_only_target_empress_and_use_each_copy_once(live, monkeyp
     player.use_bench_card.assert_not_called()
     player.board.heroes["武则天"]=ws.BoardHero("武则天",2,6)
     assert player._ali_use_coin_on_empress(frame,[card,card],True)
-    assert player._ali_bounded_hero_drop.call_args.args[1]=="武则天"
+    assert player.use_bench_card.call_args.args[2:] == (name, ws.wa.cell_center(player.config,2,6))
+    player._ali_bounded_hero_drop.assert_not_called()
     assert not player._ali_use_coin_on_empress(frame,[card],True)
     player.use_bench_card.assert_called_once()
     frame.capture_stamp+=1
     assert player._ali_use_coin_on_empress(frame,[card],True)
     assert player.use_bench_card.call_count==2
+
+
+def test_ali_coin_drags_to_recorded_empress_grid_center(live, monkeypatch):
+    player,frame,_=live
+    frame.state,frame.capture_stamp=ws.STATE_PREP,100.
+    frame.view=ws.Image.new("RGB",(2210,1384))
+    frame.rect=(0,0,2210,1384)
+    player.execute=True
+    player.board.heroes[ws.ali.ENGINE]=ws.BoardHero(ws.ali.ENGINE,2,6)
+    drag=Mock(return_value=True)
+    monkeypatch.setattr(ws.act,"drag",drag)
+    card=dict(effect("古币"), centre=.44*frame.view.width)
+    assert player._ali_use_coin_on_empress(frame,[card],True)
+    assert drag.call_args.args[1:4] == (
+        (card["centre"]/frame.view.width,ws.wa.hand_click_y(player.config)),
+        ws.wa.cell_center(player.config,2,6),"拖拽 古币",
+    )
+    assert drag.call_args.kwargs["target_boxes"][1] == ws.frame_guard.from_xywh(
+        ws.wa.cell_rect(player.config,2,6))
+
+
+@pytest.mark.parametrize("empress_on_board", [False, True])
+def test_expiring_coin_uses_yuanfang_only_without_field_empress(live,empress_on_board):
+    player,frame,_=live
+    frame.state,frame.capture_stamp=ws.STATE_PREP,100.
+    player.execute=True
+    player.board.heroes["李元芳"]=ws.BoardHero("李元芳",4,4)
+    if empress_on_board:
+        player.board.heroes[ws.ali.ENGINE]=ws.BoardHero(ws.ali.ENGINE,2,6)
+    player.use_bench_card=Mock(return_value=True)
+    card=effect("古币")
+    assert player._ali_use_coin_on_empress(frame,[card,hero("武则天")],True)
+    cell=(2,6) if empress_on_board else (4,4)
+    player.use_bench_card.assert_called_once_with(frame,card,"古币",ws.wa.cell_center(player.config,*cell))
+
+
+def test_restricted_coin_is_not_used_on_yuanfang(live):
+    player,frame,_=live
+    frame.state,frame.capture_stamp=ws.STATE_PREP,100.
+    player.execute=True
+    player.board.heroes["李元芳"]=ws.BoardHero("李元芳",4,4)
+    player.board.talents=[{"名称":"多彩古币"}]
+    player.use_bench_card=Mock()
+    assert not player._ali_use_coin_on_empress(frame,[effect("古币")],True)
+    player.use_bench_card.assert_not_called()
 
 
 def test_ali_live_coin_rejects_unverified_title(live):
@@ -938,13 +1169,14 @@ def test_ali_empress_auction_fullwidth_dot_is_recognized_and_capped():
     assert decision["card"]==ws.ali.ENGINE
     assert decision["suggested_bid_cap"] == 3
 
-def test_ali_empress_auction_selects_real_slot_and_stops_above_cap(live,monkeypatch):
+@pytest.mark.parametrize("listing,canonical", [("真假女帝．武则天",ws.ali.ENGINE),("盾山",ws.ali.TANK)])
+def test_ali_mandatory_auction_selects_real_slot_and_stops_above_cap(live,monkeypatch,listing,canonical):
     p,f,_=live
     p.execute=True
     f.round=4
     f.captured_at=1.
     f.view=ws.Image.new("RGB",(2210,1384))
-    card=dict(name="真假女帝．武则天",slot=2,centre=(.4,.4),bbox=[.34,.3,.14,.2])
+    card=dict(name=listing,slot=2,centre=(.4,.4),bbox=[.34,.3,.14,.2])
     monkeypatch.setattr(ws.wa,"read_auction_cards",lambda *args:[card])
     monkeypatch.setattr(ws.act,"select_auction_card",Mock(return_value=True))
     place=Mock(return_value=True)
@@ -953,16 +1185,28 @@ def test_ali_empress_auction_selects_real_slot_and_stops_above_cap(live,monkeypa
     monkeypatch.setattr(ws.wa,"load_auction_bid",lambda *args:None)
     monkeypatch.setattr(ws.wa,"read_bid_price",Mock(side_effect=[3,4]))
     p._ali_offer(f,auction=True)
-    assert p._auction_target.name==ws.ali.ENGINE
+    assert p._auction_target.name==canonical
     assert p._auction_target.slot==2 and p._auction_target.limit==3
     f.captured_at=p._auction_target.stamp+1
-    p._advance_auction_target(f,[dict(card,name="真假女帝·武则天")])
+    p._advance_auction_target(f,[dict(card,name=canonical)])
     place.assert_called_once()
     f.captured_at=p._auction_target.stamp+1
     p._advance_auction_target(f,[card])
     place.assert_called_once()
     assert p._auction_target is None
     assert ws.ali.choose(dict(round=4,phase="auction",offers=[card["name"],"公孙离"]))["card"]=="公孙离"
+
+
+def test_ali_mandatory_auction_skips_already_bid_slot_and_considers_next(live,monkeypatch):
+    p,f,_=live
+    p.execute=True
+    p.auction_seen_slots.add(1)
+    carry=dict(name="公孙离",slot=1,centre=(.30,.4),bbox=[.24,.3,.12,.2])
+    shield=dict(name="盾山",slot=2,centre=(.45,.4),bbox=[.39,.3,.12,.2])
+    monkeypatch.setattr(ws.wa,"read_auction_cards",lambda *_:[carry,shield])
+    p._select_auction_target=Mock()
+    p.auction_step(f)
+    p._select_auction_target.assert_called_once_with(f,shield,priority=True,limit=3)
 
 
 @pytest.mark.parametrize("name,expected",[("真假女帝·武则天",True),("真假女帝．武则天",True),
@@ -996,7 +1240,7 @@ def test_ali_carry_prefers_adjacent_slot_to_yuanfang(live):
     assert p.deploy_hero.call_args.args[-1]==(4,3)
 
 
-def test_ali_field_carry_move_updates_position_only_after_fresh_evidence(live,monkeypatch):
+def test_ali_field_carry_move_updates_record_when_drag_sent(live,monkeypatch):
     p,f,o=live
     p.execute=True
     f.state,f.capture_stamp,f.rect=ws.STATE_PREP,100.,(0,0,2210,1384)
@@ -1004,16 +1248,15 @@ def test_ali_field_carry_move_updates_position_only_after_fresh_evidence(live,mo
     p.board.heroes["李元芳"]=ws.BoardHero("李元芳",4,4)
     p.board.heroes["公孙离"]=ws.BoardHero("公孙离",4,6)
     p._ali_bounded_hero_drop=Mock(side_effect=lambda frame,hero,point:point)
-    p._ali_local_unit=Mock(return_value=False)
+    p._ali_local_unit=Mock(side_effect=AssertionError("不扫描血条"))
     p.board.save=Mock()
     drag=Mock(return_value=True)
     monkeypatch.setattr(ws.act,"drag",drag)
     assert p._ali_carry_formation_step(f)
-    assert p.board.heroes["公孙离"].cell==(4,6)
-    f.capture_stamp+=1
-    p._ali_local_unit.side_effect=lambda frame,cell: cell==(4,5)
-    assert not p._ali_carry_formation_step(f)
     assert p.board.heroes["公孙离"].cell==(4,5)
+    f.capture_stamp+=1
+    assert not p._ali_carry_formation_step(f)
+    p._ali_local_unit.assert_not_called()
     drag.assert_called_once()
 
 
@@ -1071,3 +1314,221 @@ def test_ali_fixed_population_limits(live,monkeypatch,tier,cap):
     assert not p._ali_field_at_capacity(tier)
     p.board.heroes[str(cap)]=ws.BoardHero(str(cap),1,cap)
     assert p._ali_field_at_capacity(tier)
+
+
+def test_ali_carry_gets_equipment_before_opener(live):
+    p,f,o=live
+    p.board.heroes["桑启"]=ws.BoardHero("桑启",1,6)
+    p.board.heroes["公孙离"]=ws.BoardHero("公孙离",4,6)
+    p._equip_point_for_hero=Mock(return_value=(.62,.66))
+    p.equip_card=Mock(return_value=True)
+    gear=hero("守护者之铠")
+    gear["match"]["category"]="装备"
+    assert p._ali_prep(f,o,[gear])
+    assert p.equip_card.call_args.args[2]=="公孙离"
+
+
+def test_ali_carry_full_keeps_gear_on_bench(live):
+    p,f,o=live
+    p.board.heroes["公孙离"]=ws.BoardHero("公孙离",4,5,equipment=["一","二","三"])
+    p.board.heroes["盾山"]=ws.BoardHero("盾山",1,6)
+    gear=hero("守护者之铠")
+    gear["match"]={"category":"装备","item":{"name":"守护者之铠"}}
+    gear["direct_equip"]=True
+    assert p.equip_target(gear)==(None,None)
+    p.equip_card=Mock()
+    p._ali_prep(f,o,[gear])
+    p.equip_card.assert_not_called()
+
+
+def test_ali_equips_completed_item_directly_on_carry(live):
+    p,f,o=live
+    p.board.heroes["公孙离"]=ws.BoardHero("公孙离",4,5)
+    p._equip_point_for_hero=Mock(return_value=(.62,.66))
+    p.equip_card=Mock(return_value=True)
+    gear=hero("极寒风暴")
+    gear["match"]={"category":"装备","item":{"name":"极寒风暴","rawId":"643602"}}
+    assert p._ali_prep(f,o,[gear])
+    assert p.equip_card.call_args.args[2]=="公孙离"
+    assert p.equip_card.call_args.args[3]["direct_equip"] is True
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_ali_equip_replaces_out_of_cell_body_point_with_recorded_center(live,monkeypatch,direct):
+    p,f,_=live
+    p.execute=True
+    p.board.heroes["公孙离"]=ws.BoardHero("公孙离",4,5)
+    p._equip_point_for_hero=Mock(side_effect=AssertionError("不重定位公孙离"))
+    p.equip=Mock(return_value={"recipe":"名刀·司命"})
+    p.use_bench_card=Mock(return_value=True)
+    p.note_equipment=Mock()
+    monkeypatch.setattr(ws,"Frame",Mock())
+    monkeypatch.setattr(ws,"bench_cards",Mock(return_value=[]))
+    monkeypatch.setattr(ws.wa,"record_action_result",Mock())
+    name="凝渊" if direct else "风暴巨剑"
+    gear=hero(name)
+    gear["match"]["category"]="装备"
+    gear["direct_equip"]=direct
+    bad_body=(.57436,.72788)
+    assert ws.action_regions.board_cell(p.config,bad_body) is None
+    assert p.equip_card(f,name,"公孙离",gear,bad_body)
+    center=ws.wa.cell_center(p.config,4,5)
+    if direct:
+        p.use_bench_card.assert_called_once_with(f,gear,name,center)
+    else:
+        p.equip.assert_called_once_with(f,name,center,"公孙离",gear)
+    p.note_equipment.assert_called_once()
+
+
+def test_ali_uses_effect_pouch_through_normal_selection(live):
+    p,f,o=live
+    f.state=ws.STATE_PREP
+    p.use_effect_card=Mock()
+    pouch=dict(text="1阶效果锦囊",bbox=[.4,.86,.08,.11],catalog_exact=False)
+    assert p._ali_prep(f,o,[pouch])
+    p.use_effect_card.assert_called_once_with(f,"1阶效果锦囊",target=None,picks=1,source_card=pouch)
+    p._ali_prep(f,o,[pouch])
+    p.use_effect_card.assert_called_once()
+
+
+def test_ali_bench_effect_waits_for_eligible_target_and_cannot_use_coins(live):
+    p,f,_=live
+    f.state=ws.STATE_PREP
+    p.use_bench_card=Mock(return_value=True)
+    p.effect_target=Mock(return_value=(None,None))
+    card=effect("破境之证")
+    assert not p._ali_try_bench_effect(f,[effect("古币"),card])
+    p.use_bench_card.assert_not_called()
+    p.effect_target.return_value=("公孙离",(.6,.7))
+    assert p._ali_try_bench_effect(f,[effect("古币"),card])
+    p.use_bench_card.assert_called_once_with(f,card,"破境之证",(.6,.7))
+
+
+def test_ali_simple_cooperation_targets_only_carry(live):
+    p,f,_=live
+    f.state=ws.STATE_PREP
+    p.use_bench_card=Mock(return_value=True)
+    card=effect("简易协作")
+    p.board.deploy("武则天",(2,6),level=30)
+    assert not p._ali_try_bench_effect(f,[card])
+    p.use_bench_card.assert_not_called()
+    p.board.deploy("公孙离",(4,5))
+    p.board.deploy("钟馗",(4,5))
+    assert not p._ali_try_bench_effect(f,[card])
+    p.board.deploy("钟馗",(2,4))
+    assert p._ali_try_bench_effect(f,[card])
+    p.use_bench_card.assert_called_once_with(f,card,"简易协作",ws.wa.cell_center(p.config,4,5))
+
+
+def test_ali_gold_dance_cached_from_worker_uses_no_target_before_shop(live):
+    p,f,o=live
+    f.state,f.capture_stamp=ws.STATE_PREP,11.
+    p.ali_battlefield_reader=Mock()
+    p.use_bench_card=Mock(return_value=True)
+    card={"text":"","bbox_xyxy_normalized":[.3,.85,.4,.99]}
+    reward={"name":"翩跹舞步·新生","raw_id":"92001"}
+    f._ali_targetless_cards=[(reward,card)]
+    o.shop_cards=[dict(slot=1,name="公孙离",match_name="公孙离",score=.94,bbox=[.2,.2,.1,.2])]
+    p.shop_price=Mock(return_value=3)
+    assert p._ali_prep(f,o,[card])
+    p.use_bench_card.assert_called_once_with(f,card,"翩跹舞步·新生")
+    p.buy.assert_not_called()
+
+
+def test_gold_alias_is_actionable_in_worker_snapshot(live,monkeypatch):
+    p,f,_=live
+    f.view=ws.Image.new("RGB",(320,200))
+    f.state,f.round,f.capture_stamp=ws.STATE_PREP,5,12.
+    f.shop_is_open=False
+    card=dict(text="",match_name=None,centre=128,identify_index=2,bbox=[.35,.88,.1,.12])
+    monkeypatch.setattr(ws,"_bench_cards_from_pipeline",lambda frame:[card])
+    monkeypatch.setattr(ws,"frame_energy",lambda *args:4)
+    monkeypatch.setattr(ws,"frame_player_level",lambda *args:2)
+    monkeypatch.setattr(p,"_ali_targetless_specials",
+                        lambda frame,cards,**kw:[({"name":"翩跹舞步·新生"},cards[0])])
+    ws._ali_worker_recognize(f,p.config,p.shop_slots(),None,False,p.shop_price,
+                             p._ali_resolve_targetless_bench)
+    box=ws.action_regions.card_bounds(card)
+    assert ws.action_regions.targets(f)["bench.2"]["label"]=="翩跹舞步·新生"
+    ws.action_regions.register_dispatch(f,"拖拽 翩跹舞步·新生.source",
+                                        ws.action_regions.target_center(box),box)
+
+
+def test_rejected_special_does_not_starve_purchases_or_retry_each_frame(live):
+    p,f,o=live
+    f.view=ws.Image.new("RGB",(320,200))
+    f.state,f.capture_stamp=ws.STATE_PREP,11.
+    p.ali_battlefield_reader=Mock()
+    p.use_bench_card=Mock(side_effect=ws.frame_guard.ActionCancelled("识别目标仅供观察"))
+    card={"text":"","bbox_xyxy_normalized":[.3,.85,.4,.99]}
+    f._ali_targetless_cards=[({"name":"翩跹舞步·新生"},card)]
+    o.shop_cards=[dict(slot=1,name="公孙离",match_name="公孙离",score=.94,bbox=[.2,.2,.1,.2])]
+    p.shop_price=Mock(return_value=3)
+    assert p._ali_prep(f,o,[card])
+    p.buy.assert_called_once()
+    f.capture_stamp+=1
+    p._ali_prep(f,o,[card])
+    p.use_bench_card.assert_called_once()
+
+
+def test_ali_template_zero_balance_locks_two_yuanfang_with_unreadable_legacy_ocr(live,monkeypatch):
+    p,f,o=live
+    f.state,f.capture_stamp,f.round=ws.STATE_PREP,101.,1
+    f.view=ws.Image.new("RGB",(2210,1384))
+    f.shop_is_open=True
+    f.shop_cards=[dict(slot=i,name="李元芳",match_name="李元芳",score=.94,bbox=[.2*i,.2,.09,.2])
+                  for i in (1,3)]
+    monkeypatch.setattr(ws,"bench_cards",lambda *a:[])
+    monkeypatch.setattr(ws.wa,"read_energy",Mock(return_value=None))
+    monkeypatch.setattr(ws.wa,"read_shop_lock",Mock(return_value=False))
+    reader=SimpleNamespace(fast_energy=lambda view:0,fast_level=lambda view:1)
+    p.ali_battlefield_reader=reader
+    p.shop_price=Mock(return_value=3)
+    p.click=Mock(return_value=True)
+    monkeypatch.setattr(p.board,"save",Mock())
+    data=ws.read_board_frame(f,p.config,p.shop_slots(),fast_level=reader.fast_level,
+                             fast_energy=reader.fast_energy)
+    assert data.energy==0
+    assert p._ali_prep(f,data,[])
+    ws.wa.read_energy.assert_not_called()
+    p.buy.assert_not_called()
+    assert any(c.args[-1]=="锁定商店" for c in p.click.call_args_list)
+
+def test_ali_prep_opens_shop_when_legacy_board_vote_is_below_threshold(live):
+    p,f,_=live
+    p.execute=True
+    f.state,f.shop_is_open=ws.STATE_PREP,False
+    f.view=ws.Image.new("RGB",(2210,1384))
+    f.visual_vote={"ali_hud_verified":True,
+                   "board_context":{"confirmed":False,"matched":["board_energy"]}}
+    p.click=Mock(return_value=True)
+    assert p.key(f,"toggle_shop","展开商店")
+    box=ws.action_regions.shop_toggle_bbox(f.view,p.config)
+    p.click.assert_called_once_with(f,ws.action_regions.target_center(box),"展开商店",
+                                    verify=False,target_bbox=box)
+    assert ws.action_regions.shop_toggle_target(f,p.config,opened=False) is None
+
+
+@pytest.mark.parametrize("blocked", ["battle","overlay","selection","hold","transition","missing_button"])
+def test_ali_hud_prep_does_not_skip_scene_or_control_proof(live,blocked):
+    p,f,_=live
+    p.execute=True
+    f.state,f.shop_is_open=ws.STATE_PREP,False
+    f.view=ws.Image.new("RGB",(2210,1384))
+    f.visual_vote={"ali_hud_verified":True,
+                   "board_context":{"confirmed":False,"matched":["board_energy"]}}
+    if blocked=="battle":
+        f.state=ws.STATE_BATTLE
+    elif blocked=="overlay":
+        f.screen={"name":"弹窗"}
+    elif blocked=="selection":
+        f.rule=SimpleNamespace(selection_kind="锦囊")
+    elif blocked=="hold":
+        f.scene_hold=True
+    elif blocked=="transition":
+        f.visual_vote["transition"]="auction"
+    else:
+        f.visual_vote["board_context"]["matched"]=[]
+    p.click=Mock()
+    assert not p.key(f,"toggle_shop","展开商店")
+    p.click.assert_not_called()

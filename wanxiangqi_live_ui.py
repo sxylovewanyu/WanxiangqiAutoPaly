@@ -37,6 +37,12 @@ GROUPS["hero_inspect_prep"] = {'follow': (67, 317, 157, 343), 'card_bottom': (26
 
 GROUPS["hero_inspect_battle"] = {'follow': (67, 317, 157, 343), 'card_bottom': (26, 185, 165, 205), 'bars': (30, 213, 129, 235), 'rank_strip': (28, 229, 161, 252)}
 
+# Selected Adaptive Armor shows the same title on the talent and its reward,
+# not two clickable choices. Match both titles plus the reward-card badge.
+GROUPS["adaptive_armor_preview"] = {"left_title":(184,218,251,235),
+                                    "right_title":(340,215,410,233),
+                                    "reward_badge":(313,118,331,138)}
+
 @lru_cache(maxsize=len(GROUPS))
 def templates(group):
     boxes = GROUPS[group]
@@ -101,6 +107,10 @@ def live_foreground(view,previous=None):
     work=gray_scene(view)
     if auction_curtain(view,work):
         return "auction_curtain",None
+    reward,_ = _score(view,"adaptive_armor_preview",work)
+    if all(reward.get(name,0)>=floor for name,floor in
+           (("left_title",.86),("right_title",.86),("reward_badge",.79))):
+        return "talent_reward_detail", LocatedPoint((.512,.106), DETAIL_DISMISS)
     # 实跑路径：开局/载入后先拟合阵容，局内先拟合人口详情。若不命中则照常
     # 核对另一层。两者均保留原本三个独立裁切的硬性证据。
     lineup=("lineup",lineup_close_point)

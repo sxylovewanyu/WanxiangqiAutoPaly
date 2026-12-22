@@ -8,11 +8,16 @@ import numpy as np
 MAPLE_STATE = "局内·阿离枫舞强化"
 MAPLE_OPTIONS = ("斗转星移", "瞬步无影", "踏叶摘星")
 MAPLE_PREFERRED = "踏叶摘星"
+MAPLE_REBIRTH_OPTIONS = ("枫佑永驻", "有叶新生", "红枫疾舞")
+MAPLE_SPIRIT_OPTIONS = ("红叶染锋", "层林遮影", "枫灵涌动")
+MAPLE_POSITIONAL_OPTIONS = ("第1项", "第2项", "第3项")
 MAPLE_RIGHT_TITLE = (.720, .196, .840, .249)
 MAPLE_RIGHT_POINT = (.780, .222)
 
 REFERENCE_SIZE = (2210, 1384)
 MAPLE_PATCHES = ((.187,.076,.254,.166),(.476,.082,.544,.169),(.741,.072,.815,.165))
+# The three repeated 枫舞强化 labels identify the panel, independently of its options.
+MAPLE_FOOTERS = ((.188,.468,.249,.494),(.469,.468,.531,.494),(.749,.468,.812,.494))
 def _rect(box, size):
     w,h=size
     return tuple(round(v*s) for v,s in zip(box,(w,h,w,h)))
@@ -44,24 +49,48 @@ def _scores(view, boxes, prefix, margin):
     except (OSError, ValueError, KeyError, cv2.error):
         return ()
 
-def maple_choices(view):
-    """Require all 3 dedicated icons in their own regions; never choose a card."""
-    preliminary=[]
+def _maple_gold_columns(view):
     for box in MAPLE_PATCHES:
         chip=np.asarray(view.crop(_rect(box,view.size)).convert("RGB")).astype(np.int16)
         if not chip.size:
-            return ()
+            return False
         r,g,b=chip.transpose(2,0,1)
-        preliminary.append(float(((r>=165)&(g>=132)&(r-b>=38)&(g-b>=25)).mean()))
-    if min(preliminary, default=0)<.11:
+        if float(((r>=165)&(g>=132)&(r-b>=38)&(g-b>=25)).mean()) < .075:
+            return False
+    return True
+
+
+def maple_layout_verified(view):
+    """Three aligned footer labels and three gold columns, even for a new set."""
+    if not _maple_gold_columns(view):
+        return False
+    scores = _scores(view,MAPLE_FOOTERS,"maple_footer",8)
+    return len(scores)==3 and min(scores)>=.84
+
+
+def maple_choices(view):
+    """Recognize the panel by its structure; icon variants supply labels for logs."""
+    if not _maple_gold_columns(view):
         return ()
-    scores=_scores(view,MAPLE_PATCHES,"maple",12)
-    return MAPLE_OPTIONS if len(scores)==3 and min(scores)>=.77 else ()
+    for prefix, choices in (("maple",MAPLE_OPTIONS), ("maple_rebirth",MAPLE_REBIRTH_OPTIONS),
+                            ("maple_spirit",MAPLE_SPIRIT_OPTIONS)):
+        scores=_scores(view,MAPLE_PATCHES,prefix,12)
+        if len(scores)==3 and min(scores)>=.77:
+            return choices
+    return MAPLE_POSITIONAL_OPTIONS if maple_layout_verified(view) else ()
+
 
 def maple_click_target(view, read_titles):
-    """Confirm all three icons plus the exact right title; no positional fallback."""
-    if maple_choices(view) != MAPLE_OPTIONS:
+    """Select the third physical option on a confirmed, dedicated Maple overlay."""
+    choices = maple_choices(view)
+    if len(choices) != 3:
         return None
+    if maple_layout_verified(view):
+        return MAPLE_RIGHT_POINT, MAPLE_RIGHT_TITLE
+    # Older, icon-only captures keep their existing variant-specific checks.
+    if choices == MAPLE_REBIRTH_OPTIONS:
+        scores = _scores(view, MAPLE_PATCHES, "maple_rebirth", 12)
+        return (MAPLE_RIGHT_POINT, MAPLE_RIGHT_TITLE) if len(scores)==3 and min(scores)>=.85 else None
     title=view.crop(_rect(MAPLE_RIGHT_TITLE,view.size))
     title=title.resize((title.width*2,title.height*2))
     try:
@@ -69,7 +98,7 @@ def maple_click_target(view, read_titles):
     except (TypeError, ValueError, OSError, RuntimeError):
         return None
     names=["".join(str(row[0]).split()) for row in readings if row]
-    if names.count(MAPLE_PREFERRED)!=1:
+    if names.count(choices[2])!=1:
         return None
     return MAPLE_RIGHT_POINT, MAPLE_RIGHT_TITLE
 

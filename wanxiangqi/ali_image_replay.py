@@ -146,6 +146,44 @@ def format_observation(data, source):
             f"等级 {value(data.get('level'))} | 刷新 {refresh}")
 
 
+def ali_current_board(view, engine):
+    """Classify a live board from local evidence; abstain on a partial transition."""
+    from fast_scene import (_native_board_size, _prep_shop_state, fast_scene, rank_round)
+    from fast_foreground import blocked
+    if not _native_board_size(view):
+        return None
+    ws = engine.ws
+    rules = ws.state_rules
+    hud = engine.player_hud(view)
+    health = getattr(hud,"health",None)
+    if type(health) is not int or not 1 <= health <= 60:
+        return None
+    stats = rules.battle_stats_visible(view)
+    if hud.clover is True or stats:
+        # No clover absence inference on an interrupted board; combat fast path
+        # needs both own-HUD clover and positive damage panel, plus known round.
+        if hud.clover is not True or not stats:
+            return None
+        round_no,score,margin = rank_round(view)
+        if (round_no is None or rules.paired_settlement(view) is not None
+                or blocked(view,ws.live_foreground,ws.protection_cancel_point)):
+            return None
+        opened = _prep_shop_state(view,rules)
+        if opened is None:
+            return None
+        rule = rules._board_result("备战-商店展开" if opened else "备战-商店折叠",
+                                   round(score*100,1),{},True)
+        vote = dict(ali_hud_verified=True,battle_stats_verified=True,
+                    heartbeat_shop_icon=rules.heartbeat_shop_icon_visible(view),
+                    fast_scene={"round_score":score,"round_margin":margin})
+        return ws.Scene(round_no,ws.STATE_BATTLE,None,rule,vote)
+    scene = fast_scene(view,engine,allow_board_fallback=True,preparation_only=True,allow_ali=True)
+    if scene is None or scene.round is None or scene.rule.shop_open is None:
+        return None
+    scene.vote["ali_hud_verified"] = True
+    return scene
+
+
 def heartbeat_reader(strategy, project_root=None):
     """Construct one reader and log the result of every live call."""
     api = _battlefield_api(project_root)
@@ -160,21 +198,12 @@ def heartbeat_reader(strategy, project_root=None):
     def fast_level(view):
         progress = engine.progress(view)
         return progress.level if progress is not None else None
-    def fast_current_prep(view):
-        from fast_scene import fast_scene
-        # A positive combat clover always wins over a remaining ready button.
-        hud = engine.player_hud(view)
-        if hud.health is None or hud.clover is True:
-            return None
-        scene = fast_scene(view,engine,allow_board_fallback=True,
-                           preparation_only=True,allow_ali=True)
-        if scene is None or scene.round is None or scene.rule.shop_open is None:
-            return None
-        scene.vote["ali_hud_verified"] = True
-        return scene
+    def fast_current_board(view):
+        return ali_current_board(view,engine)
     read.fast_level = fast_level
+    read.fast_energy = engine.energy
     read.fast_upgrade = engine.upgrade
-    read.fast_current_prep = fast_current_prep
+    read.fast_current_board = fast_current_board
     read.player_hud = engine.player_hud
     read.preload_report = report
     read.shared_bench_module = legacy_bench is not None

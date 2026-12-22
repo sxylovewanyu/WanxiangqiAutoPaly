@@ -15,9 +15,15 @@ SUPPORT = ("钟馗", "程咬金")
 CORE = (CARRY, ENGINE, COINER, TANK)
 FINAL = CORE + SUPPORT
 SHOP_CAPS = {OPENER: 1, TANK: 4, COINER: 4, "程咬金": 4}
+SHOP_LEVEL_GOALS = {
+    2: (ENGINE, TANK),
+    3: ("程咬金", "钟馗"),
+    4: (CARRY, ENGINE, TANK, "程咬金", "钟馗"),
+}
+SHOP_GOAL_HEROES = {2: 1, 3: 1, 4: 4}
+SHOP_GOAL_COPIES = 4
 SHOP_ACCEPT_SCORE = .70
-CARRY_AUCTION_BID_CAP = 3
-EMPRESS_AUCTION_BID_CAP = 3
+MANDATORY_AUCTION_BID_CAP = 3
 
 
 def must_buy_offer(rows, priority, energy, eligible, *, returned=False):
@@ -237,7 +243,7 @@ def choose(frame):
     board_known = isinstance(board_rows, list)
     if board_rows is not None and (not board_known or not all(isinstance(row, dict) for row in board_rows)):
         return emit("hold", "棋盘数据格式无效")
-    for key in ("bench", "hand", "offers", "verified_transient", "ready_to_awaken"):
+    for key in ("bench", "hand", "offers", "verified_transient", "ready_to_awaken", "must_heroes"):
         if key in frame and frame[key] is not None and not isinstance(frame[key], list):
             return emit("hold", f"{key} 数据格式无效")
     board = {name(row.get("name")): row for row in board_rows or []}
@@ -258,19 +264,17 @@ def choose(frame):
         return emit("review", "未识别到可用天赋")
 
     if phase == "auction":
-        if CARRY in offers:
-            return emit("recommend_auction", "全局优先竞拍公孙离",
-                        card=CARRY, suggested_bid_cap=CARRY_AUCTION_BID_CAP)
-        if ENGINE in offers:
-            return emit("recommend_auction", "竞拍武则天", card=ENGINE,
-                        suggested_bid_cap=EMPRESS_AUCTION_BID_CAP)
+        configured = frame.get("must_heroes")
+        mandatory = FINAL + (OPENER,) if configured is None else tuple(map(name, configured))
+        for card in dict.fromkeys((CARRY, ENGINE, *mandatory)):
+            if card and offers.count(card) == 1:
+                label = "武则天" if card == ENGINE else card
+                return emit("recommend_auction", f"竞拍必选英雄 {label}", card=card,
+                            suggested_bid_cap=MANDATORY_AUCTION_BID_CAP)
         if CARRY in board and frame.get("carry_needs_survival") is True and "神明垂佑" in offers:
             return emit("recommend_auction", "主 C 急需生存，优先立即保命，不自动出价", card="神明垂佑")
         if "天籁琴音" in offers and needs_awake:
             return emit("recommend_auction", "缺核心觉醒，优先拿妙音", card="天籁琴音")
-        for card in (TANK, COINER):
-            if card in offers and card not in board and card not in bench:
-                return emit("recommend_auction", "补缺失核心，不自动出价", card=card)
         # 扶摇直上不需要指定棋子。确切的保命和觉醒缺口仍优先。
         if "扶摇直上" in offers:
             return emit("recommend_auction", "棋手直接升一级，满级则回收10能量",

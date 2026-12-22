@@ -150,23 +150,18 @@ def test_unaffordable_target_visible_is_not_a_reason_to_refresh():
     assert move is None and not p.refreshed
 
 
-def test_outside_body_drop_is_clamped_into_same_calibrated_cell(monkeypatch):
+def test_recorded_body_drop_does_not_relocate(monkeypatch):
     player=w.Player(False,1)
     player.board.heroes["李元芳"]=w.BoardHero("李元芳",4,4)
     centre=w.wa.cell_center(player.config,4,4)
     frame=NS(view=Image.new("RGB",(160,100)))
-    original=(.50566,.73851)
-    assert w.action_regions.board_cell(player.config,original) is None
-    monkeypatch.setattr(player,"_equip_point_for_hero",lambda *_:original)
-    monkeypatch.setattr(player,"_bar_belongs_to_other_hero",lambda *_:None)
-    target=player._ali_bounded_hero_drop(frame,"李元芳",centre)
-    assert target is not None and target[0]==original[0]
-    assert w.action_regions.board_cell(player.config,target)==w.action_regions.board_cell(player.config,centre)
-    monkeypatch.setattr(player,"_equip_point_for_hero",lambda *_:(.50566,.790))
+    forbidden=Mock(side_effect=AssertionError("不再扫描血条"))
+    monkeypatch.setattr(player,"_equip_point_for_hero",forbidden)
+    monkeypatch.setattr(player,"_bar_belongs_to_other_hero",forbidden)
+    assert player._ali_bounded_hero_drop(frame,"李元芳",centre)==centre
+    player.board.heroes["张飞"]=w.BoardHero("张飞",4,4)
     assert player._ali_bounded_hero_drop(frame,"李元芳",centre) is None
-    monkeypatch.setattr(player,"_equip_point_for_hero",lambda *_:original)
-    monkeypatch.setattr(player,"_bar_belongs_to_other_hero",lambda *_:"张飞")
-    assert player._ali_bounded_hero_drop(frame,"李元芳",centre) is None
+    forbidden.assert_not_called()
 
 
 def test_deploy_settles_on_next_bench_frame_without_any_population_or_health_bar(monkeypatch,tmp_path):
@@ -185,7 +180,7 @@ def test_deploy_settles_on_next_bench_frame_without_any_population_or_health_bar
     p.board.heroes[hero]=w.BoardHero(hero,*cell)
     p._ali_deploy_source[key]=(10.,1)
     p.watch_deploy[key]=(None,w.time.time(),None,(hero,),None)
-    monkeypatch.setattr(p,"_ali_local_unit",forbidden)
+    assert not hasattr(p,"_ali_local_unit")
     f=NS(state=w.STATE_PREP,capture_stamp=10.,view=Image.new("RGB",(160,100)))
     p._settle_ali_deploy(f,[])
     assert key in p.watch_deploy and not p._ali_yuanfang_used

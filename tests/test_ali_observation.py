@@ -12,7 +12,7 @@ def board_with(boxes, prefix):
     for idx, box in enumerate(boxes):
         x,y,_,_=vision._rect(box, canvas.size)
         patch=Image.fromarray(refs[f"{prefix}{idx}"])
-        if prefix == "maple":
+        if prefix.startswith("maple"):
             # The verifier requires realistic gold color as a quick prefilter.
             patch=Image.merge("RGB",(patch,patch,patch.point(lambda n: max(0,n-55))))
         canvas.paste(patch,(x,y))
@@ -200,3 +200,123 @@ def test_capacity_template_requires_identical_glyphs_and_pawn(green):
     assert field_capacity_reached(image)
     pen.rectangle((1466,492,1498,529),fill=(0,0,0))
     assert not field_capacity_reached(image)
+
+def test_maple_rebirth_panel_uses_third_real_slot_without_ocr(monkeypatch):
+    monkeypatch.setattr(ws.lineups,"ali_mode",True)
+    view=board_with(vision.MAPLE_PATCHES,"maple_rebirth")
+    scene=ws._read_scene(view)
+    assert scene.state==vision.MAPLE_STATE
+    assert scene.vote["maple_choices"]==("枫佑永驻","有叶新生","红枫疾舞")
+    read=Mock()
+    assert vision.maple_click_target(view,read)==(vision.MAPLE_RIGHT_POINT,vision.MAPLE_RIGHT_TITLE)
+    read.assert_not_called()
+    player=ws.Player(False,1)
+    player.execute=True
+    frame=SimpleNamespace(view=view,state=vision.MAPLE_STATE,capture_stamp=1.)
+    fresh=SimpleNamespace(view=view,capture_stamp=2.)
+    monkeypatch.setattr(ws,"Frame",Mock(return_value=fresh))
+    player.click=Mock(return_value=True)
+    player.ali_maple_choice_step(frame,enabled=True)
+    player.click.assert_called_once_with(fresh,vision.MAPLE_RIGHT_POINT,"阿离枫舞强化 红枫疾舞",
+                                        target_bbox=vision.MAPLE_RIGHT_TITLE)
+
+def test_maple_panel_with_unknown_icons_uses_three_structural_labels(monkeypatch):
+    monkeypatch.setattr(ws.lineups,"ali_mode",True)
+    view=Image.new("RGB",vision.REFERENCE_SIZE,(20,25,30))
+    refs=vision._refs()
+    # Unseen icon combination must work without relying on any known option title.
+    for idx,(box,prefix) in enumerate(zip(vision.MAPLE_PATCHES,("maple","maple_rebirth","maple_spirit"))):
+        patch=Image.fromarray(refs[f"{prefix}{idx}"])
+        gold=Image.merge("RGB",(patch,patch,patch.point(lambda n:max(0,n-55))))
+        x,y,_,_=vision._rect(box,view.size)
+        view.paste(gold,(x,y))
+    assert vision.maple_choices(view)==()
+    for idx,box in enumerate(vision.MAPLE_FOOTERS):
+        x,y,_,_=vision._rect(box,view.size)
+        view.paste(Image.fromarray(refs[f"maple_footer{idx}"]),(x,y))
+    assert vision.maple_choices(view)==vision.MAPLE_POSITIONAL_OPTIONS
+    read=Mock(side_effect=AssertionError("structural panel needs no title OCR"))
+    assert vision.maple_click_target(view,read)==(vision.MAPLE_RIGHT_POINT,vision.MAPLE_RIGHT_TITLE)
+    x,y,X,Y=vision._rect(vision.MAPLE_FOOTERS[1],view.size)
+    view.paste((20,25,30),(x,y,X,Y))
+    assert vision.maple_click_target(view,read) is None
+
+@pytest.mark.parametrize("profile,size",[("wide",(1440,810)),("narrow",(1440,900))])
+def test_protection_variants_require_question_close_and_left_cancel(profile,size):
+    import numpy as np
+    import wanxiangqi_live_ui as ui
+    regions,cancel_box=ui._PROTECTION_TEXT_LAYOUTS[profile]
+    refs=ui._protection_text_templates(profile)
+    image=np.full((450,720),24,dtype=np.uint8)
+    for name,(x,y,X,Y) in regions.items():
+        image[y:Y,x:X]=refs[name]
+    view=Image.fromarray(image).resize(size)
+    point=ui.protection_cancel_point(view)
+    assert point and point[0]<.5 and point.bbox[2]<.5
+    x,y,X,Y=regions["cancel"]
+    image[y:Y,x:X]=24
+    point=ui.protection_cancel_point(Image.fromarray(image).resize(size))
+    assert point and .68 < point[0] < .77 and point.bbox[3] < .36
+    x,y,X,Y=regions["body"]
+    image[y:Y,x:X]=24
+    assert ui.protection_cancel_point(Image.fromarray(image).resize(size)) is None
+
+def test_protection_direct_path_returns_left_button_before_conflict(monkeypatch):
+    import wanxiangqi_live_ui as ui
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    im=Image.new("RGB",(720,450),(20,25,30))
+    im.paste((42,125,210),(218,276,341,300))
+    im.paste((235,234,236),(380,276,503,300))
+    monkeypatch.setattr(ui,"_protection_cancel_legacy",lambda _:None)
+    monkeypatch.setattr(ui,"_protection_text_cancel",lambda _:None)
+    slots={"body":.63,"x":.96}
+    monkeypatch.setattr(ui,"_score",lambda *_:(slots,{"x":(.725,.303)}))
+    ocr=Mock(return_value=None)
+    monkeypatch.setattr(ui,"_protection_ocr_close",ocr)
+    rule=SimpleNamespace(label="局外-积分保护卡使用")
+    _,state,screen=ws.read_frame_state(im,rule,vote={},foreground_hint=(None,None))
+    assert state==ws.STATE_LOBBY and screen["click"][0]==.385
+    assert screen["action_bbox"][2]<.5
+    ocr.assert_not_called()
+    im.paste((20,25,30),(218,276,341,300))
+    _,state,screen=ws.read_frame_state(im,rule,vote={},foreground_hint=(None,None))
+    assert state==ws.scene_bridge.SCENE_WAIT and screen is None
+
+
+def test_protection_ocr_requires_exact_question_and_panel(monkeypatch):
+    import wanxiangqi_live_ui as ui
+    from unittest.mock import Mock
+    img=Image.new("RGB",(720,450))
+    text=Mock(return_value="积分保护卡")
+    monkeypatch.setattr(ui,"_protection_prompt_text",text)
+    scores=dict(body=.63,x=.96,buttons=.71)
+    monkeypatch.setattr(ui,"_score",lambda *_: (scores,{"x":(.725,.303)}))
+    assert ui._protection_ocr_close(img) is None
+    text.return_value="检测到您有未使用的积分保护卡，是否使用?"
+    assert ui._protection_ocr_close(img)==(.725,.303)
+    text.reset_mock()
+    scores["x"]=.80
+    assert ui._protection_ocr_close(img) is None
+    text.assert_not_called()
+
+
+def test_adaptive_armor_double_preview_is_not_another_talent_choice(monkeypatch):
+    import wanxiangqi_live_ui as ui
+    from unittest.mock import Mock
+    img=Image.new("RGB",(2210,1384),(22,23,32))
+    shape=ui.GROUPS["adaptive_armor_preview"]
+    with_refs=Image.new("L",(720,450),24)
+    for name,(x,y,X,Y) in shape.items():
+        with_refs.paste(Image.fromarray(ui.templates("adaptive_armor_preview")[name]),(x,y))
+    img=with_refs.resize(img.size).convert("RGB")
+    confirm=Mock(side_effect=AssertionError("双卡预览不能进入天赋选择"))
+    monkeypatch.setattr(ws,"_confirmed_central_talent",confirm)
+    _,state,screen=ws.read_frame_state(img,None)
+    assert state==ws.STATE_PREGAME and screen["label"]=="关闭左侧天赋详情"
+    assert len(screen["context_boxes"])==2
+    assert screen["click"]==(.512,.106)
+    confirm.assert_not_called()
+    x,y,X,Y=shape["right_title"]
+    with_refs.paste(24,(x,y,X,Y))
+    assert ui.live_foreground(with_refs.resize(img.size).convert("RGB"))[0]!="talent_reward_detail"

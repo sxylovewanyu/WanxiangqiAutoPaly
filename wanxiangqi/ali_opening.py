@@ -121,7 +121,7 @@ class Opening:
                     return None, confirmed
                 free = kind in ("free","temporary") and type(left) is int and left > 0
                 paid = kind == "paid" and type(cost) is int and cost > 0 and type(energy) is int
-                if free or (paid and energy >= cost and not unaffordable):
+                if free or (paid and energy - cost >= 3 and not unaffordable):
                     return Move("refresh", row=ref), confirmed
                 if not paid:  # unknown means wait, not proceed or spend blindly
                     return None, confirmed

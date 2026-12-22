@@ -90,6 +90,24 @@ def ali_hud_phase(state, screen, rule, vote, read_hud):
     return "备战" if vote["prep_phase_fallback"] else "战斗"
 
 
+def ali_prep_action_phase(frame):
+    """Accept current Ali HUD prep evidence for in-match board actions only."""
+    vote = getattr(frame, "visual_vote", {}) or {}
+    rule = getattr(frame, "rule", None)
+    return (getattr(frame, "state", None) == "备战"
+            and getattr(frame, "screen", None) is None
+            and not getattr(frame, "scene_hold", False)
+            and not getattr(rule, "selection_kind", None)
+            and not str(getattr(rule, "label", "") or "").startswith(
+                ("拍卖", "局外", "对局准备", "战斗结束", "天赋", "锦囊"))
+            and vote.get("ali_hud_verified") is True
+            and vote.get("family") != "auction"
+            and not vote.get("transition")
+            and vote.get("reason") != "auction_preparation_conflict"
+            and not set(vote.get("vetoes") or ()) & {
+                "spectator", "wait", "battle_warning", "battle_stats"})
+
+
 def select_state(state, screen, rule, vote, *, ready_visible, auction_open_text=None,
                  auction_phase_text=None, prep_exact_text=None, folded_board_visible=None, open_shop_ready=False):
     """Return routing only. Never generate click coordinates or authorization."""

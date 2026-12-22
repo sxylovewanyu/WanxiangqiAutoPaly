@@ -61,7 +61,8 @@ class BattlefieldSample:
 
 class SceneHeartbeat:
     def __init__(self, classify, board_check, *, interval=2., max_age=3.4,
-                 clock=monotonic, log=print, read_battlefield=None, battlefield_check=None):
+                 clock=monotonic, log=print, read_battlefield=None, battlefield_check=None,
+                 wake_on_change=False):
         self._classify = classify
         self._board_check = board_check
         self._read_battlefield = read_battlefield
@@ -73,6 +74,8 @@ class SceneHeartbeat:
         self._clock = clock
         self._log = log
         self._stop = Event()
+        self._wake = Event()
+        self._wake_on_change = wake_on_change
         self._lock = Lock()
         self._worker = None
         self._epoch = 0
@@ -128,10 +131,13 @@ class SceneHeartbeat:
         with self._lock:
             if not self._enabled or self._result is None or stamp < self._result.captured_at:
                 return
+            newly_pending = not self._change_pending
             self._change_pending = True
             self._battlefield = None
             if self._latest is None or stamp >= self._latest[1]:
                 self._latest = (view, stamp)
+            if newly_pending and self._wake_on_change:
+                self._wake.set()
 
     def observe(self, view, stamp):
         # Compare the latest frame to the last confirmed scene, not to a
@@ -163,6 +169,8 @@ class SceneHeartbeat:
                     self._change_pending = True
                     self._latest = (view, stamp)
                     self._battlefield = None
+                    if self._wake_on_change:
+                        self._wake.set()
                     return "hold", None
                 if self._read_battlefield is not None and (self._sample is None or stamp > self._sample[1]):
                     self._sample = (view, stamp)
@@ -265,16 +273,20 @@ class SceneHeartbeat:
 
     def _run(self):
         due = monotonic() + self._interval
-        while not self._stop.wait(max(0., due - monotonic())):
+        while not self._stop.is_set():
+            self._wake.wait(max(0., due - monotonic()))
+            self._wake.clear()
+            if self._stop.is_set():
+                break
             self._tick()
-            due += self._interval
             now = monotonic()
-            if due <= now:
-                # Drop missed ticks instead of running an OCR backlog.
+            if now >= due:
+                # An early transition wake never creates another queued timer tick.
                 due += (int((now-due)/self._interval) + 1) * self._interval
 
     def close(self):
         self._stop.set()
+        self._wake.set()
         self.reset()
         if self._worker is not None:
             self._worker.join(timeout=.2)
