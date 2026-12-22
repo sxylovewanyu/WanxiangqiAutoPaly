@@ -62,3 +62,6 @@ tools/vision_ocr
 
 !tests/test_reward_limit_mini.py
 !tests/reward_limit_mini.png
+
+!tests/test_match_start_mini.py
+!tests/match_start_mini.png

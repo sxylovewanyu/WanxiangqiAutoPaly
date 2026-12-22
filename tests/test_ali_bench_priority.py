@@ -83,3 +83,64 @@ def test_s2_ali_targeted_choice_and_retired_card(monkeypatch):
     c = card("求贤")
     assert p._ali_try_bench_effect(f, [c])
     p.use_effect_card.assert_called_once_with(f, "求贤", target=ws.wa.cell_center(p.config, 4, 5), picks=1, source_card=c)
+
+
+
+def test_s2_ali_empress_alias_does_not_inherit_normal_empress_entry_keyword(monkeypatch):
+    monkeypatch.setattr(ws.lineups,"ali_mode",True)
+    p=ws.Player(False,3)
+    p.board.deploy("武则天",(2,6),level=29)
+    assert ws.fixed_tags("武则天")==()  # S2 config row no longer inherits old card text
+    rule=ws.effect_rule("唤醒")
+    assert ws.effect_required_tag(rule)=="登场"
+    assert p.effect_target(rule,NS(view=object()))==(None,None)
+    p.board.deploy("孙尚香",(3,7))
+    assert p.effect_target(rule,NS(view=object()))==("孙尚香",ws.wa.cell_center(p.config,3,7))
+    p.board.remove("武则天")
+    p.board.remove("孙尚香")
+    p.board.deploy("真假女帝·武则天",(2,6))
+    assert p.effect_target(rule,NS(view=object()))==(None,None)
+    monkeypatch.setattr(ws.lineups,"ali_mode",False)
+    assert ws.effect_target_tags("武则天")==()  # even normal strategy uses current S2 only
+    assert p.hero_info("武则天")==p.hero_info("真假女帝·武则天")== (2,"河洛")
+    assert not ws._sell_after_deploy("武则天")
+    old=ws.BoardHero("武则天",2,6,quality=5,faction="河洛")
+    assert ws.BoardState.matches(old,{"品阶":2})
+    assert not ws.BoardState.matches(old,{"品阶":5})
+
+
+def test_ali_effect_nonconsumption_next_frame_never_retries_same_round(monkeypatch):
+    monkeypatch.setattr(ws.lineups,"ali_mode",True)
+    p=ws.Player(False,3); p.execute=True; p.rounds=11
+    p.use_bench_card=Mock(return_value=True)
+    p._blocked=Mock(return_value=False)  # isolate the receipt from cooldown
+    p._block=Mock()
+    p.board.deploy("孙尚香",(3,7))
+    awaken=dict(text="唤醒",catalog_exact=True,bbox=[.4,.86,.08,.11],
+                match={"category":"效果牌","item":{"name":"唤醒"}})
+    other=dict(text="研读会",catalog_exact=True,bbox=[.5,.86,.08,.11],
+                match={"category":"效果牌","item":{"name":"研读会"}})
+    f=NS(state=ws.STATE_PREP,view=NS(),capture_stamp=10.)
+    assert p._ali_try_bench_effect(f,[awaken])
+    assert not p._ali_try_bench_effect(f,[awaken])   # same capture is not evidence
+    f.capture_stamp=10.5
+    assert not p._ali_try_bench_effect(f,[awaken])   # actual next capture card remains
+    p.use_bench_card.assert_called_once()
+    assert p._ali_try_bench_effect(f,[awaken,other]) # no global stop
+    p.rounds=12; f.capture_stamp=11.
+    assert p._ali_try_bench_effect(f,[awaken])
+
+
+def test_ali_effect_confirmed_decrease_allows_second_copy(monkeypatch):
+    monkeypatch.setattr(ws.lineups,"ali_mode",True)
+    p=ws.Player(False,3); p.execute=True; p.rounds=11
+    p.use_bench_card=Mock(return_value=True)
+    p._blocked=Mock(return_value=False); p._block=Mock()
+    p.board.deploy("孙尚香",(3,7))
+    card=dict(text="唤醒",catalog_exact=True,bbox=[.4,.86,.08,.11],
+              match={"category":"效果牌","item":{"name":"唤醒"}})
+    f=NS(state=ws.STATE_PREP,view=NS(),capture_stamp=5.)
+    assert p._ali_try_bench_effect(f,[card,dict(card)])
+    f.capture_stamp=6.
+    assert p._ali_try_bench_effect(f,[card])
+    assert p.use_bench_card.call_count==2

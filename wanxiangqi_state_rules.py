@@ -433,6 +433,8 @@ _SETTLEMENT_KEYS = ("settle_exit", "settle_exit_dim", "settle_now", "settle_watc
 
 
 _MATCH_START_BUTTON = "match_start_button"
+_MATCH_START_ALT = "match_start_button_mini"
+_MATCH_ROOM_TITLE_ALT = "match_room_title_mini"
 _MATCH_WAIT_TEXT = "match_wait_text"
 _MATCH_CONFIRM_BUTTONS = ("match_confirm_button", "match_confirm_button_large")
 _MATCH_ROOM_LABELS = ("局外-开始匹配", "局外-匹配中")
@@ -454,7 +456,7 @@ def _load_scene_anchors() -> dict[str, tuple[np.ndarray, tuple[int, int, int, in
                     *(name for name, _ in _SCENE_ANCHORS.values()),
                     "pregame_choice_title", "pregame_choice_icon", "pregame_choice_cancel", "choice_hero_1_foil", "choice_hero_2_foil", *_EQUIPMENT_TALENT_ANCHORS, *_RANK_BUTTON_KEYS, "reward_choose_title", "reward_next_button", "reward_next_alt_1", "reward_next_alt_2",
                     "reward_limit_title", "reward_limit_next",
-                    _MATCH_START_BUTTON, _MATCH_WAIT_TEXT, *_MATCH_CONFIRM_BUTTONS,
+                    _MATCH_START_BUTTON, _MATCH_START_ALT, _MATCH_ROOM_TITLE_ALT, _MATCH_WAIT_TEXT, *_MATCH_CONFIRM_BUTTONS,
                     *_SETTLEMENT_KEYS, *_TOP_THREE_ANCHORS, *_SHOW_TIME_ANCHORS, *_POPUP_ANCHORS, "loading_bans", "home_controls", "home_start", *_RANKED_START_ANCHORS, *_ROUND_ANCHORS, *_PREP_CONFIRM_ANCHORS, *_SHOP_CARD_LOCKS, *_JINN_EFFECT_ANCHORS, *_JINN_TYPE_ANCHORS, *_HERO_FOOTERS, *(f"{key}_silver" for key in _HERO_FOOTERS), *_HERO_FOUR_FOOTERS, *_EFFECT_FOOTERS_ALT, *_EQUIPMENT_DETAILS, *_EQUIPMENT_FOOTERS, *(f"{key}_alt" for key in (*_EQUIPMENT_FOOTERS, *_HERO_FOOTERS)),
                 )
                 if key in data and f"{key}_box" in data
@@ -967,6 +969,11 @@ def judge(view: Image.Image, *, settlement_checked: bool = False,
                 result.label = "局外-匹配中"
             else:
                 result.match_start_point = _scene_button_point(gray, _MATCH_START_BUTTON, 0.78)
+                # The 2.0.2 ranked room has a larger Start label. Only use
+                # this alternative with its independent ranked room title.
+                if result.match_start_point is None:
+                    if _settlement_anchor(gray, _MATCH_ROOM_TITLE_ALT)[0] >= 0.82:
+                        result.match_start_point = _scene_button_point(gray, _MATCH_START_ALT, 0.82)
                 if result.match_start_point is not None:
                     result.label = "局外-开始匹配"
         else:

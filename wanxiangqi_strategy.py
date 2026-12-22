@@ -460,6 +460,15 @@ def fixed_tags(hero: str) -> tuple[str, ...]:
     return ()
 
 
+def effect_target_tags(hero: str) -> tuple[str, ...]:
+    """S2 没有普通武则天，旧目录短名只作真假女帝别名。"""
+    # S2 原始卡 1011361（关联卡牌索引），实机 2026-12-23 00:47:42
+    # 只有古币联动效果，00:56:54 唤醒被拒绝。历史普通五阶卡词条不可带入。
+    if ali.name(hero) == ali.ENGINE:
+        return ()
+    return fixed_tags(hero)
+
+
 def hero_priority_order() -> list[str]:
     """英雄优先度:统一读 策略/固定站位(必拿英雄 No1→No4 兜底)。
 
@@ -476,7 +485,7 @@ SALE_AFTER_DEPLOY_TAGS = ("登场", "退场")
 
 def _sell_after_deploy(hero: str) -> bool:
     """这个英雄是不是"先上阵再出售"的(固定站位表里带登场/退场词条)。"""
-    return any(tag in fixed_tags(hero) for tag in SALE_AFTER_DEPLOY_TAGS)
+    return any(tag in effect_target_tags(hero) for tag in SALE_AFTER_DEPLOY_TAGS)
 
 
 @lru_cache(maxsize=1)
@@ -2195,7 +2204,7 @@ class BoardState:
             if self.matches(hero, spec)
             and (
                 not required_tag
-                or required_tag in fixed_tags(hero.name)
+                or required_tag in effect_target_tags(hero.name)
             )
         ]
         if not matches:
@@ -2219,12 +2228,14 @@ class BoardState:
         if faction and hero.faction != faction:
             return False
         quality = spec.get("品阶")
+        # 历史棋盘记录可能仍是旧武则天五阶；S2 别名实际为二阶。
+        actual_quality = 2 if ali.name(hero.name) == ali.ENGINE else hero.quality
         if isinstance(quality, int):
-            if hero.quality != quality:
+            if actual_quality != quality:
                 return False
         elif isinstance(quality, (list, tuple)) and len(quality) == 2:
             low, high = int(quality[0]), int(quality[1])
-            if not low <= hero.quality <= high:
+            if not low <= actual_quality <= high:
                 return False
         minimum = spec.get("最低等级")
         if isinstance(minimum, int) and hero.level < minimum:
@@ -5866,6 +5877,9 @@ class Player:
         # 同一张牌每回合最多用 EFFECT_USE_TRIES_PER_ROUND 次,超过就封到
         # 回合结束--OCR 残影/假成功导致的死循环到此为止。
         self.effect_use_tries: dict[str, tuple[int, int]] = {}
+        # Ali 指定目标效果牌的回执异步核对，只阻止未消耗的同名牌重复发送。
+        self._ali_effect_pending: dict[str, tuple[int, float, int]] = {}
+        self._ali_effect_failed_round: dict[str, int] = {}
         # 刚拖上场的英雄:只在棋盘已上阵人数增加后确认成功。
         # (英雄, 目标格) -> (拖前血条数, 拖拽时刻, 原棋盘记录,
         #                    备战席快照, 拖前已上阵人数)。失败时恢复原记录。
@@ -6402,6 +6416,8 @@ class Player:
         # 2026-11-30 12:20 bug1:锦囊使用队列/计数也随新局清空。
         self.watch_used.clear()
         self.effect_use_tries.clear()
+        self._ali_effect_pending.clear()
+        self._ali_effect_failed_round.clear()
         self.prep_since = 0.0
         self.retake_now = False
         # 上一局"已经上过场"的英雄不能带进新局:否则装备会往已经不在场上的
@@ -6634,6 +6650,8 @@ class Player:
 
         2026-11-30:返回的是**品阶**(1~5阶),不是购买费用。英雄购买
         费用统一是 3 能量,与品阶无关(用户确认)。"""
+        if ali.name(name) == ali.ENGINE:
+            return 2, "河洛"  # S2 1011361，旧目录的 1361 已退出当前牌池。
         for item in self.catalogs.get("英雄", []):
             if str(item.get("name") or "") != name:
                 continue
@@ -10265,11 +10283,31 @@ class Player:
             return name, source, hero, point
         return None
 
+    @staticmethod
+    def _ali_effect_count(cards, name):
+        return sum(_effect_use_name(card) == name and card.get("catalog_exact")
+                   and not card.get("target_stale") for card in cards)
+
+    def _ali_settle_effect_receipts(self, frame, cards):
+        """只用已读下一帧，不另截图、不等待、不给其他动作加锁。"""
+        stamp = getattr(frame, "capture_stamp", None)
+        for name, (round_no, source_stamp, before) in list(self._ali_effect_pending.items()):
+            if round_no != self.rounds:
+                self._ali_effect_pending.pop(name, None)
+                continue
+            if stamp is None or stamp <= source_stamp:
+                continue
+            self._ali_effect_pending.pop(name, None)
+            if self._ali_effect_count(cards, name) >= before:
+                self._ali_effect_failed_round[name] = round_no
+                self.talk(f"阿离：{name} 未确认消耗，本回合不再尝试，继续其他动作")
+
     def _ali_try_bench_effect(self, frame, cards, *, only_names=None):
         """Use an identified Ali bench effect; dedicated coin and Maple routes stay separate."""
         if (getattr(frame,"state",None)!=STATE_PREP or getattr(self,"_effect_followup",None)
                 or getattr(frame.view,"_wxq_consumed_frame",False)):
             return False
+        self._ali_settle_effect_receipts(frame, cards)
         experience = {"研读会", "经典研读会"}
         for card in sorted(cards,key=lambda c:(_effect_use_name(c) not in experience, not _is_effect_pouch(_effect_use_name(c)))):
             name = _effect_use_name(card)
@@ -10283,7 +10321,8 @@ class Player:
                     or card.get("ali_maple_verified") or name=="枫叶舞" or ali.name(name) in ali.COINS
                     or action_regions.card_bounds(card) is None
                     or (not pouch and not card.get("catalog_exact") and name not in DIRECT_USE_EFFECT_NAMES)
-                    or self._blocked(name)):
+                    or self._blocked(name) or name in self._ali_effect_pending
+                    or self._ali_effect_failed_round.get(name) == self.rounds):
                 continue
             rule = effect_rule(name)
             if not rule:
@@ -10304,6 +10343,11 @@ class Player:
                     self.use_effect_card(frame,name,target=target,picks=picks,source_card=card)
                 elif not self.use_bench_card(frame,card,name,target):
                     continue
+                elif (self.execute and target is not None
+                      and getattr(frame,"capture_stamp",None) is not None):
+                    before = self._ali_effect_count(cards, name)
+                    if before:
+                        self._ali_effect_pending[name] = (self.rounds, frame.capture_stamp, before)
             except (RuntimeError, ValueError, OSError) as exc:
                 self._block(name,4.0)
                 self.talk(f"阿离：效果牌 {name} 未发出：{exc}")
