@@ -5760,6 +5760,7 @@ class Player:
         self._ali_carry_swap = False
         self._ali_swap_cleanup_attempted = set()
         self._ali_field_sale = None
+        self._ali_sale_failed_round = {}
         self._ali_bench_swap = None
         self._ali_bench_swap_round = None
         self._ali_carry_move = None
@@ -6328,6 +6329,7 @@ class Player:
         self._ali_carry_swap = False
         self._ali_swap_cleanup_attempted = set()
         self._ali_field_sale = None
+        self._ali_sale_failed_round = {}
         self._ali_bench_swap = None
         self._ali_bench_swap_round = None
         self._ali_carry_move = None
@@ -7479,6 +7481,10 @@ class Player:
         # This is the same explicit-title gate used by the old synchronous
         # selection path. The visible price/art by itself is not authorization.
         if not wa.effect_dialog_title_visible(frame.view):
+            if lineups.ali_mode and getattr(frame,"_ali_direct_board",False) and frame.state==STATE_PREP:
+                self._effect_followup=None
+                self.talk(f"阿离：{name}本帧没有选择框，其他备战动作继续")
+                return False
             return True
         options = wa.read_selection_options(frame.view, wa.selection_band(self.config), self.catalogs)
         if name==YAO_DEER_HAND:
@@ -9094,7 +9100,7 @@ class Player:
     def _settle_ali_deploy(self,frame,cards=None):
         if not self.watch_deploy or frame.state != STATE_PREP:
             return
-        if cards is None:
+        if cards is None and not getattr(frame,"_ali_worker_owned",False):
             cards = _bench_cards_from_pipeline(frame)
         current = getattr(frame,"capture_stamp",None)
         for key,(_bars,started,old,_bench,_old_pop) in list(self.watch_deploy.items()):
@@ -9103,21 +9109,18 @@ class Player:
             if (source_stamp is not None and (current is None or current <= source_stamp)
                     or getattr(frame.view,"_wxq_consumed_frame",False)):
                 continue
-            elapsed=time.time()-started
-            clear=cards is not None and all(
+            clear=getattr(frame,"_board_bench_readable",True) and cards is not None and all(
                 not c.get("target_stale") and (_name(c) or c.get("geometry_kind")=="secret")
                 for c in cards)
             current_cards = getattr(frame, "_board_bench_cards", cards)
             # A confirmed geometry count shrinking by one also proves the
             # source left even if other titles are obscured by the animation.
             # A recognition dropout without a geometry change is not proof.
-            geometry_drop = (_bench is not None and current_cards is not None
+            geometry_drop = (getattr(frame,"_board_bench_readable",True) and _bench is not None and current_cards is not None
                              and len(current_cards) == len(_bench)-1)
             confirmed=(clear or geometry_drop) and cards is not None and (
                 self._ali_hero_copies(cards,hero)==before-1)
-            if not confirmed and elapsed < 2.5:
-                timing.note_wait(f"等待上阵后备战席确认：{hero}")
-                continue
+            # First newer frame settles the attempt, even when evidence is incomplete.
             del self.watch_deploy[key]
             self._ali_deploy_source.pop(key,None)
             if getattr(self,"_priority_pending",None)==hero:
@@ -9134,7 +9137,8 @@ class Player:
                     self.board.remove(hero)
                 if cards is not None and self._ali_hero_copies(cards, hero) >= before:
                     self._advance_deploy_position(hero, cell)
-                    self.talk(f"上阵未确认:{hero}；牌仍在备战席，尝试下一个候选格")
+                    self._block(f"上阵{hero}",.8)
+                    self.talk(f"上阵未确认:{hero}；牌仍在备战席，暂跳过该动作，其他动作继续")
                 else:
                     self.deploy_position_skipped_rounds.add((self.rounds,hero))
                     self.talk(f"上阵未确认:{hero}；备战席未读清，本回合不重复拖")
@@ -9383,10 +9387,10 @@ class Player:
                   and self._ali_ready_bench_clear(frame,cards)):
                 self._ali_coin_pending=None
                 wa.record_action_result(f"使用 {name}",True,"下一帧同名古币少一张")
-            elif time.monotonic()-started>=2.5:
+            elif (stamp>old_stamp and self._ali_ready_bench_clear(frame,cards)) or time.monotonic()-started>=.75:
                 self._ali_coin_pending=None
                 self._block(f"阿离投币{name}",4.0)
-                self.talk(f"阿离：{name}未确认消耗，暂不重复拖")
+                self.talk(f"阿离：{name}下一帧未确认消耗，跳过该牌，其他动作继续")
             else:
                 return False  # unrelated prep actions can still run
         if not any(coins.values()) or self.watch_deploy:
@@ -9733,7 +9737,8 @@ class Player:
                 if self.execute:
                     wa.record_action_result(f"使用 {name}",True,"当前备战席上同名特技牌减少")
                 return not direct
-            if time.monotonic()<deadline:
+            clear = getattr(frame,"_board_bench_readable",True) and self._ali_ready_bench_clear(frame,cards)
+            if not clear and time.monotonic()<deadline:
                 return not direct
             self._ali_special_pending=None
             blocked.add(name)  # don't keep dragging a card whose result is unclear
@@ -9752,7 +9757,7 @@ class Player:
                 continue
             if sent:
                 before=sum(r["name"]==name for r,_ in found)
-                self._ali_special_pending=(name,before,stamp,time.monotonic()+2.5)
+                self._ali_special_pending=(name,before,stamp,time.monotonic()+.75)
                 self.talk(f"阿离：使用无指定对象特技 {name}")
                 return True
             return bool(getattr(frame.view,"_wxq_consumed_frame",False))
@@ -9851,6 +9856,7 @@ class Player:
         """Sell from the recorded seat center without re-identifying the hero."""
         if (not self.execute or getattr(frame,"state",None)!=STATE_PREP
                 or not isinstance(frame.view,Image.Image) or self._ali_field_sale is not None
+                or self._ali_sale_failed_round.get(hero.name)==self.rounds
                 or getattr(frame,"capture_stamp",None) is None
                 or type(energy) is not int
                 or (ali.name(hero.name)!=ali.OPENER and not self._is_catalog_hero(hero.name))):
@@ -9887,10 +9893,13 @@ class Player:
             self.board.save(BOARD_STATE_PATH,self.rounds)
             self._ali_field_sale=None
             self.talk(f"阿离：已确认出售 {name}")
-        elif time.monotonic()-started>=2.5:
+        else:
+            # This is already a later same-round frame. A missing receipt
+            # must not stall the entire board for 2.5 seconds.
             self._ali_field_sale=None
             self._block(f"阿离出售{name}",5.0)
-            self.talk(f"阿离：出售 {name} 未确认，保留场上记录")
+            self._ali_sale_failed_round[name]=self.rounds
+            self.talk(f"阿离：出售 {name} 下一帧未确认，本回合跳过，其他动作继续")
 
     def _ali_click_returned_shop_card(self, frame, row, name):
         if not self._ali_shop_allowed(name):
@@ -10699,10 +10708,10 @@ class Player:
 
         if use_battlefield:
             raw_bench = getattr(frame,"_board_bench_cards",cards) or []
-            bench_busy = bool(self.watch_deploy or self._ali_fusion_pending
-                             or self._ali_coin_pending or self._ali_field_sale
-                             or getattr(self,"_effect_followup",None)
-                             or getattr(self,"_ali_special_pending",None))
+            bench_busy = bool(self.watch_deploy or self._ali_field_sale
+                             or getattr(self,"_effect_followup",None))
+            # Fusion/coin/special receipts only suppress duplicate operations on
+            # the same card. Other legal shop actions need not wait for them.
             crowded = observed.bench_readable and len(raw_bench) >= 12
             if bench_busy or crowded:
                 # Do not spend energy filling an already congested bench or

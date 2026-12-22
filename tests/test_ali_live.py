@@ -437,7 +437,13 @@ def test_ali_deploy_confirmation_accepts_target_and_slot_drop_with_other_unknown
     monkeypatch.setattr(ws.wa,"record_action_result",Mock())
     unread=dict(text="",bbox=[.4,.86,.08,.11])
     p._settle_ali_deploy(f,[hero("桑启"),unread,unread])
-    assert key in p.watch_deploy  # unread target with unchanged geometry is not success
+    assert key not in p.watch_deploy  # first new frame: uncertain is not success, no waiting
+    assert ws.wa.record_action_result.call_args.args[1] is False
+    # An independent later deployment has confirmed geometry shrink.
+    p.watch_deploy[key]=(None,ws.time.time(),None,("桑启","桑启","狂铁"),None)
+    p._ali_deploy_source[key]=(2.,1)
+    p.board.heroes["狂铁"]=ws.BoardHero("狂铁",2,1)
+    f.capture_stamp=3.
     p._settle_ali_deploy(f,[hero("桑启"),unread])
     assert key not in p.watch_deploy
     assert "狂铁" in p.board.heroes
@@ -1532,3 +1538,51 @@ def test_ali_hud_prep_does_not_skip_scene_or_control_proof(live,blocked):
     p.click=Mock()
     assert not p.key(f,"toggle_shop","展开商店")
     p.click.assert_not_called()
+
+def test_sale_without_receipt_on_fresh_frame_releases_other_actions(live,monkeypatch):
+    p,f,o=live
+    p.execute=True
+    f.state=ws.STATE_PREP
+    f.capture_stamp=101.
+    p.rounds=4
+    h=ws.BoardHero("狂铁",2,5)
+    p.board.heroes[h.name]=h
+    p._ali_field_sale=(h.name,h.cell,100.,10,ws.time.monotonic(),4)
+    p._ali_settle_field_sale(f,10)
+    assert p._ali_field_sale is None
+    assert p.board.heroes[h.name] is h
+    assert p._ali_sale_failed_round[h.name]==4
+    monkeypatch.setattr(ws.act,"drag",Mock(return_value=True))
+    assert not p._ali_sell_tracked_hero(f,h,10)
+    ws.act.drag.assert_not_called()
+
+
+def test_coin_unconsumed_on_fresh_clear_frame_does_not_wait(live):
+    p,f,o=live
+    p.execute=True
+    f.state=ws.STATE_PREP
+    f.capture_stamp=101.
+    p.rounds=4
+    p.board.heroes["武则天"]=ws.BoardHero("武则天",2,6)
+    p._ali_coin_pending=("古币",1,100.,ws.time.monotonic(),4)
+    p.use_bench_card=Mock(return_value=True)
+    assert not p._ali_use_coin_on_empress(f,[effect("古币")],True)
+    assert p._ali_coin_pending is None
+    p.use_bench_card.assert_not_called()
+
+
+def test_deploy_with_clear_unchanged_hand_releases_pending(live,monkeypatch):
+    p,f,o=live
+    p.rounds=4
+    f.state=ws.STATE_PREP
+    f.capture_stamp=101.
+    key=("狂铁",(2,1))
+    p.watch_deploy[key]=(None,ws.time.time(),None,("狂铁",),None)
+    p._ali_deploy_source[key]=(100.,1)
+    p.board.heroes["狂铁"]=ws.BoardHero("狂铁",2,1)
+    p.board.save=Mock()
+    monkeypatch.setattr(ws.wa,"record_action_result",Mock())
+    p._settle_ali_deploy(f,[hero("狂铁")])
+    assert key not in p.watch_deploy
+    assert "狂铁" not in p.board.heroes
+    assert ws.wa.record_action_result.call_args.args[1] is False
