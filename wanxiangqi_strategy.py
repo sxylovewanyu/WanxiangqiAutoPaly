@@ -25,7 +25,7 @@
        4 张英雄)。名字必须完全一致,OCR 只读到两字的"镜像"时不使用
     2. 能量够升级就点"升级"(等级四以前;等级四以后不再买等级)。
        等级读商店"当前概率"条,不按回合推算:第 9 回合实际可能只有 3 级
-    3. 备战席的锦囊牌(性质见 策略/锦囊牌性质.json):
+    3. 备战席的锦囊牌(性质见 S2 卡牌使用条件.json):
        - 立即生效:拖到战场就完成;
        - 二次选择:拖下去弹出候选牌,按"张数/选取"选完才算用完;
        - 指定目标:描述要求"指定1名英雄",按牌面限制(阵营/品阶/最低等级)
@@ -119,7 +119,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field
-from functools import wraps
+from functools import wraps, lru_cache
 
 from wanxiangqi_shop_back import looks_like_card_back as _looks_like_card_back
 from wanxiangqi_shop_visual import is_shop_fei, shop_yao_score
@@ -166,7 +166,7 @@ MUST_PATH = ROOT / "策略" / "必拿英雄.json"
 EXTRA_PATH = ROOT / "策略" / "额外上阵.json"
 FIXED_POSITION_PATH = ROOT / "策略" / "固定站位"
 DEPLOY_CANDIDATES_PATH = ROOT / "策略" / "上阵候选位置.json"
-EFFECT_NATURE_PATH = ROOT / "策略" / "锦囊牌性质.json"
+EFFECT_NATURE_PATH = ROOT / "图鉴" / "牌面专项_S2_2.0.1.2" / "卡牌使用条件.json"
 TEMPLATES = ROOT / "config" / "templates"
 
 STATE_AUCTION = "拍卖"
@@ -479,115 +479,72 @@ def _sell_after_deploy(hero: str) -> bool:
     return any(tag in fixed_tags(hero) for tag in SALE_AFTER_DEPLOY_TAGS)
 
 
-def _effect_data() -> dict[str, Any]:
-    return read_json(EFFECT_NATURE_PATH)
-
-
+@lru_cache(maxsize=1)
 def effect_natures() -> dict[str, dict[str, Any]]:
-    """策略/锦囊牌性质.json:``{牌名: {性质, 目标?, 选择?, 依据}}``。"""
-    data = _effect_data()
-    cards = data.get("牌")
-    if not isinstance(cards, list):
-        return {}
-    return {
-        str(card.get("名称")): card
-        for card in cards
-        if isinstance(card, dict) and card.get("名称")
-    }
+    """S2 2.0.1.2 图鉴是唯一普通效果牌使用规则源；旧版性质表不再读取。"""
+    data = read_json(EFFECT_NATURE_PATH)
+    if data.get("patch") != "2.0.1.2":
+        raise ValueError("效果牌规则版本不是 S2 2.0.1.2")
+    rules = {}
+    for card in data["cards"]:
+        if card.get("kind") != "effect" or card.get("target_mode") not in ("none", "specified"):
+            continue
+        name = card["name"]
+        mode = card["target_mode"]
+        choice = card.get("post_use_choice")
+        rule = {"名称": name, "性质": "指定目标" if mode == "specified" else "二次选择" if choice else "立即生效",
+                "依据": card["source_url"], "目标类型": card.get("target_kind"),
+                "目标数量": card.get("target_count", 0), "S2": card}
+        if mode == "specified":
+            spec = {}
+            for condition in card.get("target_filters", []):
+                field, value = condition["field"], condition["value"]
+                if field in ("faction", "tier", "hero_level", "keyword", "awakened"):
+                    spec[{"faction": "阵营", "tier": "品阶", "hero_level": "最低等级",
+                          "keyword": "词条", "awakened": "已觉醒"}[field]] = value
+                elif field == "zone" and value == "battlefield":
+                    spec["场上"] = True
+                elif field not in ("eligible_friendly_hero", "legal_summon_cell"):
+                    raise ValueError(f"未实现的 S2 目标条件: {name}: {condition}")
+            rule["目标"] = spec
+        if choice:
+            rule["选择"] = {"张数": choice["candidate_count"], "选取": choice["select_count"],
+                            "类别": choice["category"]}
+        rules[name] = rule
+    return rules
 
 
 EFFECT_POUCH_NAME = re.compile(r"^(?:[0-9０-９]*阶)?效果锦(?:囊)?$")
 
 
 def effect_rule(name: str) -> dict[str, Any] | None:
-    """一张锦囊的名字 → 性质规则;认不出来返回 None。
-
-    OCR 常在名字里夹空格,匹配前先去掉空白;目录里没有的"N阶效果锦囊"
-    (锦囊袋)按容器规则走:拖下去后要选一张同阶效果牌。
-    """
+    """S2 牌名（含实机锦囊袋）到规则；不回退 S1，不猜未知牌。"""
     cleaned = re.sub(r"\s+", "", str(name or ""))
     if not cleaned:
         return None
     natures = effect_natures()
     if cleaned in natures:
         return natures[cleaned]
-    # OCR 把"券"读成"差"之类时按归一化名再比一次。
     key = normalize(cleaned)
-    for card_name, rule in natures.items():
-        if normalize(card_name) == key:
-            return rule
-    if EFFECT_POUCH_NAME.match(cleaned):
-        data = _effect_data().get("容器") or {}
-        rule = data.get("阶效果锦囊")
-        return rule if isinstance(rule, dict) else None
+    matches = [rule for card_name, rule in natures.items() if normalize(card_name) == key]
+    if len(matches) == 1:
+        return matches[0]
+    if EFFECT_POUCH_NAME.fullmatch(cleaned):
+        return {"名称": cleaned, "性质": "二次选择", "目标类型": None,
+                "选择": {"张数": None, "选取": 1, "类别": "效果牌"}}
     return None
 
 
 def effect_picks(name: str) -> int:
-    """这张锦囊使用后要选几张(没有选择界面就是 0)。"""
-    rule = effect_rule(name) or {}
-    selection = rule.get("选择") or {}
-    try:
-        return max(0, int(selection.get("选取", 0)))
-    except (TypeError, ValueError):
-        return 0
-
-
-# 描述里有"指定/选择一名英雄"语义的都算指定目标锦囊(2026-11-29 用户要求
-# "横展开所有指定英雄类的锦囊"):性质表漏收的牌(复印机:指定1名1-3阶
-# 英雄,获得该英雄牌)或标错的牌,只要描述写着要指定英雄,就必须拖到
-# 英雄身上、场上没英雄就不使用。括号里的说明不算(天籁琴音"获得3张妙音
-# (妙音:指定1名英雄......)"本身不需要目标)。
-EFFECT_TARGET_PHRASE = re.compile(
-    r"(指定|选择|交给|使|将)[^,。;()()]{0,4}[一1]\s*名[^,。;()()]{0,8}英雄"
-)
-
-
-def effect_basis_text(rule: dict[str, Any] | None) -> str:
-    """牌面描述(去掉括号里的补充说明)。"""
-    basis = str((rule or {}).get("依据") or "")
-    return re.sub(r"[((][^))]*[))]", "", basis)
+    return int(((effect_rule(name) or {}).get("选择") or {}).get("选取") or 0)
 
 
 def effect_needs_target(name: str) -> bool:
-    """这张锦囊是不是"指定英雄"类(必须拖到英雄身上)。
-
-    优先级:
-    1. `性质` 字段 == "指定目标"(锦囊牌性质.json);
-    2. `目标` 字段非空(策略/效果牌目标分类.json 的权威分类,2026-11-30);
-    3. 描述语义兜底(横展开到所有指定英雄类的锦囊)。
-    """
-    rule = effect_rule(name)
-    if str((rule or {}).get("性质") or "") == "指定目标":
-        return True
-    if (rule or {}).get("目标"):
-        return True
-    return bool(EFFECT_TARGET_PHRASE.search(effect_basis_text(rule)))
-
-
-# "触发其X效果"的指定目标锦囊:X 是英雄词条(登场/整备/......)。目标英雄必须
-# 真的带这个词条,否则拖上去什么也不会发生--唤醒只能拖给有"登场"的英雄,
-# 临阵磨枪只能拖给有"整备"的英雄。
-EFFECT_TRIGGER_TAG = re.compile(r"触发其(.{1,4}?)效果")
+    return (effect_rule(name) or {}).get("性质") == "指定目标"
 
 
 def effect_required_tag(rule: dict[str, Any] | None) -> str | None:
-    """这张锦囊要求目标英雄具备的词条(没有要求返回 None)。
-
-    2026-11-30:优先读 `目标.词条` 字段(来自 策略/效果牌目标分类.json
-    的权威分类,如 临阵磨枪→整备、唤醒→登场);没有该字段时退回
-    从描述正则提取"触发其X效果"。
-    """
-    spec = (rule or {}).get("目标") or {}
-    tag = spec.get("词条")
-    if isinstance(tag, str) and tag:
-        return tag
-    basis = str((rule or {}).get("依据") or "")
-    match = EFFECT_TRIGGER_TAG.search(basis)
-    if not match:
-        return None
-    tag = match.group(1).strip()
-    return tag or None
+    return ((rule or {}).get("目标") or {}).get("词条")
 
 
 def extra_buy_candidate(
@@ -2257,7 +2214,7 @@ class BoardState:
 
     @staticmethod
     def matches(hero: BoardHero, spec: dict[str, Any]) -> bool:
-        """牌面的"指定英雄"限制;认不出的条件(如已觉醒)不拦。"""
+        """牌面的"指定英雄"限制;明确要求觉醒时必须有已觉醒记录。"""
         faction = spec.get("阵营")
         if faction and hero.faction != faction:
             return False
@@ -2271,6 +2228,8 @@ class BoardState:
                 return False
         minimum = spec.get("最低等级")
         if isinstance(minimum, int) and hero.level < minimum:
+            return False
+        if spec.get("已觉醒") is True and hero.awaken != 4:
             return False
         return True
 
@@ -7259,6 +7218,14 @@ class Player:
         没有硬性限制的牌退回"血条检测到的第一名英雄"(不知道名字,返回 None);
         有硬性限制就不使用,免得随便拖到别人身上白费。
         """
+        if rule.get("目标类型") == "board_cell":
+            # 烽火令指定召唤位置，不得误拖到英雄身上。
+            rows, columns = self.battlefield_shape()
+            free = self.board.free_cells(rows, columns, self.reserved_cells())
+            if not free:
+                return None, None
+            row, col = free[0]
+            return f"空格({row},{col})", wa.cell_center(self.config, row, col)
         if rule.get("名称") == "简易协作":
             # The chosen +3 goes only to the carry, not the generic first unit.
             # The game still chooses the separate +2 recipient at random.
@@ -7367,7 +7334,7 @@ class Player:
                     "场上没有符合条件的英雄,先留着"
                 )
             return None, None
-        if not any(key in spec for key in ("阵营", "品阶", "最低等级")):
+        if not any(key in spec for key in ("阵营", "品阶", "最低等级", "已觉醒", "场上")):
             bars = field_bars()
             if bars:
                 return None, bars[0]
@@ -10291,7 +10258,7 @@ class Player:
                     or self._blocked(name)):
                 continue
             rule = effect_rule(name)
-            if not rule and not pouch and name not in DIRECT_USE_EFFECT_NAMES:
+            if not rule:
                 continue  # no known use/target contract
             if "遗志" in name:
                 continue  # requires a confirmed removal from the board before reuse
@@ -11532,6 +11499,8 @@ class Player:
             if self._effect_use_capped(name):
                 continue
             rule = effect_rule(name)
+            if rule is None:
+                continue  # S2 未收录牌不按旧规则使用
             target = None
             target_hero = None
             if effect_needs_target(name):
