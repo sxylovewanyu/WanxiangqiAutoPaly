@@ -453,6 +453,7 @@ def _load_scene_anchors() -> dict[str, tuple[np.ndarray, tuple[int, int, int, in
                 for key in (
                     *(name for name, _ in _SCENE_ANCHORS.values()),
                     "pregame_choice_title", "pregame_choice_icon", "pregame_choice_cancel", "choice_hero_1_foil", "choice_hero_2_foil", *_EQUIPMENT_TALENT_ANCHORS, *_RANK_BUTTON_KEYS, "reward_choose_title", "reward_next_button", "reward_next_alt_1", "reward_next_alt_2",
+                    "reward_limit_title", "reward_limit_next",
                     _MATCH_START_BUTTON, _MATCH_WAIT_TEXT, *_MATCH_CONFIRM_BUTTONS,
                     *_SETTLEMENT_KEYS, *_TOP_THREE_ANCHORS, *_SHOW_TIME_ANCHORS, *_POPUP_ANCHORS, "loading_bans", "home_controls", "home_start", *_RANKED_START_ANCHORS, *_ROUND_ANCHORS, *_PREP_CONFIRM_ANCHORS, *_SHOP_CARD_LOCKS, *_JINN_EFFECT_ANCHORS, *_JINN_TYPE_ANCHORS, *_HERO_FOOTERS, *(f"{key}_silver" for key in _HERO_FOOTERS), *_HERO_FOUR_FOOTERS, *_EFFECT_FOOTERS_ALT, *_EQUIPMENT_DETAILS, *_EQUIPMENT_FOOTERS, *(f"{key}_alt" for key in (*_EQUIPMENT_FOOTERS, *_HERO_FOOTERS)),
                 )
@@ -1206,6 +1207,16 @@ def _judge_non_loading(view, normalized, gray, rules, modal_score, *, prefer_ban
                 score=round(100 * min(lights, 0.82), 1),
                 settlement_confirmed=True,
             )
+    # S2: the monthly limit page has three disabled cards. Require both its
+    # distinctive title and its live Next button; never try to flip a grey card.
+    limit_title, _ = _settlement_anchor(gray, "reward_limit_title")
+    if limit_title >= 0.80:
+        limit_next = _match_button(gray, "reward_limit_next", 0.80)
+        if limit_next is not None:
+            score, point = limit_next
+            return StateRuleResult(label="局外-翻奖励卡",
+                                   score=round(100 * min(limit_title, score), 1),
+                                   reward_next_point=point)
     if _settlement_anchor(gray, "reward_choose_title")[0] >= 0.78:
         next_point = _scene_button_point(gray, "reward_next_button", 0.78)
         if next_point is not None:

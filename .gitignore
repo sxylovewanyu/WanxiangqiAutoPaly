@@ -59,3 +59,6 @@ tools/vision_ocr
 
 !tests/test_action_latency_trace.py
 !tests/test_shop_sift_cache.py
+
+!tests/test_reward_limit_mini.py
+!tests/reward_limit_mini.png
