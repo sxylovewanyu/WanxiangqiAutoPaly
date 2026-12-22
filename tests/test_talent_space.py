@@ -227,7 +227,7 @@ def test_real_card_name_template_passes_matching_crop_and_rejects_other_card():
     import wanxiangqi_shop_verify as verifier
 
     manifest = json.loads((verifier.TEMPLATE_DIR / "manifest.json").read_text())
-    names = ("弈星", "猪八戒")
+    names = ("弈星", "无忧猛士·猪八戒")
     samples = {}
     for key in manifest["scenes"]["商店"]:
         item = manifest["templates"][key]
@@ -243,7 +243,7 @@ def test_real_card_name_template_passes_matching_crop_and_rejects_other_card():
     match, cutoff = verifier.template_for("弈星")
     bounds=(0,0,*verifier.SIZE)
     assert verifier.score_fresh(samples["弈星"].tobytes(),bounds,match) > cutoff
-    assert verifier.score_fresh(samples["猪八戒"].tobytes(),bounds,match) <= cutoff
+    assert verifier.score_fresh(samples["无忧猛士·猪八戒"].tobytes(),bounds,match) <= cutoff
 
 
 def test_talent_choice_skips_unbounded_and_disabled_cards(monkeypatch):

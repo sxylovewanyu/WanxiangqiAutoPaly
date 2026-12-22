@@ -47,6 +47,7 @@ CLIENT_START_BUTTON_THRESHOLD = 0.82
 STATE_MAP = {
     "备战": "备战",
     "天赋选择": "强化选择",
+    "天赋牌背等待": "强化选择",
     "天赋选择后-天赋预览": "强化选择",
     "拍卖": "拍卖",
     "拍卖-开启": "拍卖",
@@ -77,6 +78,7 @@ class StateRuleResult:
     exit_point: tuple[float, float] | None = None
     watch_point: tuple[float, float] | None = None
     replay_point: tuple[float, float] | None = None
+    replay_home_point: tuple[float, float] | None = None
     match_start_point: tuple[float, float] | None = None
     match_confirm_point: tuple[float, float] | None = None
     rank: str | None = None
@@ -400,7 +402,7 @@ RANKED_START = "局外-排位-开始游戏"
 _RANKED_START_ANCHORS = ("ranked_tab", "ranked_start", "ranked_gold_v")
 _RANKING_LABEL = "局外-结算-名次一览"
 _RANK_SCORE_LABEL = "局外-结算-段位得分"
-_RANK_BUTTON_KEYS = ("ranking_again", "rank_next", "rank_next_alt")
+_RANK_BUTTON_KEYS = ("ranking_again", "ranking_again_mini", "rank_next", "rank_next_alt")
 TOP_THREE_SETTLEMENT = "局外-结算-前三"
 MATCH_START = "对局准备-对局开始"
 _POPUP_LABELS = {"event": "局外-活动画面", "notice": "局外-公告画面", "settings": "系统设置画面"}
@@ -454,9 +456,10 @@ def _load_scene_anchors() -> dict[str, tuple[np.ndarray, tuple[int, int, int, in
                 key: (data[key], tuple(map(int, data[f"{key}_box"])))
                 for key in (
                     *(name for name, _ in _SCENE_ANCHORS.values()),
-                    "pregame_choice_title", "pregame_choice_icon", "pregame_choice_cancel", "choice_hero_1_foil", "choice_hero_2_foil", *_EQUIPMENT_TALENT_ANCHORS, *_RANK_BUTTON_KEYS, "reward_choose_title", "reward_next_button", "reward_next_alt_1", "reward_next_alt_2",
+                    "pregame_choice_title", "pregame_choice_icon", "pregame_choice_cancel", "choice_hero_1_foil", "choice_hero_2_foil", *_EQUIPMENT_TALENT_ANCHORS, *_RANK_BUTTON_KEYS, "ranking_home_mini", "reward_choose_title", "reward_next_button", "reward_next_alt_1", "reward_next_alt_2",
                     "reward_limit_title", "reward_limit_next",
                     _MATCH_START_BUTTON, _MATCH_START_ALT, _MATCH_ROOM_TITLE_ALT, _MATCH_WAIT_TEXT, *_MATCH_CONFIRM_BUTTONS,
+                    *(f"talent_back_{v}_{i}" for v in ("large", "small") for i in range(3)),
                     *_SETTLEMENT_KEYS, *_TOP_THREE_ANCHORS, *_SHOW_TIME_ANCHORS, *_POPUP_ANCHORS, "loading_bans", "home_controls", "home_start", *_RANKED_START_ANCHORS, *_ROUND_ANCHORS, *_PREP_CONFIRM_ANCHORS, *_SHOP_CARD_LOCKS, *_JINN_EFFECT_ANCHORS, *_JINN_TYPE_ANCHORS, *_HERO_FOOTERS, *(f"{key}_silver" for key in _HERO_FOOTERS), *_HERO_FOUR_FOOTERS, *_EFFECT_FOOTERS_ALT, *_EQUIPMENT_DETAILS, *_EQUIPMENT_FOOTERS, *(f"{key}_alt" for key in (*_EQUIPMENT_FOOTERS, *_HERO_FOOTERS)),
                 )
                 if key in data and f"{key}_box" in data
@@ -642,7 +645,7 @@ def _refine_rank_screen(gray: np.ndarray, label: str) -> str:
         for key in _RANK_BUTTON_KEYS if key in anchors
     }
     # 两个白色按钮外观接近，结合字形和宽度，并要求对另一类有足够优势。
-    again = scores.get("ranking_again", 0.0)
+    again = max(scores.get("ranking_again", 0.0), scores.get("ranking_again_mini", 0.0))
     next_step = max(scores.get("rank_next", 0.0), scores.get("rank_next_alt", 0.0))
     if next_step >= 0.58 and next_step - again >= 0.12:
         return _RANK_SCORE_LABEL
@@ -754,6 +757,21 @@ def _has_effect_choice_footer(gray: np.ndarray) -> bool:
     return has_effect_text or effect_type_count >= 2
 
 
+def four_choice_foreground(view: Image.Image, gray: np.ndarray | None = None) -> bool:
+    """A full four-slot choice row is foreground, not the board behind it.
+
+    Reuse the physical action-card bounds detector (all eight sides and all
+    four bottoms); the strict scene detector can miss one low-contrast side.
+    Commercial shop cards must never become free-choice targets.
+    """
+    from wanxiangqi_action_regions import choice_card_layout
+    if choice_card_layout(view) != (4, (0, 1, 2, 3)):
+        return False
+    if gray is None:
+        gray = np.asarray(view.convert("L").resize((MATCH_W, MATCH_H), Image.BOX), dtype=np.int16)
+    return not _shop_proves_board(gray)
+
+
 def _jinn_choice_layouts(view: Image.Image, gray: np.ndarray) -> tuple[bool, bool]:
     # 先确认两侧卡边贯穿卡面，再用底边确认同一排。舞台和棋盘上的横线会干扰底边。
     if _shop_proves_board(gray):
@@ -769,6 +787,8 @@ def _jinn_choice_layouts(view: Image.Image, gray: np.ndarray) -> tuple[bool, boo
 
     four = card_sides_present((49, 156, 164, 272, 280, 387, 395, 502))
     if four and _has_choice_card_row(view, _FOUR_CHOICE_SLOTS, coverage=0.24):
+        return False, True
+    if four_choice_foreground(view, gray):
         return False, True
     three = card_sides_present((107, 214, 222, 330, 338, 445))
     return three and _has_hero_card_row(view), False
@@ -857,6 +877,32 @@ def _home_result(gray: np.ndarray) -> StateRuleResult | None:
                            start_point=point)
 
 
+TALENT_BACK_WAIT = "天赋牌背等待"
+
+
+def _talent_back_result(gray):
+    """Three independently matched medallions prove a face-down talent panel."""
+    for variant in ("large", "small"):
+        # Check the central card first. Ordinary board frames exit after two
+        # tiny ROI matches, without whole-card OCR or additional captures.
+        keys = [f"talent_back_{variant}_{i}" for i in (1, 0, 2)]
+        scores = []
+        for key in keys:
+            value, _ = _settlement_anchor(gray, key)
+            if value < .74:
+                break
+            scores.append(value)
+        if len(scores) == 3:
+            return StateRuleResult(label=TALENT_BACK_WAIT, state=STATE_MAP[TALENT_BACK_WAIT],
+                                   score=round(min(scores)*100,1))
+    return None
+
+
+def talent_back_result(view):
+    gray = np.asarray(view.convert("L").resize((MATCH_W, MATCH_H), Image.BOX), dtype=np.int16)
+    return _talent_back_result(gray)
+
+
 def _scene_button_point(
     gray: np.ndarray, key: str, threshold: float, x_offset: float = 0.0
 ) -> tuple[float, float] | None:
@@ -908,10 +954,25 @@ def _paired_settlement_controls(view):
         r,b=l+ref.shape[1],t+ref.shape[0]
         box=(l/720,t/450,r/720,b/450)
         matches[name]=(score,LocatedPoint(((l+r)/1440,(t+b)/900),box))
-    watch_score,watch=matches["watch"]
-    score,leave=max((match for key,match in matches.items() if key != "watch"),
-                    key=lambda item:item[0])
-    if watch_score>=.86 and score>=.78 and abs(watch[1]-leave[1]) <= .012:
+    # Keep original Air templates intact. A new Mini pair is evaluated
+    # independently so mismatched exit/watch styles cannot authorize a click.
+    variants = [("watch", [k for k in matches if k not in
+                              {"watch", "watch_mini", "exit_mini"}]),
+                ("watch_mini", ["exit_mini"])]
+    valid = []
+    for watch_key, exit_keys in variants:
+        if watch_key not in matches:
+            continue
+        watch_score, watch = matches[watch_key]
+        for key in exit_keys:
+            if key not in matches:
+                continue
+            score, leave = matches[key]
+            if (watch_score >= .86 and score >= .78 and leave[0] < watch[0]
+                    and abs(watch[1]-leave[1]) <= .012):
+                valid.append((min(score,watch_score),leave,watch))
+    if valid:
+        _, leave, watch = max(valid, key=lambda x:x[0])
         return leave,watch
     return None,None
 
@@ -964,6 +1025,10 @@ def judge(view: Image.Image, *, settlement_checked: bool = False,
                 result.exit_point = _scene_button_point(gray,"top_three_exit_single",0.84)
         elif result.label == _RANKING_LABEL:
             result.replay_point = _scene_button_point(gray, "ranking_again", 0.75)
+            if result.replay_point is None:
+                result.replay_point = _scene_button_point(gray,"ranking_again_mini",0.80)
+            if result.replay_point is not None:
+                result.replay_home_point = _scene_button_point(gray,"ranking_home_mini",0.85)
         elif result.label in _MATCH_ROOM_LABELS:
             if _scene_button_point(gray, _MATCH_WAIT_TEXT, 0.78) is not None:
                 result.label = "局外-匹配中"
@@ -1178,6 +1243,8 @@ def _score_template_banks(gray, rules, modal_score, preferred=None):
 
 
 def _judge_non_loading(view, normalized, gray, rules, modal_score, *, prefer_bank=None) -> StateRuleResult:
+    if (backs := _talent_back_result(gray)) is not None:
+        return backs
     match = _match_success_result(gray)
     if match is not None:
         return match

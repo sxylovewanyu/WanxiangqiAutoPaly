@@ -148,12 +148,15 @@ def format_observation(data, source):
 
 def ali_current_board(view, engine, *, direct=False, last_round=None):
     """Classify a live board from local evidence; abstain on a partial transition."""
+    ws = engine.ws
+    rules = ws.state_rules
+    from wanxiangqi_state_rules import four_choice_foreground
+    if four_choice_foreground(view):
+        return None  # selection overlay must be routed by the main scene reader
     from fast_scene import (_native_board_size, _prep_shop_state, fast_scene, rank_round)
     from fast_foreground import blocked
     if not _native_board_size(view):
         return None
-    ws = engine.ws
-    rules = ws.state_rules
     hud = engine.player_hud(view)
     health = getattr(hud,"health",None)
     if type(health) is not int or not 1 <= health <= 60:

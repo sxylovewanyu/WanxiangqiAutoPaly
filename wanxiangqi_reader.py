@@ -48,6 +48,7 @@ from wanxiangqi.config import read_json
 from wanxiangqi.geometry import crop_box, scale_regions_for_image
 from wanxiangqi.paths import ROOT
 from wanxiangqi.text import normalize
+from wanxiangqi import s2_catalog
 
 DATA_FILES = {
     "英雄": ROOT / "data" / "hero.json",
@@ -73,7 +74,12 @@ def load_catalogs() -> dict[str, list[dict[str, Any]]]:
         items = payload.get("items") if isinstance(payload, dict) else None
         if not isinstance(items, list):
             raise RuntimeError(f"卡牌目录格式无效，缺少 items 数组：{path}")
-        catalogs[category] = [item for item in items if isinstance(item, dict)]
+        kind = {"英雄":"hero", "效果牌":"effect", "装备":"equipment", "天赋牌":"talent"}[category]
+        current = s2_catalog.ordinary_items(kind)
+        # Keep the source JSON unmodified; existing strategy uses the older
+        # equipmentType key while the S2 official schema calls it combatCategory.
+        catalogs[category] = [dict(item, equipmentType=item.get("combatCategory"))
+                              if category == "装备" else item for item in current]
     return catalogs
 
 
@@ -658,6 +664,10 @@ def resolve_card(
     if not source:
         return None
     entries = _catalog_entries(catalogs, categories)
+    # User/strategy short names are exact aliases of current IDs, never S1 cards.
+    for category, item, _, _ in entries:
+        if category == "英雄" and s2_catalog.exact_hero_alias(text, item):
+            return category, item, 1.0
 
     exact: list[tuple[int, str, dict[str, Any]]] = []
     for category, item, name, _ in entries:

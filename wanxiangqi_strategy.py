@@ -144,6 +144,7 @@ import wanxiangqi_actions as wa
 from types import SimpleNamespace
 import wanxiangqi_frame_guard as frame_guard
 import wanxiangqi_action_regions as action_regions
+from wanxiangqi import s2_catalog
 import wanxiangqi_art as art
 import wanxiangqi_state_rules as state_rules
 import wanxiangqi_scene_bridge as scene_bridge
@@ -453,11 +454,8 @@ def fixed_priority() -> list[str]:
 
 
 def fixed_tags(hero: str) -> tuple[str, ...]:
-    """固定站位表里这个英雄的词条(登场/退场/整备......)。"""
-    for entry in fixed_hero_entries():
-        if entry["name"] == hero:
-            return tuple(entry.get("tags") or ())
-    return ()
+    """词条始终从 S2 正式牌文提取；固定站位只保留用户顺序和位置。"""
+    return s2_catalog.hero_tags(hero)
 
 
 def effect_target_tags(hero: str) -> tuple[str, ...]:
@@ -4198,6 +4196,13 @@ def read_frame_state(
         state, screen = detect_state(view, rule=rule)
         if screen is not None and screen.get("name") == "局外·结算选择":
             return None, state, dict(screen, action_bbox=box)
+    # Face-down cards are a real selection overlay, not the battlefield
+    # behind them. Never dismiss or click a hidden candidate as a preview.
+    if getattr(rule, "label", None) == state_rules.TALENT_BACK_WAIT:
+        return None, STATE_TALENT, None
+    if (getattr(rule, "label", None) == state_rules.HERO_FOUR_CHOICE
+            and getattr(rule, "selection_kind", None) == "英雄"):
+        return None, scene_bridge.SELECTION, None
     # 右上已展开的伤害统计是战斗的充分条件；不等棋盘、按钮或整屏分类投票。
     stats_visible = state_rules.battle_stats_visible(view)
     if vote is not None:
@@ -4282,7 +4287,7 @@ def read_frame_state(
             if found is not None:
                 label,point = found
                 bbox = getattr(point,"bbox",None) or (bbox if bbox and frame_guard.contains(bbox,point) else None)
-                screen=dict(screen,click=point,label=label)
+                screen=dict(screen,click=point,label=label,text_button_located=True)
             elif screen.get("name") == "局外·结算选择":
                 bbox = None
         if screen.get("name") in {"局外·段位得分","局外·段位结算"} and screen.get("label")=="下一步":
@@ -4615,7 +4620,13 @@ def _hero_name(card: dict[str, Any]) -> str:
     match = card.get("match") or {}
     if str(match.get("category") or "") != "英雄":
         return ""
-    return str((match.get("item") or {}).get("name") or "")
+    item = match.get("item") or {}
+    name = str(item.get("name") or "")
+    if not s2_catalog.hero_card(name):
+        return ""  # old template is not an actionable hero
+    # Strategy counts/positions retain the user's short aliases. The catalog
+    # item still carries the exact formal S2 rawId and canonical name.
+    return str(s2_catalog.hero_strategy_name(name))
 
 
 def _name(card: dict[str, Any]) -> str:
@@ -4784,8 +4795,9 @@ def shop_effect_top(
     priority = wa.effect_priority(config)
     picked: list[dict[str, Any]] = []
     for hero in effects:
-        info = priority.get(str(hero.get("match_name") or ""))
-        if info is None:
+        label = str(hero.get("match_name") or "")
+        info = priority.get(label)
+        if info is None or not s2_catalog.current_shop_identity(label):
             continue
         order = info.get("order")
         if not isinstance(order, int) or order >= SHOP_EFFECT_TOP_ORDER:
@@ -4959,15 +4971,6 @@ def _bench_cards_from_pipeline(frame: Frame) -> list[dict[str, Any]] | None:
         match = wa._option_match(name, catalogs) if name else None
         item_name = str((match or {}).get("item", {}).get("name") or "")
         card_meta = item.get("special_card")
-        # The current local catalog omits S2 桑启. Verified card art is an
-        # independent, exact identity; don't promote text-only or special cards.
-        if (lineups.ali_mode and name == "桑启" and not card_meta
-                and item.get("geometry_kind") == "normal"
-                and item.get("method") == "左1/2中1/4卡图"):
-            # This method already checked both art bands and runner-up margin.
-            # Do not add a second threshold or allow name-strip-only results.
-            match = {"category":"英雄","item":{"name":"桑启"}}
-            item_name = "桑启"
         if _is_effect_pouch(name):
             match = None  # A container must never fuzzy-match a different effect.
             item_name = ""
@@ -4976,7 +4979,9 @@ def _bench_cards_from_pipeline(frame: Frame) -> list[dict[str, Any]] | None:
             # A known special card must not be fuzzily remapped to a hero.
             match = None
             item_name = ""
-        catalog_exact = bool(item_name and normalize(name)==normalize(item_name))
+        catalog_exact = bool(item_name and (normalize(name)==normalize(item_name)
+            or ((match or {}).get("category")=="英雄" and
+                s2_catalog.exact_hero_alias(name,(match or {}).get("item") or {}))))
         if (lineups.ali_mode and not card_meta and (match or {}).get("category")=="英雄"
                 and ali.name(name)==ali.ENGINE and ali.name(item_name)==ali.ENGINE):
             # S2 bench art returns the full title, the hero catalog uses the short name.
@@ -5949,6 +5954,8 @@ class Player:
         # 连续未识别帧计数:第 1 帧只等,第 2 帧仍认不出才走兜底动作。
         # 上一次点过的局外/对局准备画面(名字, 时间),防止同一按钮连点两下。
         self.outside_last: tuple[str, str, np.ndarray] | None = None
+        self._outside_replay_attempts = 0
+        self._outside_replay_stamp = 0.0
         # 局外页按文字找按钮连续失败的次数（连续 3 次退回固定坐标）。
         self.outside_text_missing: dict[str, int] = {}
         # "准备按钮未识别"的诊断截图/提示上次出现的时间(限流用)。
@@ -6433,6 +6440,8 @@ class Player:
         self.unknown_screen_key = None
         self.unknown_tries = 0
         self.outside_last = None
+        self._outside_replay_attempts = 0
+        self._outside_replay_stamp = 0.0
         self.round_started = time.time()
         self.board.clear()
         self.board.save(BOARD_STATE_PATH, 0)
@@ -6610,12 +6619,34 @@ class Player:
                 self.talk(f"{name}:没有已识别的完整按钮范围，等下一帧")
             return
         label = str(screen.get("label") or name)
+        replay_confirmed = (getattr(getattr(frame,"rule",None),"replay_point",None) is not None
+                            or screen.get("text_button_located",False))
+        if name=="局外·名次一览" and label=="再来一局" and not replay_confirmed:
+            return  # Ranking list animation: no blind click at the historical position.
+        replay = (name == "局外·名次一览" and label == "再来一局" and replay_confirmed)
+        if replay:
+            attempts = getattr(self,"_outside_replay_attempts",0)
+            if attempts and time.monotonic()-getattr(self,"_outside_replay_stamp",0.0)<2.5:
+                return
+            if attempts >= 3:
+                if not self._blocked("再来一局三次失败"):
+                    self._block("再来一局三次失败",15.0)
+                    self.talk("再来一局仍未切换：停止重复点击，等待游戏恢复")
+                return
+            if attempts == 2:
+                home = getattr(getattr(frame,"rule",None),"replay_home_point",None)
+                if home is not None and getattr(home,"bbox",None):
+                    click,bbox,label=home,home.bbox,"返回大厅"
+                    self.talk("再来一局两次未切换：改点已识别的返回大厅")
+        elif name not in {"局外·名次一览","局外·结算加载中"}:
+            self._outside_replay_attempts=0
+            self._outside_replay_stamp=0.0
         pixels = frame_guard.pixel_box(frame.view.size, bbox)
         patch = np.asarray(frame.view.crop(pixels).convert("L").resize((32, 16)), dtype=np.int16)
         # 只对真正发过、视觉上仍是同一个按钮的连续帧去重。
         if self.outside_last is not None:
             old_name, old_label, old_patch = self.outside_last
-            if (old_name, old_label) == (name, label) and np.abs(old_patch - patch).mean() <= 4:
+            if not replay and (old_name, old_label) == (name, label) and np.abs(old_patch - patch).mean() <= 4:
                 return
         if screen.get("record_ranking"):
             ranking = read_ranking(frame.view)
@@ -6643,6 +6674,9 @@ class Player:
             raise
         if sent:
             self.outside_last = (name, label, patch)
+            if replay:
+                self._outside_replay_attempts=attempts+1
+                self._outside_replay_stamp=time.monotonic()
 
     # -- 棋盘状态 ---------------------------------------------------------
     def hero_info(self, name: str) -> tuple[int, str]:
@@ -6650,23 +6684,11 @@ class Player:
 
         2026-11-30:返回的是**品阶**(1~5阶),不是购买费用。英雄购买
         费用统一是 3 能量,与品阶无关(用户确认)。"""
-        if ali.name(name) == ali.ENGINE:
-            return 2, "河洛"  # S2 1011361，旧目录的 1361 已退出当前牌池。
-        for item in self.catalogs.get("英雄", []):
-            if str(item.get("name") or "") != name:
-                continue
-            try:
-                quality = int(item.get("quality") or 0)
-            except (TypeError, ValueError):
-                quality = 0
-            return quality, str(item.get("faction") or "")
-        return 0, ""
+        item = s2_catalog.hero_card(name)
+        return (int(item.get("quality") or 0), str(item.get("faction") or "")) if item else (0, "")
 
     def _is_catalog_hero(self, name: str) -> bool:
-        return any(
-            str(item.get("name") or "") == name
-            for item in self.catalogs.get("英雄", [])
-        )
+        return s2_catalog.hero_card(name) is not None
 
     def reserved_cells(self) -> set[tuple[int, int]]:
         """必拿英雄和额外上阵英雄写死的席位:随机落子永远不占这些格。
@@ -8413,6 +8435,9 @@ class Player:
         一次（第二击），两次都没买到才放弃或锁店。
         """
         label = str(name or f"牌位{slot}")
+        if self.execute and name and not s2_catalog.current_shop_identity(name):
+            self.talk(f"购买 {label} 取消:不在 S2 正式普通牌目录")
+            return False
         if lineups.ali_mode and not self._ali_shop_allowed(label,getattr(frame,"_buy_bench_cards",())):
             return False
         point = None if self.execute else self.shop_slot_points.get(int(slot))
@@ -8733,8 +8758,8 @@ class Player:
         英雄误判便宜(买不起)、4~5 阶英雄误判贵(攒钱错过时机)。
 
         - **英雄**:购买费用固定 3 能量(用户确认),不看品阶。
-        - **效果牌**:读 ``shopCost`` 字段(S2体验服 12.2.1.2 官方数据,
-          2026-11-30 落地到 data/effect.json);没写 shopCost 的退回读徽章。
+        - **效果牌**:读 S2 正式服 2.0.1.2 基础目录的 ``shopCost`` 字段；
+          没写费用/目录为 0 时优先读当前牌面的标价，避免误作免费。
         - 其他/未知:读牌面右上角徽章。
         """
         # 效果牌的 name 字段是 None(只有英雄才有 name),match_name 是拟合
@@ -8749,8 +8774,12 @@ class Player:
             for item in self.catalogs.get("效果牌", []):
                 if str(item.get("name") or "") == name:
                     cost = item.get("shopCost")
-                    if isinstance(cost, int) and cost >= 0:
+                    if isinstance(cost, dict):
+                        cost = cost.get("count") if cost.get("type") == 1 else None
+                    if isinstance(cost, int) and cost > 0:
                         return cost
+                    # 0 may denote a generated card or a transient discount;
+                    # do not infer a free shop purchase without visual evidence.
                     return None
             return None
         if kind == "效果牌":
@@ -9477,6 +9506,8 @@ class Player:
                 else cap)
 
     def _ali_shop_allowed(self, raw, cards=()):
+        if not s2_catalog.current_shop_identity(raw):
+            return False
         hero=ali.name(raw)
         cap=self._ali_shop_cap(hero)
         if cap is None:
@@ -11058,12 +11089,11 @@ class Player:
                     self._select_auction_target(frame, card, priority=True, limit=cap)
             return
         if not options:
-            # Previously selected talent previews can be classified as choices.
-            # Dismiss promptly using the native ESC-then-space shortcut.
-            if not self._blocked("阿离天赋退出"):
-                self._block("阿离天赋退出",1.0)
-                self.talk("阿离：未读到可点击的天赋，按 ESC+空格 退出")
-                self.key(frame,"blank_esc_first","退出天赋详情")
+            # Missing candidate names are not proof that a talent was chosen.
+            # Actual single-card previews still close in talent_step.
+            if not self._blocked("阿离天赋未读"):
+                self._block("阿离天赋未读",1.0)
+                self.talk("阿离：天赋候选尚不可读，下一帧重试（不退出真实选项）")
             return
         if decision["action"] == "choose_talent":
             index = decision.get("offer_index")
@@ -12325,6 +12355,12 @@ class Player:
     def talent_step(self, frame: Frame) -> None:
         now = time.time()
         rule_label = str(getattr(getattr(frame, "rule", None), "label", "") or "")
+        if rule_label == state_rules.TALENT_BACK_WAIT:
+            self.talent_screen_since = 0.0
+            if not self._blocked("天赋牌背等待"):
+                self._block("天赋牌背等待", 1.0)
+                self.talk("天赋牌背尚未翻面：等待下一帧，不进行 ESC 或商店操作")
+            return
         # 2026-12-06 模板已能单独认出“天赋选择后-天赋预览”：这一屏只有
         # 一张卡，不能再走 talent_action（只会读到 1 个候选然后报错）。
         if rule_label == "天赋选择后-天赋预览":
@@ -12346,7 +12382,7 @@ class Player:
         ):
             self.talent_screen_since = now
         elif (
-            now - self.talent_screen_since >= TALENT_STUCK_SECONDS
+            not lineups.ali_mode and now - self.talent_screen_since >= TALENT_STUCK_SECONDS
             and not self._blocked("天赋展示")
             # 2026-11-30 用户要求:加图像特征检测,只有真是天赋选择/展示页面
             # 才点空白。之前只看"页面没变化",导致战场画面被误判为天赋展示,
@@ -12832,6 +12868,9 @@ def _ali_scan_owned(player, reader, tracker, config, slots, stop, *, initial_bat
         started = time.perf_counter()
         # Prefer actual HUD/clover and same-frame scene templates. The previous
         # accepted round is only a fallback for an obscured banner.
+        if (backs := state_rules.talent_back_result(frame.view)) is not None:
+            frame.apply_scene(Scene(None, STATE_TALENT, None, backs, {}))
+            return frame
         scene = reader.scan_board(frame.view, tracker.value)
         log_timing(f"耗时[战场线程场景判定]:{time.perf_counter()-started:.3f}秒")
         if scene is None or not _heartbeat_board(scene):

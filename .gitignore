@@ -65,3 +65,16 @@ tools/vision_ocr
 
 !tests/test_match_start_mini.py
 !tests/match_start_mini.png
+
+!tests/test_s2_catalog_migration.py
+!tests/test_talent_back_mini.py
+!tests/talent_back_copper.png
+!tests/talent_back_silver.png
+!tests/test_settlement_fifth_mini.py
+!tests/settlement_fifth_mini.png
+!tests/test_ranking_replay_mini.py
+!tests/ranking_replay_mini.png
+
+!tests/test_four_choice_air.py
+!tests/air_four_choice_1.png
+!tests/air_four_choice_2.png

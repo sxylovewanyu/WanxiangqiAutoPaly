@@ -89,6 +89,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+from wanxiangqi import s2_catalog
 import gc
 import json
 import math
@@ -2666,7 +2667,10 @@ def effect_priority(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
     path = Path(value) if value else SELECTION_EFFECT_CSV
     if not path.is_absolute():
         path = ROOT / path
-    return load_effect_priority(path)
+    loaded = load_effect_priority(path)
+    names = s2_catalog.name_index("effect")
+    return {name: dict(row, order=i) for i, (name, row) in enumerate(
+        (entry for entry in loaded.items() if normalize(entry[0]) in names))}
 
 
 def load_talent_priority(path: Path) -> dict[str, dict[str, Any]]:
@@ -2708,7 +2712,10 @@ def talent_priority(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
     path = Path(value) if value else TALENT_PRIORITY_JSON
     if not path.is_absolute():
         path = ROOT / path
-    return load_talent_priority(path)
+    loaded = load_talent_priority(path)
+    names = {normalize(row["name"]) for row in s2_catalog.ordinary_items("talent")}
+    return {name: dict(row, order=i) for i, (name, row) in enumerate(
+        (entry for entry in loaded.items() if normalize(entry[0]) in names))}
 
 
 def _hamming(left: str, right: str) -> int:
@@ -2736,6 +2743,9 @@ def _same_card_name(read: Any, wanted: str) -> bool:
     right = normalize(wanted)
     if len(left) < 2 or len(right) < 2:
         return False
+    a, b = s2_catalog.hero_card(read), s2_catalog.hero_card(wanted)
+    if a is not None and b is not None and a["rawId"] == b["rawId"]:
+        return True
     return left == right or left.startswith(right) or right.startswith(left)
 
 
@@ -2755,6 +2765,7 @@ def _option_match(text: str, catalogs: dict[str, list[dict[str, Any]]]) -> dict[
             for category in SELECTION_CATALOGS
             for item in catalogs.get(category, [])
             if normalize(str(item.get("name", ""))) == read
+            or (category == "英雄" and s2_catalog.exact_hero_alias(text, item))
         ]
         if hits:
             category, item = hits[0]
@@ -3417,7 +3428,8 @@ def choose_selection(
         for priority in hero_order:
             key = normalize(priority)
             for option in options:
-                if key in _option_names(option):
+                if any(normalize(str(s2_catalog.hero_strategy_name(name))) == key
+                       for name in _option_names(option)):
                     return option, f"英雄优先度“{priority}”"
         return options[0], "优先英雄都不在，选第一张"
 
@@ -4953,8 +4965,8 @@ def choose_auction_card(
         exact = [
             card
             for card in heroes
-            if normalize(card.get("name") or "") == key
-            or normalize(card.get("text") or "") == key
+            if normalize(str(s2_catalog.hero_strategy_name(card.get("name") or ""))) == key
+            or normalize(str(s2_catalog.hero_strategy_name(card.get("text") or ""))) == key
         ]
         if exact:
             return exact[0], f"英雄优先度第{index + 1}位"
