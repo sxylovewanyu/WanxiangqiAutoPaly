@@ -58,3 +58,40 @@ def test_direct_api_exception_still_terminates_action(trace_log, monkeypatch):
     lines = trace_log.readouterr().out.splitlines()
     assert "接口/按键「直接开战」 开始 模式=执行" in lines[0]
     assert "结束 结果=异常:RuntimeError" in lines[-1]
+
+def test_match_journal_rounds_empty_round_and_actual_input_only(tmp_path):
+    import json
+    from wanxiangqi.match_journal import MatchActionJournal
+    journal=MatchActionJournal(tmp_path)
+    journal.start()
+    journal.observe_round(1,"备战")
+    journal.sent(context="第1回合 备战",label="点击 购买 李元芳",verb="click",args=[530,245],backend="macOS")
+    journal.sent(context="第1回合 备战",label="李元芳上场",verb="drag",args=[1,2,3,4],backend="macOS")
+    journal.observe_round(2,"战斗")
+    journal.observe_round(3,"备战")
+    journal.sent(context="第3回合 备战",label="刷新",verb="click",args=[1,2],backend="macOS")
+    journal.sent(context="第3回合 局外·匹配中",label="开始匹配",verb="click",args=[1,2],backend="macOS")
+    path=journal.finish(rank_text="-- 对局结束:第2名 --")
+    data=json.loads(path.read_text())
+    assert data["rank"]==2 and data["outcome"]=="completed"
+    assert data["action_count"]==3
+    assert [(g["round"],g["action_count"]) for g in data["rounds"]]==[(1,2),(2,0),(3,1)]
+    assert journal.finish(rank_text="第2名") is None
+    assert len(list(tmp_path.rglob("*.json")))==1
+    assert not list(tmp_path.rglob("*.tmp"))
+
+
+def test_match_journal_new_match_and_interrupted_are_separate(tmp_path):
+    import json
+    from wanxiangqi.match_journal import MatchActionJournal
+    j=MatchActionJournal(tmp_path)
+    j.ensure()
+    j.sent(context="第7回合 备战",label="买牌",verb="click",args=[1,2],backend="macOS")
+    j.start()
+    j.observe_round(1,"备战")
+    j.finish(reason="interrupted")
+    data=[json.loads(p.read_text()) for p in tmp_path.rglob("*.json")]
+    assert len(data)==2
+    assert len({x["match_id"] for x in data})==2
+    assert all(x["outcome"]=="interrupted" for x in data)
+    assert sorted(x["action_count"] for x in data)==[0,1]

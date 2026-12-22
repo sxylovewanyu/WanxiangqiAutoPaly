@@ -204,6 +204,8 @@ def _input(label, *command):
     except guard.ActionCancelled:
         wa._CLICK_GAP_OVERRIDE=None
         raise
+    wa._LAST_INPUT_AT=wa.monotonic_shared()
+    wa.record_sent_input(op, executed[1:], label=label, backend="ADB")
     # Input is sent before any disk logging; the evidence is still the original.
     wa.flush_pending_after_shot(allow_capture=False)
     if origin is not None:
@@ -224,6 +226,8 @@ def _talent_space(frame, proof, owner=None):
         return True
     result=guard.send_scoped_shortcut(frame.view,proof,frame.rect,dispatch)
     if result:
+        wa._LAST_INPUT_AT=wa.monotonic_shared()
+        wa.record_sent_input("keyevent",[62],label=label,backend="ADB")
         wa.flush_pending_after_shot(allow_capture=False)
         wa.save_action_shot("前",label,allow_capture=False,view=frame.view)
         wa._LAST_ACTION_AT=wa.monotonic_shared()
@@ -243,7 +247,11 @@ def _recovery_space(frame, owner=None):
         _adb("shell","input","-d",DISPLAY,"keyevent",62,timeout=2)
         return True
 
-    return guard.send_recovery_space(frame.view,dispatch)
+    result=guard.send_recovery_space(frame.view,dispatch)
+    if result:
+        wa._LAST_INPUT_AT=wa.monotonic_shared()
+        wa.record_sent_input("keyevent",[62],label="恢复空格",backend="ADB")
+    return result
 
 
 def _click_action(rect, point, label, execute=True, owner=None, detail='', wait=None, *a, **k):

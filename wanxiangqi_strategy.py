@@ -4384,7 +4384,7 @@ class Frame:
     def path(self, value):
         self._path = value
 
-    def __init__(self, execute: bool = False, read_state: bool = True, *, heartbeat=None, observe=False) -> None:
+    def __init__(self, execute: bool = False, read_state: bool = True, *, heartbeat=None, observe=False, capture_only=False) -> None:
         """截一帧游戏画面。
 
         ``read_state=False`` 只截画面、不读"第N回合"和画面状态:动作之后
@@ -4489,6 +4489,14 @@ class Frame:
                 wa.remember_game_box(self.bounds, self.scale, box)
             # 动作前的留痕截图直接存这张裁好的画面,不再解析一遍整屏 png。
             wa.note_frame_view(self.view)
+        if capture_only:
+            # The battlefield owner will classify this exact screenshot.
+            self.scene_hold = False
+            self.rule = None
+            self._set_rule_fields()
+            self.round, self.state, self.screen = None, "未识别", None
+            self.visual_vote = {}
+            return
         if not read_state:
             # Explicit recaptures and offline tools keep their original template semantics.
             try:
@@ -4500,6 +4508,10 @@ class Frame:
             self.state, self.screen = "", None
             return
 
+        self.classify_scene(heartbeat)
+
+    def classify_scene(self, heartbeat=None):
+        """Full foreground route; also used for a raw handoff from battlefield."""
         self.scene_hold = False
         mode, scene = (heartbeat.observe(self.view, self.capture_stamp) if heartbeat is not None
                        else ("sync", None))
@@ -4553,9 +4565,14 @@ class Frame:
             if heartbeat is not None:
                 if not (lineups.ali_mode and heartbeat.accept_current(self.view,self.capture_stamp,scene)):
                     heartbeat.seed(self.view, self.capture_stamp, scene)
+        self.apply_scene(scene, cached=mode == "cached")
+
+    def apply_scene(self, scene, *, cached=False):
+        """Attach recognition and coordinates to the frame they came from."""
+        self.scene_hold = False
         self.rule = (SimpleNamespace(**{key: getattr(scene.rule, key, None) for key in
                        ("label", "state", "shop_open", "shop_locked", "battle", "talent_color")})
-                     if mode == "cached" else scene.rule)
+                     if cached else scene.rule)
         self._set_rule_fields()
         # No published screen/point gets carried across frames: cached mode is
         # restricted to board-only phase/round and this view owns all targets.
@@ -6297,6 +6314,8 @@ class Player:
 
     def start_match(self) -> None:
         """新开一局(从局外点"开始游戏"/"再来一局"回来):清掉上一局的临时状态。"""
+        if self.execute:
+            wa.start_match_journal()
         self.lock_round = self.hold_target = None
         self._ali_counted_purchases = set()
         self._ali_shop_claims.clear()
@@ -12741,9 +12760,68 @@ def _ali_worker_recognize(frame, config, slots, reader, want_upgrade, price_for,
     return frame
 
 
+def _ali_scan_owned(player, reader, tracker, config, slots, stop, *, initial_battle=False):
+    """Battlefield owns capture + classification + board data until a result or handback.
+
+    The caller waits on the scanner condition and is not capturing concurrently.
+    No actions are sent here. Repeated combat frames only sample the reward
+    baseline, so the main strategy sleeps until the next phase/unknown screen.
+    """
+    last_battle = player.battle_round if initial_battle else None
+    while not stop.is_set():
+        try:
+            frame = Frame(player.execute, capture_only=True)
+        except FramePending:
+            stop.wait(.012)
+            continue
+        if frame.capture_stamp < max(wa.capture_deadline(), wa.last_input_stamp()):
+            continue
+        started = time.perf_counter()
+        # Prefer actual HUD/clover and same-frame scene templates. The previous
+        # accepted round is only a fallback for an obscured banner.
+        scene = reader.scan_board(frame.view, tracker.value)
+        log_timing(f"耗时[战场线程场景判定]:{time.perf_counter()-started:.3f}秒")
+        if scene is None or not _heartbeat_board(scene):
+            frame._ali_scan_handback = True
+            return frame
+        frame.apply_scene(scene)
+        _ali_worker_stabilize_round(frame, tracker)
+        if frame.state == STATE_BATTLE:
+            if last_battle == frame.round:
+                # Do not read a shop in combat; sample only if the reward
+                # baseline still needs a readable bench. No main-loop wake.
+                player._ali_observe_battle(frame)
+                continue
+            _ali_worker_recognize(frame,config,slots,reader,False,
+                                  player.shop_price,player._ali_resolve_targetless_bench)
+        else:
+            want_upgrade = (player._ali_upgrade_due(player.level)
+                            or player._ali_upgrade_sent is not None or bool(player.pending_buys))
+            _ali_worker_recognize(frame,config,slots,reader,want_upgrade,
+                                  player.shop_price,player._ali_resolve_targetless_bench)
+        # Never send a result for an image captured before the last action,
+        # and do not replay a slow recognition as a fresh actionable frame.
+        if (frame.capture_stamp < max(wa.capture_deadline(),wa.last_input_stamp())
+                or wa.monotonic_shared()-frame.capture_stamp > ALI_DIRECT_MAX_AGE):
+            log_timing("战场扫描：本次结果过期，重新截图")
+            continue
+        frame._ali_direct_board = True
+        log_timing(f"耗时[战场扫描截图至结果]:{wa.monotonic_shared()-frame.capture_stamp:.3f}秒")
+        return frame
+    raise FramePending("战场扫描已停止")
+
+
+ALI_DIRECT_MAX_AGE = .75
+
+
 def _dispatch_current_scene(player, frame):
     """Use only this frame's confirmed scene; never route from a heartbeat payload."""
     if getattr(frame,"scene_hold",False) or getattr(frame.view,"_wxq_consumed_frame",False):
+        return
+    if getattr(frame,"_ali_direct_board",False) and (
+            frame.capture_stamp < max(wa.capture_deadline(),wa.last_input_stamp())
+            or wa.monotonic_shared()-frame.capture_stamp > ALI_DIRECT_MAX_AGE):
+        timing.note_wait("战场结果已过期，等待新帧")
         return
     reader = getattr(player,"ali_battlefield_reader",None)
     worker = vars(player).get("ali_recognition_worker")
@@ -12928,6 +13006,7 @@ def main(argv: list[str] | None = None) -> int:
     if not getattr(read_battlefield,"shared_bench_module",False):
         _warm_bench_recognition(shop_card_recognizer())
     if args.execute:
+        wa.enable_match_journal()
         wa.clear_auction_bids()
         wa.record_command(f"-- 对局开始:必拿英雄 {'、'.join(must_heroes())} --")
     wa.set_action_context("第1回合 备战")
@@ -12952,20 +13031,20 @@ def main(argv: list[str] | None = None) -> int:
     next_memory_sample = time.monotonic() + 120.0
     capture_retry = _CaptureRetry()
     idle_since = time.monotonic()
-    recognition=None
+    recognition=None  # compatibility path only; live Ali uses exclusive scanner
     stable_round=None
-    # Single-frame diagnostics remain synchronous; a live game uses the worker.
+    scanner=None
+    scanner_owned=False
+    battle_owner=[False]
     if read_battlefield is not None and not (args.observe or args.once or args.frames):
-        from wanxiangqi.latest_recognition import LatestRecognition, StableRound
+        from wanxiangqi.battlefield_scan import BattlefieldScanner
+        from wanxiangqi.latest_recognition import StableRound
         stable_round=StableRound()
         config,slots=player.config,player.shop_slots()
-        recognition=LatestRecognition(
-            lambda job: _ali_worker_recognize(job[0],config,slots,read_battlefield,job[1],
-                                              player.shop_price,player._ali_resolve_targetless_bench),
-            on_error=lambda error: log_timing(f"战场识别线程跳过一帧：{error}"),
-        )
-        player.ali_recognition_worker=recognition
-    heartbeat_reader = read_battlefield if recognition is None else None
+        scanner=BattlefieldScanner(
+            lambda stop: _ali_scan_owned(player,read_battlefield,stable_round,config,slots,stop,
+                                         initial_battle=battle_owner[0]))
+    heartbeat_reader = read_battlefield if scanner is None else None
     heartbeat = (SceneHeartbeat(_read_scene_background, _heartbeat_board,
                                 clock=wa.monotonic_shared, log=log_timing,
                                 read_battlefield=heartbeat_reader,
@@ -13004,7 +13083,18 @@ def main(argv: list[str] | None = None) -> int:
                     continue
             frame_read_started=time.monotonic()
             try:
-                frame = Frame(False, heartbeat=heartbeat, observe=True) if args.observe else Frame(args.execute, heartbeat=heartbeat)
+                if scanner is not None and scanner_owned:
+                    frame = scanner.take()
+                    if getattr(frame,"_ali_scan_handback",False):
+                        scanner_owned=False
+                        battle_owner[0]=False
+                        log_timing("战场线程交回主线程：本帧需要完整场景识别")
+                        # Classify this very screenshot, not another frame.
+                        frame.classify_scene(heartbeat)
+                    else:
+                        log_timing(f"耗时[战场结果→策略取用]:{wa.monotonic_shared()-frame.capture_stamp:.3f}秒")
+                else:
+                    frame = Frame(False, heartbeat=heartbeat, observe=True) if args.observe else Frame(args.execute, heartbeat=heartbeat)
             except FramePending:
                 timing.note_wait("等待新的游戏截图")
                 count -= 1
@@ -13021,11 +13111,18 @@ def main(argv: list[str] | None = None) -> int:
                     break
                 continue
             timing.note_frame(frame,time.monotonic()-frame_read_started)
-            if recognition is not None:
+            if stable_round is not None and not getattr(frame,"_ali_direct_board",False):
                 _ali_worker_stabilize_round(frame,stable_round)
-                recognition.scene(_ali_worker_scene_key(frame))
             capture_retry.recovered()
             idle_since = time.monotonic()
+            if getattr(frame,"_ali_direct_board",False) and (
+                    frame.capture_stamp < max(wa.capture_deadline(),wa.last_input_stamp())
+                    or wa.monotonic_shared()-frame.capture_stamp > ALI_DIRECT_MAX_AGE):
+                timing.note_wait("战场结果已过期，跳过所有动作")
+                continue
+            if args.execute:
+                label=(frame.screen or {}).get("name") or frame.state
+                wa.set_action_context(f"第{max(1, getattr(frame,'round',None) or player.rounds)}回合 {label}")
             if args.observe:
                 scene = (frame.screen or {}).get("name") or frame.state
                 if frame.state == STATE_LOBBY:
@@ -13097,7 +13194,7 @@ def main(argv: list[str] | None = None) -> int:
             # This foreground overlay is translucent and can otherwise fall
             # through as battle, board-wait, or an unrecognized scene.
             try:
-                if player.xiangxiang_choice_step(frame):
+                if (not getattr(frame,"_ali_direct_board",False) and player.xiangxiang_choice_step(frame)):
                     if args.once:
                         break
                     continue
@@ -13330,7 +13427,7 @@ def main(argv: list[str] | None = None) -> int:
             # 实机第 1、2 回合都有):顶栏还在走秒,左侧面板盖住战场,很
             # 容易被当成"战斗"画面什么都不做。它不是对战画面,点战场空白
             # 处关掉即可。
-            lineup_open = pregame_lineup_panel(frame.state, frame.view)
+            lineup_open = False if getattr(frame,"_ali_direct_board",False) else pregame_lineup_panel(frame.state, frame.view)
             label = (
                 "战斗·阵容预选"
                 if lineup_open
@@ -13338,14 +13435,15 @@ def main(argv: list[str] | None = None) -> int:
             )
             if match_entry.step(frame):
                 player.start_match()
-                if recognition is not None:
+                if stable_round is not None:
                     stable_round.reset()
                     if hasattr(frame,"raw_round"):
                         frame.round=stable_round.read(frame.raw_round)
-                    recognition.scene(None)
-                    recognition.scene(_ali_worker_scene_key(frame))
+            if args.execute and frame.state in (STATE_PREP,STATE_BATTLE):
+                wa.start_match_journal(attached=True)
+                wa.observe_match_round(frame.round,frame.state)
             player.observe_lineup_ban(frame, label)
-            wa.set_action_context(f"第{max(1, player.rounds)}回合 {label}")
+            wa.set_action_context(f"第{max(1, getattr(frame,'round',None) or player.rounds)}回合 {label}")
             if label != last_state:
                 print(f"状态:{label}", flush=True)
                 loading_evidence = getattr(getattr(frame, "rule", None), "loading_evidence", None)
@@ -13376,7 +13474,7 @@ def main(argv: list[str] | None = None) -> int:
                     start = player.battle_round
                     # 只在战斗前记了号、且战斗后回合号没增长时才补:不重复、
                     # 不和 read_round 正常递增双重计数。
-                    if recognition is None and start is not None and player.rounds <= start:
+                    if stable_round is None and start is not None and player.rounds <= start:
                         player.rounds = start + 1
                         player.talk(
                             f"提示:战斗期回合号未递增(读数被特效挡),"
@@ -13406,8 +13504,22 @@ def main(argv: list[str] | None = None) -> int:
                     break
                 pace(frame_started)
                 continue
+            if scanner is not None and _ali_worker_scene_key(frame) is not None:
+                if not scanner_owned:
+                    log_timing("战场线程接管：直接循环截图与识别")
+                    if heartbeat is not None:
+                        heartbeat.reset()
+                scanner_owned=True
+                battle_owner[0]=(frame.state==STATE_BATTLE)
+                if battle_owner[0] and player.battle_round is None:
+                    player.battle_round=frame.round
             try:
-                _dispatch_current_scene(player, frame)
+                # Main only receives emitted ready/transition frames. On first
+                # entry let the scanner fetch a fresh prep frame rather than
+                # sending actions based on the entry screenshot.
+                if not (scanner_owned and not getattr(frame,"_ali_direct_board",False)
+                        and frame.state==STATE_PREP and not getattr(frame,"_ali_scan_handback",False)):
+                    _dispatch_current_scene(player, frame)
             except (RuntimeError, ValueError, KeyError, OSError) as exc:
                 print(f"跳过:{exc}", flush=True)
             if args.once:
@@ -13422,6 +13534,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.execute:
             wa.record_command("-- 手动停止 --")
     finally:
+        if args.execute:
+            wa.finish_match_journal(reason="interrupted")
+        if scanner is not None:
+            scanner.close()
         if recognition is not None:
             recognition.close()
         if heartbeat is not None:

@@ -543,6 +543,55 @@ def capture_deadline() -> float:
     return _LAST_ACTION_AT + _LAST_ACTION_GAP
 
 
+_MATCH_JOURNAL = None
+
+
+def enable_match_journal():
+    global _MATCH_JOURNAL
+    from wanxiangqi.match_journal import MatchActionJournal
+    _MATCH_JOURNAL = MatchActionJournal(ACTION_LOG.parent / "对局记录")
+
+
+def start_match_journal(*, attached=False):
+    if _MATCH_JOURNAL is None:
+        return
+    try:
+        if attached:
+            _MATCH_JOURNAL.ensure()
+        else:
+            _MATCH_JOURNAL.start()
+    except (OSError, ValueError) as exc:
+        print(f"对局记录启动失败：{exc}", flush=True)
+
+
+def observe_match_round(number, phase):
+    if _MATCH_JOURNAL is not None:
+        _MATCH_JOURNAL.observe_round(number, phase)
+
+
+def finish_match_journal(rank_text=None, *, reason="completed"):
+    if _MATCH_JOURNAL is None:
+        return
+    try:
+        path = _MATCH_JOURNAL.finish(rank_text=rank_text, reason=reason)
+        if path is not None:
+            print(f"对局记录已固化：{path}", flush=True)
+    except (OSError, ValueError) as exc:
+        print(f"对局记录写入失败：{exc}", flush=True)
+
+
+def record_sent_input(verb, args, *, label=None, backend="macOS"):
+    """Called only after the native input succeeded; never on a planned or rejected action."""
+    if _MATCH_JOURNAL is None:
+        return
+    if label is None:
+        label = _ACTION_SHOT_LABEL or verb
+        if verb == "keychar" and not label.startswith("按键"):
+            label = "按键"
+    _MATCH_JOURNAL.sent(context=_ACTION_CONTEXT, label=label, verb=verb,
+                        args=args, backend=backend)
+
+
 def record_command(text: str) -> None:
     """Append one command that was really sent to the game.
 
@@ -550,6 +599,8 @@ def record_command(text: str) -> None:
     game, so it is not recorded.  The file is append-only across matches.
     """
     global _ACTION_SHOT_LABEL
+    if text.startswith("-- 对局结束:"):
+        finish_match_journal(text)
     stamp = time.strftime("%Y-%m-%d %H:%M:%S")
     prefix = f"[{_ACTION_CONTEXT}] " if _ACTION_CONTEXT else ""
     # “—— … ——”是分隔/说明行，不是动作，别让它给后面的截图起名。
@@ -1175,6 +1226,7 @@ def _mouse_unchecked(*arguments: Any) -> str:
         _LAST_ACTION_AT = monotonic_shared()
     if verb in ("click", "drag", "keychar"):
         _LAST_INPUT_AT = monotonic_shared()
+        record_sent_input(verb, arguments[1:])
     return result.stdout.strip()
 
 

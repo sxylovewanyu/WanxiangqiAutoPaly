@@ -158,3 +158,80 @@ def test_round_noise_does_not_clear_unconsumed_shop_result():
         assert wait_for(worker,key,1)=={"李元芳":"能量不足"}
     finally:
         worker.close()
+
+def test_exclusive_scanner_handoff_and_single_consumption():
+    from threading import current_thread
+    from wanxiangqi.battlefield_scan import BattlefieldScanner
+    calls=[]
+    scanner=BattlefieldScanner(lambda stop:(calls.append(current_thread().name),len(calls))[1])
+    try:
+        assert scanner.take()==1
+        assert scanner.take()==2
+        assert calls==["wxq-battlefield-owner","wxq-battlefield-owner"]
+    finally:
+        scanner.close()
+
+
+def test_direct_battle_scans_without_waking_main_and_hands_back_same_pixels(monkeypatch):
+    from types import SimpleNamespace as NS
+    from threading import Event
+    from PIL import Image
+    from unittest.mock import Mock
+    import wanxiangqi_strategy as ws
+    from wanxiangqi.latest_recognition import StableRound
+    rule=NS(shop_open=False,selection_kind=None)
+    def frame(stamp):
+        f=NS(view=Image.new("RGB",(32,20)),capture_stamp=stamp)
+        def apply(scene):
+            f.state,f.round,f.screen,f.rule,f.visual_vote=scene.state,scene.round,scene.screen,scene.rule,scene.vote
+        f.apply_scene=apply
+        return f
+    frames=[frame(10),frame(11),frame(12)]
+    capture=Mock(side_effect=frames)
+    monkeypatch.setattr(ws,"Frame",capture)
+    monkeypatch.setattr(ws.wa,"capture_deadline",lambda:0.)
+    monkeypatch.setattr(ws.wa,"last_input_stamp",lambda:0.)
+    monkeypatch.setattr(ws,"log_timing",lambda _:None)
+    scan=Mock(side_effect=[ws.Scene(4,ws.STATE_BATTLE,None,rule,{"ali_hud_verified":True}),
+                           ws.Scene(4,ws.STATE_BATTLE,None,rule,{"ali_hud_verified":True}),None])
+    reader=NS(scan_board=scan)
+    p=NS(execute=False,battle_round=4,_ali_observe_battle=Mock())
+    tracker=StableRound(); tracker.read(4)
+    got=ws._ali_scan_owned(p,reader,tracker,{},[],Event(),initial_battle=True)
+    assert got is frames[2] and got._ali_scan_handback
+    assert p._ali_observe_battle.call_count==2
+    assert all(call.kwargs=={"capture_only":True} for call in capture.call_args_list)
+
+
+def test_direct_prep_uses_same_frame_and_no_old_result(monkeypatch):
+    from types import SimpleNamespace as NS
+    from threading import Event
+    from PIL import Image
+    from unittest.mock import Mock
+    import wanxiangqi_strategy as ws
+    from wanxiangqi.latest_recognition import StableRound
+    frame=NS(view=Image.new("RGB",(32,20)),capture_stamp=10.)
+    rule=NS(shop_open=True,selection_kind=None)
+    def apply(scene):
+        frame.state,frame.round,frame.screen,frame.rule,frame.visual_vote=scene.state,scene.round,scene.screen,scene.rule,scene.vote
+    frame.apply_scene=apply
+    monkeypatch.setattr(ws,"Frame",Mock(return_value=frame))
+    monkeypatch.setattr(ws.wa,"monotonic_shared",lambda:10.2)
+    monkeypatch.setattr(ws.wa,"capture_deadline",lambda:0.)
+    monkeypatch.setattr(ws.wa,"last_input_stamp",lambda:0.)
+    monkeypatch.setattr(ws,"log_timing",lambda _:None)
+    recognize=Mock(return_value=frame)
+    monkeypatch.setattr(ws,"_ali_worker_recognize",recognize)
+    scan=Mock(return_value=ws.Scene(4,ws.STATE_PREP,None,rule,{"ali_hud_verified":True}))
+    reader=NS(scan_board=scan)
+    p=NS(execute=False,battle_round=None,level=2,_ali_upgrade_due=lambda _:False,
+         _ali_upgrade_sent=None,pending_buys=[],shop_price=Mock(),_ali_resolve_targetless_bench=Mock(),
+         ali_battlefield_reader=None,prep_step=Mock())
+    result=ws._ali_scan_owned(p,reader,StableRound(),{},[],Event())
+    assert result is frame and result._ali_direct_board
+    assert recognize.call_args.args[0] is frame
+    ws._dispatch_current_scene(p,frame)
+    p.prep_step.assert_called_once_with(frame)
+    monkeypatch.setattr(ws.wa,"monotonic_shared",lambda:11.)
+    ws._dispatch_current_scene(p,frame)
+    p.prep_step.assert_called_once()

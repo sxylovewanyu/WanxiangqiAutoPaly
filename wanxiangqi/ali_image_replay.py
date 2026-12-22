@@ -146,7 +146,7 @@ def format_observation(data, source):
             f"等级 {value(data.get('level'))} | 刷新 {refresh}")
 
 
-def ali_current_board(view, engine):
+def ali_current_board(view, engine, *, direct=False, last_round=None):
     """Classify a live board from local evidence; abstain on a partial transition."""
     from fast_scene import (_native_board_size, _prep_shop_state, fast_scene, rank_round)
     from fast_foreground import blocked
@@ -160,26 +160,36 @@ def ali_current_board(view, engine):
         return None
     stats = rules.battle_stats_visible(view)
     if hud.clover is True or stats:
+        if direct and (ws.ali_observation.maple_choices(view)
+                       or rules._has_single_talent_preview(view)
+                       or (rules._has_hero_card_row(view) and not rules.heartbeat_shop_icon_visible(view))):
+            return None
         # No clover absence inference on an interrupted board; combat fast path
         # needs both own-HUD clover and positive damage panel, plus known round.
-        if hud.clover is not True or not stats:
+        if hud.clover is not True or (not stats and not direct):
             return None
         round_no,score,margin = rank_round(view)
+        if direct and round_no is None:
+            round_no = last_round
         if (round_no is None or rules.paired_settlement(view) is not None
                 or blocked(view,ws.live_foreground,ws.protection_cancel_point)):
             return None
-        opened = _prep_shop_state(view,rules)
+        opened = False if direct else _prep_shop_state(view,rules)
         if opened is None:
             return None
         rule = rules._board_result("备战-商店展开" if opened else "备战-商店折叠",
                                    round(score*100,1),{},True)
-        vote = dict(ali_hud_verified=True,battle_stats_verified=True,
+        vote = dict(ali_hud_verified=True,battle_stats_verified=bool(stats),
                     heartbeat_shop_icon=rules.heartbeat_shop_icon_visible(view),
                     fast_scene={"round_score":score,"round_margin":margin})
         return ws.Scene(round_no,ws.STATE_BATTLE,None,rule,vote)
     scene = fast_scene(view,engine,allow_board_fallback=True,preparation_only=True,allow_ali=True)
-    if scene is None or scene.round is None or scene.rule.shop_open is None:
+    if scene is None or scene.rule.shop_open is None:
         return None
+    if scene.round is None:
+        if not direct or last_round is None:
+            return None
+        scene = ws.Scene(last_round,scene.state,scene.screen,scene.rule,scene.vote)
     scene.vote["ali_hud_verified"] = True
     return scene
 
@@ -204,6 +214,7 @@ def heartbeat_reader(strategy, project_root=None):
     read.fast_energy = engine.energy
     read.fast_upgrade = engine.upgrade
     read.fast_current_board = fast_current_board
+    read.scan_board = lambda view, last_round=None: ali_current_board(view,engine,direct=True,last_round=last_round)
     read.player_hud = engine.player_hud
     read.preload_report = report
     read.shared_bench_module = legacy_bench is not None
