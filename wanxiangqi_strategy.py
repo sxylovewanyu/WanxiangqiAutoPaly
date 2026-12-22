@@ -148,6 +148,8 @@ import wanxiangqi_art as art
 import wanxiangqi_state_rules as state_rules
 import wanxiangqi_scene_bridge as scene_bridge
 import wanxiangqi_lineups as lineups
+from wanxiangqi import ali_strategy as ali
+from wanxiangqi import ali_observation
 from wanxiangqi_live_ui import live_foreground, protection_cancel_point
 from wanxiangqi_action_api import find_text_button
 
@@ -212,6 +214,12 @@ SHOP_EFFECT_TOP_ORDER = 20
 
 
 def _must_data() -> dict[str, Any]:
+    if lineups.ali_mode:
+        plan = ali.load_formation()
+        cells = plan["站位"][plan["默认方案"]]
+        roster = lineups.roster()
+        positions = {n: ",".join(map(str, cells[ali.name(n)])) for n in roster}
+        return {**{f"No{i}": n for i, n in enumerate(roster, 1)}, "位置": positions}
     roster = lineups.roster()
     if roster:
         return {**{f"No{i}": name for i, name in enumerate(roster, 1)},
@@ -322,6 +330,8 @@ def extra_heroes() -> dict[str, dict[str, Any]]:
     返回 ``{英雄名: {"cell": (行, 列) | None, "max_level": int}}``。
     文件不存在时返回空字典(这组规则是可选的)。
     """
+    if lineups.ali_mode:
+        return {}
     try:
         data = json.loads(EXTRA_PATH.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -486,7 +496,7 @@ def effect_natures() -> dict[str, dict[str, Any]]:
     }
 
 
-EFFECT_POUCH_NAME = re.compile(r"^(?:[1-5]阶)?效果锦(?:囊)?$")
+EFFECT_POUCH_NAME = re.compile(r"^(?:[0-9０-９]*阶)?效果锦(?:囊)?$")
 
 
 def effect_rule(name: str) -> dict[str, Any] | None:
@@ -1727,6 +1737,8 @@ def _population_hud(view: Image.Image) -> tuple[int, int] | None:
 
 
 def frame_population(frame: Frame) -> tuple[int, int] | None:
+    if lineups.ali_mode:
+        return None
     if not hasattr(frame, "_population"):
         frame._population = _population_hud(frame.view)
     return frame._population
@@ -1742,6 +1754,8 @@ def read_deployed_count(view: Image.Image) -> int | None:
     Vision 常把 "0/5" 读成 "015"/"016"（斜杠读成 1），所以取读数里
     第一个数字当人数。
     """
+    if lineups.ali_mode:
+        return None
     width, height = view.size
     x, y, w, h = DEPLOY_COUNT_BOX
     crop = view.crop(
@@ -2088,6 +2102,7 @@ class BoardState:
     talents: list[dict[str, Any]] = field(default_factory=list)
     detected: list[dict[str, Any]] = field(default_factory=list)
     rng: random.Random = field(default_factory=random.Random)
+    observed_population: tuple[int, int] | None = None
 
     def clear(self) -> None:
         self.heroes.clear()
@@ -2096,6 +2111,7 @@ class BoardState:
         self.shop_locked = None
         self.talents.clear()
         self.detected.clear()
+        self.observed_population = None
 
     def add_talent(
         self, name: str, round_number: int | None, note: str = ""
@@ -2272,6 +2288,7 @@ class BoardState:
             "英雄": [hero.as_dict() for hero in self.heroes.values()],
             "天赋": list(self.talents),
             "场上识别": list(self.detected),
+            **({"画面人口": list(self.observed_population)} if self.observed_population else {}),
         }
 
     def save(self, path: Path, round_number: int | None = None) -> None:
@@ -2295,6 +2312,8 @@ ROUND_CROP_FRACTIONS = (0.7, 1.0)
 # OCR 缓存同一假设),顶栏没变就不再 OCR。
 _ROUND_CACHE: dict = {}
 _ROUND_CACHE_MAX = 32
+_ROUND_CACHE_LOCK = threading.Lock()
+_ROUND_CACHE_MISSING = object()
 
 
 def read_round(view: Image.Image) -> int | None:
@@ -2318,13 +2337,16 @@ def read_round(view: Image.Image) -> int | None:
             )
         )
         key = art.image_key(crop)
-        if key in _ROUND_CACHE:
-            cached = _ROUND_CACHE[key]
-        else:
+        with _ROUND_CACHE_LOCK:
+            cached = _ROUND_CACHE.get(key, _ROUND_CACHE_MISSING)
+        if cached is _ROUND_CACHE_MISSING:
             cached = _read_round_crop(crop)
-            _ROUND_CACHE[key] = cached
-            while len(_ROUND_CACHE) > _ROUND_CACHE_MAX:
-                del _ROUND_CACHE[next(iter(_ROUND_CACHE))]
+            # A background timeout (None) must not populate a shared round cache.
+            if cached is not None:
+                with _ROUND_CACHE_LOCK:
+                    _ROUND_CACHE[key] = cached
+                    while len(_ROUND_CACHE) > _ROUND_CACHE_MAX:
+                        del _ROUND_CACHE[next(iter(_ROUND_CACHE))]
         if cached is not None:
             return cached
     return None
@@ -4193,6 +4215,12 @@ def read_frame_state(
     view: Image.Image, rule: state_rules.StateRuleResult | None, *, vote: dict | None = None,
     foreground_hint=None,
 ) -> tuple[int | None, str, dict[str, Any] | None]:
+    if (actual_cancel:=protection_cancel_point(view)) is not None:
+        return None,STATE_LOBBY,{
+            "name":"局外·积分保护卡弹窗","state":STATE_LOBBY,
+            "click":actual_cancel,"label":"取消使用积分保护卡",
+            "action_bbox":getattr(actual_cancel,"bbox",None),
+        }
     if (getattr(rule, "settlement_confirmed", False)
             and (exit_point := getattr(rule, "exit_point", None)) is not None
             and getattr(rule, "watch_point", None) is not None
@@ -4214,6 +4242,13 @@ def read_frame_state(
             "name":"局内·人口提升详情", "state":STATE_PREGAME,
             "click":foreground_close, "label":"关闭人口提升详情",
             "action_bbox":getattr(foreground_close, "bbox", None),
+        }
+    if foreground == "talent_reward_detail":
+        return None, STATE_PREGAME, {
+            "name":"局内·左侧天赋详情", "state":STATE_PREGAME,
+            "click":foreground_close, "label":"关闭左侧天赋详情",
+            "action_bbox":getattr(foreground_close,"bbox",None),
+            "context_boxes":((.255,.482,.350,.527),(.470,.475,.575,.523)),
         }
     if foreground == "talent_detail":
         if _confirmed_central_talent(view):
@@ -4251,24 +4286,22 @@ def read_frame_state(
         }
     if vote is None:
         vote = scene_bridge.read_votes(view)
-    actual_cancel = protection_cancel_point(view)
-    if actual_cancel is not None or getattr(rule,"label",None) == "局外-积分保护卡使用":
-        if actual_cancel is None:
-            return None, (scene_bridge.AUCTION_WAIT if vote.get("family") == "auction"
-                          else scene_bridge.SCENE_WAIT), None
-        return None, STATE_LOBBY, {
-            "name":"局外·积分保护卡弹窗", "state":STATE_LOBBY,
-            "click":actual_cancel, "label":"取消使用积分保护卡",
-            "action_bbox":getattr(actual_cancel, "bbox", None),
-        }
+    if getattr(rule,"label",None)=="局外-积分保护卡使用":
+        return None, scene_bridge.SCENE_WAIT, None
     state, screen = detect_state(view, rule=rule)
-    if vote:
+    hud_reader = _ali_player_hud_reader if lineups.ali_mode else None
+    hud_phase = scene_bridge.ali_hud_phase(
+        state, screen, rule, vote, lambda: hud_reader(view) if hud_reader else None)
+    if hud_phase is not None:
+        state = hud_phase
+    elif vote:
         state, screen = scene_bridge.select_state(
             state, screen, rule, vote,
             ready_visible=lambda: _prep_button_visible(view),
             auction_phase_text=lambda: _auction_phase_text(view),
             prep_exact_text=lambda: _confirmed_prep_text(view),
             folded_board_visible=lambda: state_rules.folded_board_hud_visible(view),
+            open_shop_ready=lineups.ali_mode,
         )
     if screen is not None and screen.get("click") is not None:
         point=screen["click"]
@@ -4310,21 +4343,41 @@ from wanxiangqi.scene_heartbeat import Scene, SceneHeartbeat
 
 
 def _read_scene(view, previous=None):
+    if lineups.ali_mode and (choices := ali_observation.maple_choices(view)):
+        return Scene(None, ali_observation.MAPLE_STATE, None, None, {"maple_choices": choices})
     foreground_hint = (None, None)
     settlement = None
+    vote = {}
     try:
         settlement = state_rules.paired_settlement(view)
         if settlement is None:
             foreground_hint = live_foreground(view, previous)
-        rule = settlement or (None if foreground_hint[0] else
-                              state_rules.judge(view, settlement_checked=True))
     except Exception:
-        rule = None
-    vote = {} if settlement is not None or foreground_hint[0] else scene_bridge.read_votes(view)
+        pass
+    rule = settlement
+    if settlement is None and not foreground_hint[0]:
+        vote = scene_bridge.read_votes(view)
+        preference = scene_bridge.preferred_template_bank(previous, vote)
+        try:
+            rule = state_rules.judge(view, settlement_checked=True, **(
+                {"prefer_bank": preference} if preference is not None else {}))
+        except Exception:
+            rule = None
     rounds, state, screen = read_frame_state(view, rule, vote=vote, foreground_hint=foreground_hint)
     if screen is None and state in (STATE_PREP, STATE_BATTLE):
         vote["heartbeat_shop_icon"] = state_rules.heartbeat_shop_icon_visible(view)
     return Scene(rounds, state, screen, rule, vote)
+
+
+def _read_scene_background(view):
+    from annotate_bench import independent_scene_ocr
+    previous = Frame._last_fit_scene if time.monotonic()-Frame._last_fit_at < 8 else None
+    with independent_scene_ocr():
+        return _read_scene(view, previous)
+
+
+_ali_player_hud_reader = None
+_ali_current_board_reader = None
 
 
 def _heartbeat_board(scene):
@@ -4332,7 +4385,18 @@ def _heartbeat_board(scene):
             and scene.round is not None
             and getattr(scene.rule, "shop_open", None) is not None
             and (scene.vote.get("board_context", {}).get("confirmed")
-                 or scene.vote.get("prep_controls_verified")))
+                 or scene.vote.get("prep_controls_verified")
+                 or scene.vote.get("ali_hud_verified")))
+
+
+def _ali_battlefield_board(scene):
+    if (scene.state not in (STATE_PREP, STATE_BATTLE) or scene.screen is not None
+            or getattr(scene.rule, "selection_kind", None) is not None):
+        return False
+    return bool(scene.vote.get("ali_hud_verified")
+                or scene.vote.get("board_context", {}).get("confirmed")
+                or scene.vote.get("prep_controls_verified")
+                or (scene.state == STATE_BATTLE and scene.vote.get("battle_stats_verified")))
 
 
 # Only the live launcher installs this; offline and explicit capture stay compatible.
@@ -4361,7 +4425,7 @@ class Frame:
     def path(self, value):
         self._path = value
 
-    def __init__(self, execute: bool = False, read_state: bool = True, *, heartbeat=None) -> None:
+    def __init__(self, execute: bool = False, read_state: bool = True, *, heartbeat=None, observe=False) -> None:
         """截一帧游戏画面。
 
         ``read_state=False`` 只截画面、不读"第N回合"和画面状态:动作之后
@@ -4382,6 +4446,8 @@ class Frame:
             wa.note_frame_view(self.view)
         else:
             if not wa._same_window_owner(wa.frontmost_app(), wa.WINDOW_OWNER):
+                if observe:
+                    raise FramePending("旁观等待游戏回到前台")
                 wa._focus_window(wa.WINDOW_OWNER, "activate", required=False)
                 # 切过去就立刻截,不再固定睡 0.35 秒(前台应用被反复抢走时,
                 # 每帧白等的时间比截图本身还长)。
@@ -4488,6 +4554,33 @@ class Frame:
                     != scene.vote["heartbeat_shop_icon"])):
                 heartbeat.signal_change(self.view, self.capture_stamp)
                 mode = "hold"
+        if lineups.ali_mode and heartbeat is not None:
+            changed_scene = heartbeat.take_scene_update()
+            if changed_scene is not None:
+                log_timing(f"心跳通知：画面变更为 {(changed_scene.screen or {}).get('name') or changed_scene.state}")
+        if (mode in {"hold", "sync"} and lineups.ali_mode and heartbeat is not None
+                and _ali_current_board_reader is not None):
+            started = time.perf_counter()
+            choices = ali_observation.maple_choices(self.view)
+            if choices:
+                scene = Scene(None,ali_observation.MAPLE_STATE,None,None,{"maple_choices":choices})
+                heartbeat.seed(self.view,self.capture_stamp,scene)
+                mode = "current"
+            else:
+                try:
+                    proven = _ali_current_board_reader(self.view)
+                except (OSError, ValueError, RuntimeError):
+                    proven = None
+                if proven is not None and _heartbeat_board(proven):
+                    if mode == "hold":
+                        heartbeat.accept_current(self.view,self.capture_stamp,proven)
+                    else:
+                        heartbeat.seed(self.view,self.capture_stamp,proven)
+                    mode,scene = "current",proven
+                    log_timing(f"耗时[当前帧棋盘快判]:{time.perf_counter()-started:.3f}秒")
+                # On a known-board transition an independent heartbeat job already
+                # owns the full classifier. Hold this frame on an inconclusive fast probe.
+                # Cold-start or a positively identified non-board scene still go via sync.
         if mode == "hold":
             self.scene_hold = True
             self.rule = None
@@ -4499,7 +4592,8 @@ class Frame:
             previous = Frame._last_fit_scene if time.monotonic()-Frame._last_fit_at < 8 else None
             scene = _read_scene(self.view, previous)
             if heartbeat is not None:
-                heartbeat.seed(self.view, self.capture_stamp, scene)
+                if not (lineups.ali_mode and heartbeat.accept_current(self.view,self.capture_stamp,scene)):
+                    heartbeat.seed(self.view, self.capture_stamp, scene)
         self.rule = (SimpleNamespace(**{key: getattr(scene.rule, key, None) for key in
                        ("label", "state", "shop_open", "shop_locked", "battle", "talent_color")})
                      if mode == "cached" else scene.rule)
@@ -4569,13 +4663,17 @@ def _display_name(card: dict[str, Any]) -> str:
 # \u4e0a\u51fa\u73b0\u5c31\u8be5\u7528\u6389\uff0c\u4e0d\u80fd\u5f53\u6210\u6ca1\u89c1\u8fc7\u7684\u724c\u4e00\u76f4\u653e\u7740\uff082026-11-14 00:39 \u4e24\u5f20
 # \u201c4\u9636\u6548\u679c\u9526\u56ca\u201d\u5728\u5907\u6218\u5e2d\u4e0a\u8eba\u4e86\u6574\u4e2a\u56de\u5408\uff09\u3002OCR \u5076\u5c14\u628a\u5f00\u5934\u7684\u4ef7\u9636\u6570\u5b57\u8bfb\u4e22
 # \uff08\u201c\u9636\u6548\u679c\u9526\u56ca\u201d\uff09\uff0c\u6240\u4ee5\u6570\u5b57\u53ef\u6709\u53ef\u65e0\u3002
-EFFECT_POUCH = re.compile(r"^(?:[1-5]?\u9636)?\u6548\u679c\u9526(?:\u56ca)?$")
+EFFECT_POUCH = EFFECT_POUCH_NAME
 # \u76ee\u5f55\u91cc\u6ca1\u6709\u3001\u4f46\u786e\u8ba4\u662f\u201c\u76f4\u63a5\u4f7f\u7528\u578b\u9526\u56ca\u201d\u7684\u724c\uff1a\u62d6\u5230\u6218\u573a\u7acb\u5373\u751f\u6548\uff0c\u4e0d\u5f39\u9009\u62e9\u6846\u3002
 DIRECT_USE_EFFECT_NAMES = frozenset({"\u542c\u5929\u7531\u547d"})
 
 
 def _is_effect_pouch(text: str) -> bool:
     return bool(EFFECT_POUCH.match(re.sub(r"\s+", "", str(text))))
+
+
+def count_effect_pouches(cards) -> int:
+    return sum(_is_effect_pouch(_effect_use_name(card)) for card in cards)
 
 
 def _is_effect_card(card: dict[str, Any]) -> bool:
@@ -4862,9 +4960,11 @@ def _bench_cards_from_pipeline(frame: Frame) -> list[dict[str, Any]] | None:
     width, height = frame.view.size
     cards: list[dict[str, Any]] = []
     for item in result.get("cards", []):
-        if item.get("disabled"):
+        maple = (lineups.ali_mode and state == STATE_PREP
+                 and ali_observation.maple_hand(frame.view, item))
+        if item.get("disabled") and not maple:
             continue
-        name = str(item.get("name") or "")
+        name = "枫叶舞" if maple else str(item.get("name") or "")
         if name == "未识别":
             name = ""
         bbox = item.get("bbox_xywh_normalized") or [0.0, 0.0, 0.0, 0.0]
@@ -4872,11 +4972,28 @@ def _bench_cards_from_pipeline(frame: Frame) -> list[dict[str, Any]] | None:
         match = wa._option_match(name, catalogs) if name else None
         item_name = str((match or {}).get("item", {}).get("name") or "")
         card_meta = item.get("special_card")
+        # The current local catalog omits S2 桑启. Verified card art is an
+        # independent, exact identity; don't promote text-only or special cards.
+        if (lineups.ali_mode and name == "桑启" and not card_meta
+                and item.get("geometry_kind") == "normal"
+                and item.get("method") == "左1/2中1/4卡图"):
+            # This method already checked both art bands and runner-up margin.
+            # Do not add a second threshold or allow name-strip-only results.
+            match = {"category":"英雄","item":{"name":"桑启"}}
+            item_name = "桑启"
+        if _is_effect_pouch(name):
+            match = None  # A container must never fuzzy-match a different effect.
+            item_name = ""
         if card_meta and (normalize(name) != normalize(item_name)
                           or (match or {}).get("category") == "英雄"):
             # A known special card must not be fuzzily remapped to a hero.
             match = None
             item_name = ""
+        catalog_exact = bool(item_name and normalize(name)==normalize(item_name))
+        if (lineups.ali_mode and not card_meta and (match or {}).get("category")=="英雄"
+                and ali.name(name)==ali.ENGINE and ali.name(item_name)==ali.ENGINE):
+            # S2 bench art returns the full title, the hero catalog uses the short name.
+            catalog_exact = True
         cards.append(
             {
                 "text": name,
@@ -4885,14 +5002,13 @@ def _bench_cards_from_pipeline(frame: Frame) -> list[dict[str, Any]] | None:
                 "match": match,
                 "match_name": name or None,
                 "score": float(item.get("score") or 0.0),
-                "catalog_exact": bool(
-                    item_name
-                    and normalize(name) == normalize(item_name)
-                ),
+                "catalog_exact": catalog_exact,
+                "ali_maple_verified": maple,
                 "identify_method": item.get("method"),
                 "special_card": card_meta,
                 "name_bbox_xyxy_normalized": item.get("name_bbox_xyxy_normalized"),
                 "bbox_xyxy_normalized": item.get("bbox_xyxy_normalized"),
+                "crop_bbox_xyxy_normalized": item.get("crop_bbox_xyxy_normalized"),
                 "bbox": [x, y, w, h],
                 "identify_index": item.get("index"),
                 "geometry_kind": item.get("geometry_kind"),
@@ -5454,6 +5570,7 @@ class BoardFrameData:
     shop_locked: bool | None
     energy: int | None
     level: int | None
+    upgrade: dict | None = None
 
 
 def frame_energy(frame, config):
@@ -5507,10 +5624,49 @@ def frame_player_level(frame, config, opened):
     return None
 
 
-def read_board_frame(frame, config, slots=None, *, stabilize_bench=True):
+def frame_refresh_template(frame):
+    if not hasattr(frame, "_refresh_template_result"):
+        try:
+            from fast_refresh import match_refresh_fast
+            frame._refresh_template_result = match_refresh_fast(frame.view)
+        except (ImportError, OSError, ValueError, AttributeError):
+            frame._refresh_template_result = None
+    return frame._refresh_template_result
+
+
+def _log_ali_board_frame(frame, observed):
+    from wanxiangqi.ali_image_replay import format_observation
+    raw_bench = getattr(frame, "_board_bench_cards", observed.bench_cards)
+    refresh = {}
+    if observed.shop_open:
+        ref = frame_refresh_template(frame)
+        if ref is not None:
+            kind = ref.kind
+            refresh = {"kind":kind,"remaining":ref.count if kind != "paid" else None,
+                       "cost_energy":ref.count if kind == "paid" else None}
+        count = getattr(frame, "_board_free_refresh", None)
+        if not refresh.get("kind") and type(count) is int and count > 0:
+            refresh = {"kind":"count_only","remaining":count}
+    observed_dict = {
+        "state":{"phase":observed.phase,"round":observed.round_number},
+        "shop":{"state":"open" if observed.shop_open else "closed","refresh":refresh,"slots":[
+                    {"slot":r.get("slot"),"state":"card_back" if r.get("kind") == "牌背" else None,
+                     "name":r.get("match_name") or r.get("name")} for r in observed.shop_cards]},
+        "bench":{"slot_count":len(raw_bench) if observed.bench_readable else None,"slots":[
+                    {"slot":i,"name":None if c.get("target_stale") else _display_name(c)}
+                    for i,c in enumerate(raw_bench,1)]},
+        "energy":observed.energy,"level":observed.level,
+    }
+    print(format_observation(observed_dict, "策略"),flush=True)
+
+
+def read_board_frame(frame, config, slots=None, *, stabilize_bench=True, fast_level=None, fast_upgrade=None,
+                     fast_energy=None, resolve_bench=None):
     """识别层一次发布整帧棋盘数据；所有策略分支共用同一个结果。"""
     cached = getattr(frame, "board_data", None)
     if cached is not None:
+        if lineups.ali_mode:
+            _log_ali_board_frame(frame, cached)
         return cached
     opened = shop_open(frame)
     if stabilize_bench:
@@ -5520,15 +5676,32 @@ def read_board_frame(frame, config, slots=None, *, stabilize_bench=True):
         # 单张离线查询不修改主循环的跨帧稳定器。
         raw = _bench_cards_from_pipeline(frame)
         bench, readable = raw or [], raw is not None
+        if getattr(frame,"_ali_worker_owned",False):
+            if readable and resolve_bench is not None:
+                frame._ali_targetless_cards=resolve_bench(frame,bench)
+            frame._board_bench_cards = action_regions.publish_cards(frame,"bench",bench)
+            frame._board_bench_readable = readable
     if slots is None:
         slots = region_at(config, "shop", "card_slots")
+    if fast_energy is not None and getattr(frame,"_board_energy",None) is None:
+        try:
+            template_energy=fast_energy(frame.view)
+        except (OSError,ValueError,RuntimeError):
+            template_energy=None
+        if type(template_energy) is int and 0<=template_energy<=999:
+            # Zero is a valid, proven balance, not a missed reading.
+            frame._board_energy=template_energy
+    energy = frame_energy(frame, config)
     frame.board_data = BoardFrameData(
         phase=getattr(frame, "state", "未识别"), round_number=getattr(frame, "round", None),
         bench_cards=tuple(card for card in bench if not card.get("target_stale")),
         bench_readable=readable, shop_open=opened, shop_cards=tuple(frame_shop_cards(frame, slots)),
-        shop_locked=frame_shop_lock(frame, config), energy=frame_energy(frame, config),
-        level=frame_player_level(frame, config, opened),
+        shop_locked=frame_shop_lock(frame, config), energy=energy,
+        level=fast_level(frame.view) if fast_level is not None else frame_player_level(frame, config, opened),
+        upgrade=fast_upgrade(frame.view,energy) if fast_upgrade is not None else None,
     )
+    if lineups.ali_mode:
+        _log_ali_board_frame(frame, frame.board_data)
     return frame.board_data
 
 
@@ -5557,17 +5730,6 @@ def auction_no_button_action(
 
 class StaleFieldRecord(RuntimeError):
     """棋盘记录里的英雄已不在场上（上一局残留/已被卖掉），不是拖拽失败。"""
-
-
-@dataclass(frozen=True)
-class _FieldSaleAfterClose:
-    hero: str
-    cell: tuple[int, int]
-    round: int
-    phase: str
-    close_frame_at: float
-    deadline: float
-    trigger: bool
 
 
 class _CaptureRetry:
@@ -5603,14 +5765,8 @@ def _time_player_action(function):
             kwargs.get("label")
             or (args[1] if len(args) > 1 else function.__name__)
         )
-        started = time.perf_counter()
-        try:
-            return function(self, frame, *args, **kwargs)
-        finally:
-            log_timing(
-                f"动作全程耗时(含核验):{label} "
-                f"{time.perf_counter() - started:.3f}秒",
-            )
+        with timing.trace_action(label,execute=self.execute,frame=frame,kind=function.__name__) as trace:
+            return trace.result(function(self,frame,*args,**kwargs))
     return wrapped
 
 
@@ -5618,6 +5774,32 @@ class Player:
     def __init__(
         self, execute: bool, level: int, fixed_level: bool = False
     ) -> None:
+        self._ali_counted_purchases: set[float] = set()
+        self._ali_shop_claims = {}
+        self._ali_two_book_purchases = {hero:set() for hero in ali.SHOP_LEVEL_GOALS[2]}
+        self._ali_three_book_purchases = {hero:set() for hero in ali.SHOP_LEVEL_GOALS[3]}
+        self._ali_carry_purchases = set()
+        self._ali_yuanfang_used = set()
+        self._ali_maple_targets: set[str] = set()
+        self._ali_carry_swap = False
+        self._ali_swap_cleanup_attempted = set()
+        self._ali_field_sale = None
+        self._ali_bench_swap = None
+        self._ali_bench_swap_round = None
+        self._ali_carry_move = None
+        self._ali_carry_move_round = None
+        self._ali_coin_pending = None
+        self._ali_special_pending = None
+        self._ali_special_blocked = set()
+        self._ali_fusion_pending = None
+        self._ali_upgrade_sent = None
+        self._ali_core_search = None
+        self._ali_core_buy = None
+        self._ali_opener_bought = False
+        # On a takeover the user wants unknown purchase counts to begin at
+        # zero once, then follow the ordinary per-match caps.
+        self._ali_count_known = True
+        self._ali_maple_history_known = not execute
         self.execute = execute
         self.owner = wa.WINDOW_OWNER if execute else None
         self.config = wa.load_config()
@@ -5640,11 +5822,7 @@ class Player:
         # 按过场只等不点(见 TRANSITION_FLOW_LABELS)。
         # 这一局场上的棋盘状态:开局清空,每回合开战前按画面更新等级。
         self.board = BoardState()
-        self.collapse_wait_until = 0.0  # 2026-11-30 收起商店防重复点击
-        self._shop_ready_round = None  # 已为准备收店，禁止同回合重开
-        self._shop_ready_close_tries = 0
-        self._field_sale_after_close: _FieldSaleAfterClose | None = None
-        self._field_sale_close_attempts: set[tuple[int, str]] = set()
+        self._shop_ready_round = None  # 已发送准备动作，停止本回合购物
         self.shop_folded_state = ""  # 2026-11-30 商店展开/折叠状态分量
         self.level = level
         # --level 给定时等级只按命令行走:不读商店概率条、也不点升级。
@@ -5698,6 +5876,7 @@ class Player:
         # 连着买(C8)时会排多笔:按顺序一笔一笔核对。
         self.pending_buys: list[dict[str, Any]] = []
         self._fast_energy_ceiling: tuple[int, int] | None = None
+        self._ali_refresh_balance: tuple[int, int] | None = None
         self._recent_verified_buys: dict[str, tuple[float, float]] = {}
         # 拖到英雄身上用掉的锦囊:防"假成功"(拖拽瞬间备战席漏读被报成
         # 已使用、牌其实还在),下一帧顺路看它有没有真消失,还在就封 60 秒。
@@ -5705,7 +5884,7 @@ class Player:
         # "假成功"判定,导致同一张牌被反复重试(12:00:12~12:00:17 简易协作
         # 9 次死循环、11:16~11:17 梦魇 15 次死循环、09:42 前浪的荣光 20+ 次)。
         # 改成队列 + 每回合每张牌最多用 2 次(effect_use_tries)。
-        self.watch_used: list[tuple[str, float]] = []
+        self.watch_used: list[tuple[str, float, int | None]] = []
         # 每回合每张锦囊/效果牌已经试用过几次:(牌名) -> (回合, 次数)。
         # 同一张牌每回合最多用 EFFECT_USE_TRIES_PER_ROUND 次,超过就封到
         # 回合结束--OCR 残影/假成功导致的死循环到此为止。
@@ -5715,6 +5894,7 @@ class Player:
         #                    备战席快照, 拖前已上阵人数)。失败时恢复原记录。
         # 同名两张(合成升星)各拖一次,键带格子才不会互相覆盖核对
         # (2026-11-30 用户规则"两张阿轲先用左侧的"连着上阵后出现)。
+        self._ali_deploy_source = {}
         self.watch_deploy: dict[
             tuple[str, tuple[int, int] | None],
             tuple[int, float, tuple | None, tuple | None, int | None],
@@ -5767,6 +5947,7 @@ class Player:
         # 抬价(没有必拿英雄的场次)当前在跟的卡名:出到 2 能量后盯着它,
         # 被超价就换下一个目标(2026-11-29 用户要求的"抬价算法")。
         self.auction_raise_active: str | None = None
+        self._auction_target = None
         self.last_action = 0.0
         # 读"升级"按钮要走 OCR,两秒看一次就够,不然每帧都多花一次识别。
         self.upgrade_checked_at = 0.0
@@ -5809,6 +5990,7 @@ class Player:
         return self._fresh()
 
     def talk(self, text: str) -> None:
+        timing.note_wait(text)
         print(text, flush=True)
 
         # 2026-12-02 用户要求:记录实时动作
@@ -5869,15 +6051,26 @@ class Player:
         *,
         verify: bool = False,
         target_bbox=None,
+        exact_center: bool = False,
     ) -> bool:
         """Click only on the current unused recognition frame."""
-        if self.execute and getattr(getattr(frame, "view", None), "_wxq_consumed_frame", False):
+        in_pair = (label.startswith("购买 ") and frame_guard.shop_pair_allows(
+                   frame.view,label.removeprefix("购买 "),target_bbox))
+        if (self.execute and getattr(getattr(frame,"view",None),"_wxq_consumed_frame",False)
+                and not in_pair):
             self.talk("帧验证取消：该识别帧已用，下一帧重新决策")
             return False
         now = time.time()
         key = self._action_key(frame, label)
-        if (
-            self._last_click_key == key
+        if in_pair:
+            key += (target_bbox,)  # Same hero at another slot is a distinct purchase.
+        refresh_stamp = getattr(frame,"capture_stamp",None)
+        fresh_refresh = (lineups.ali_mode and label=="刷新商店"
+                         and getattr(frame,"_ali_refresh_eligible",False)
+                         and type(refresh_stamp) in (int,float)
+                         and refresh_stamp > getattr(self,"_ali_last_refresh_stamp",float("-inf")))
+        if (not fresh_refresh
+            and self._last_click_key == key
             and now - self._last_click_at < REPEAT_ACTION_SECONDS
         ):
             self.talk(
@@ -5890,9 +6083,12 @@ class Player:
         point_str = f"点击({point[0]:.3f},{point[1]:.3f})"
         target_bbox = target_bbox or action_regions.button(frame, point, label, self.config)
         def dispatch():
+            options = {"verify_shop_name":False} if lineups.ali_mode and label.startswith("购买 ") else {}
             act.click(frame.rect, point, label, execute=self.execute, owner=self.owner,
-                      frame=frame,target_bbox=target_bbox)
+                      frame=frame,target_bbox=target_bbox,exact_center=exact_center,**options)
             self._last_click_key, self._last_click_at = key, now
+            if fresh_refresh:
+                self._ali_last_refresh_stamp = refresh_stamp
         if not verify:
             try:
                 dispatch()
@@ -5955,8 +6151,12 @@ class Player:
                 opened = shop_open(frame)
                 if opened != (label == "收起商店"):
                     return False
-                target = action_regions.shop_toggle_target(frame, self.config, opened=opened)
+                target = action_regions.shop_toggle_target(
+                    frame, self.config, opened=opened, ali_mode=lineups.ali_mode)
                 if target is None:
+                    if lineups.ali_mode and not self._blocked("商店按钮未确认"):
+                        self._block("商店按钮未确认", 2.0)
+                        self.talk(f"阿离：{label}未发出，本帧备战状态或能量按钮未确认")
                     return False
                 return self.click(frame, target["point"], label, verify=verify,
                                   target_bbox=target["bbox"])
@@ -6088,7 +6288,8 @@ class Player:
             if heroes is not None:
                 # 展开商店的帧在 0.5 那一步已经认过四张牌(不可靠的帧不会走到
                 # 这里),直接把它当作"动画走完"的证据。
-                settled = art.shop_reading_reliable(heroes)
+                settled = (any(h.get("match_name") and float(h.get("score") or 0)>=ali.SHOP_ACCEPT_SCORE
+                               for h in heroes) if lineups.ali_mode else art.shop_reading_reliable(heroes))
             else:
                 # 商店折叠/这一帧没认牌:看不到牌面,只能看指纹稳定。
                 settled = (
@@ -6103,6 +6304,7 @@ class Player:
             self.refresh_pending = False
             self.refresh_before = None
             self.refresh_prev = None
+            self._ali_refresh_balance = None
             return True
         return False
 
@@ -6136,6 +6338,34 @@ class Player:
 
     def start_match(self) -> None:
         """新开一局(从局外点"开始游戏"/"再来一局"回来):清掉上一局的临时状态。"""
+        self.lock_round = self.hold_target = None
+        self._ali_counted_purchases = set()
+        self._ali_shop_claims.clear()
+        self._ali_carry_purchases.clear()
+        for book in (self._ali_two_book_purchases,self._ali_three_book_purchases):
+            for purchases in book.values():
+                purchases.clear()
+        self._ali_yuanfang_used = set()
+        self._ali_maple_targets.clear()
+        self._ali_carry_swap = False
+        self._ali_swap_cleanup_attempted = set()
+        self._ali_field_sale = None
+        self._ali_bench_swap = None
+        self._ali_bench_swap_round = None
+        self._ali_carry_move = None
+        self._ali_carry_move_round = None
+        self._ali_coin_pending = None
+        self._ali_special_pending = None
+        self._ali_special_blocked.clear()
+        self._ali_fusion_pending = None
+        self._ali_upgrade_sent = None
+        self._ali_core_search = None
+        self._ali_core_buy = None
+        self._ali_opener_bought = False
+        self._ali_count_known = True
+        self._ali_maple_history_known = True
+        self._ali_opening = None
+        self._ali_after_battle = None
         self.pending_upgrade = None
         self._round_info_checked = False
         self._round_info_shown = False
@@ -6148,6 +6378,7 @@ class Player:
         self._lineup_probe_at = 0.0
         self._lineup_bans_confirmed = False
         self._lineup_board_probes = 0
+        self._ali_heluo_banned = False
         self.rounds = 0
         if not self.fixed_level:
             self.level = 1
@@ -6168,6 +6399,7 @@ class Player:
         self.auction_nobutton.clear()
         self._shop_toggle_pending = None
         self.auction_raise_active = None
+        self._auction_target = None
         # None 表示还没报过:第一帧(哪怕牌面是空的)也要写一行,之后才去重。
         self.auction_listing: str | None = None
         self.auction_skipped: str | None = None
@@ -6180,10 +6412,12 @@ class Player:
         self.refresh_prev = None
         self._refresh_previous_names.clear()
         self.watch_deploy.clear()
+        self._ali_deploy_source.clear()
         self.deploy_tries.clear()
         self.deploy_last_drag.clear()
         self.pending_buys.clear()
         self._fast_energy_ceiling = None
+        self._ali_refresh_balance = None
         self._recent_verified_buys.clear()
         # 2026-11-30 12:20 bug1:锦囊使用队列/计数也随新局清空。
         self.watch_used.clear()
@@ -6198,11 +6432,7 @@ class Player:
         self.expand_round = None
         self.expand_tries = 0
         self.expand_wait_until = 0.0
-        self.collapse_wait_until = 0.0  # 2026-11-30 收起商店防重复点击
-        self._shop_ready_round = None  # 已为准备收店，禁止同回合重开
-        self._shop_ready_close_tries = 0
-        self._field_sale_after_close = None
-        self._field_sale_close_attempts.clear()
+        self._shop_ready_round = None  # 已发送准备动作，停止本回合购物
         self.shop_folded_state = ""  # 2026-11-30 商店展开/折叠状态分量
         self.unknown_screen_key = None
         self.unknown_tries = 0
@@ -6223,7 +6453,7 @@ class Player:
         self.talk("清理:已释放跨局 OCR 和画面缓存，保留预热模板（文件不动）")
 
     def observe_lineup_ban(self, frame: Frame, label: str) -> None:
-        if lineups.active():
+        if lineups.ali_mode or lineups.active():
             return
         pregame = label in {"对局准备·角色选择", "对局准备·等待开局"}
         first_round = (frame.state == STATE_PREP and getattr(frame, "round", None) == 1
@@ -6294,7 +6524,7 @@ class Player:
             # 保留倒计时与「确定」手动控制，仅点阵容指定的棋手头像。
             # 先确认禁用再选棋手，不能把横幅尚未出现当成主阵容已确认。
             if (name != "对局准备·等待开局" and hasattr(frame, "view")
-                    and getattr(self, "_lineup_bans_confirmed", False)):
+                    and (lineups.ali_mode or getattr(self, "_lineup_bans_confirmed", False))):
                 self._select_configured_chessmaster(frame)
             return True
         if not waiting:
@@ -6304,6 +6534,7 @@ class Player:
             getattr(frame, "round", None) is not None
             or vote.get("prep_controls_verified")
             or vote.get("board_context", {}).get("confirmed")
+            or (lineups.ali_mode and scene_bridge.ali_prep_action_phase(frame))
         )
         screen = getattr(frame, "screen", None) or {}
         # Opening recommendation can cover the board before any round/HUD
@@ -6493,10 +6724,9 @@ class Player:
             cell = self.board.free_cell(rows, columns, self.reserved_cells())
         if cell is None:
             return None, None
-        # 上阵落点在席位中心附近、面积 30% 的矩形内随机取,不再每次都点
-        # 同一个像素(用户 2026-11-28 的要求);用棋盘状态里的 rng,方便复现。
+        # Only deployment uses the tighter central 10%; other effects retain their defaults.
         return cell, wa.cell_random_point(
-            self.config, *cell, rng=self.board.rng
+            self.config, *cell, rng=self.board.rng, area=.10
         )
 
     def _field_bar_points(self, view: Image.Image) -> list[tuple[float, float]]:
@@ -6668,7 +6898,7 @@ class Player:
         原方案,同步复核一只要多花约 1 秒;偶发的镜像/天赋牌误认由拖后
         核对 + 每回合最多 DEPLOY_TRIES_PER_ROUND 次封顶兜住。
         """
-        population = frame_population(frame)
+        population = None if lineups.ali_mode else frame_population(frame)
         if population and population[0] >= population[1] and hero not in self.board.heroes:
             return False  # 满位不拖新英雄，同名合成不受限制。
         # 同名英雄的待确认记录不能被新拖拽覆盖：否则计时会反复重置，
@@ -6691,6 +6921,15 @@ class Player:
             return False
         if self._deploy_capped(hero):
             return False
+        if lineups.ali_mode and self.execute:
+            source = action_regions.card_bounds(card)
+            hit = action_regions.board_cell(self.config,point)
+            intended = action_regions.board_cell(self.config,wa.cell_center(self.config,*cell))
+            if source is None or hit is None or hit != intended:
+                return False
+            if cell in self.board.occupied():
+                self._advance_deploy_position(hero,cell)
+                return False
         # 2026-12-01 用户确认:上场英雄时商店会自动折叠,不需要手动收起。
         where = f"(第{cell[0]}排第{cell[1]}列)"
         self.talk(f"{detail or '策略:上阵'} {hero}{where}")
@@ -6702,10 +6941,9 @@ class Player:
                 f"drag ({point[0]:.0f}, {point[1]:.0f}) → drop ({point[0]:.0f}, {point[1]:.0f})"
             )
 
-        before = len(self._field_bar_points(frame.view))
-        # 棋盘右上角的 N/M 才能确认是否真的上场。备战席变化可能来自
-        # 错误拖拽、弹窗/商店刷新，不能再单独当作上阵成功。
-        before_deployed = population[0] if population else read_deployed_count(frame.view)
+        before = None if lineups.ali_mode else len(self._field_bar_points(frame.view))
+        before_deployed = (None if lineups.ali_mode else
+                           population[0] if population else read_deployed_count(frame.view))
         previous_hero = self.board.heroes.get(hero)
         previous_record = None
         if previous_hero is not None:
@@ -6736,6 +6974,12 @@ class Player:
         if self.execute and sent is False:
             return False
         self._note_deploy_try(hero)
+        if lineups.ali_mode:
+            stamp = getattr(frame,"capture_stamp",None)
+            copies = sum(ali.name(n)==ali.name(hero) or
+                         str(n).replace("·","")==str(hero).replace("·","")
+                         for n in (bench_snapshot or ()))
+            self._ali_deploy_source[(hero,cell)] = (stamp,max(1,copies))
         self.watch_deploy[(hero, cell)] = (
             before,
             time.time(),
@@ -6932,6 +7176,8 @@ class Player:
 
         if rounds is not None:
             self.board.updated_round = rounds
+        if lineups.ali_mode:
+            self.board.observed_population = None
 
         # 2026-12-02 用户要求:删除场上 OCR 识别,完全依赖上阵历史。
         # 不再调用 _detect_field_units / _match_detected
@@ -6954,7 +7200,8 @@ class Player:
             self.talk("棋盘摘要:上阵动作待人数确认,暂不写入状态文件")
         else:
             self.board.save(BOARD_STATE_PATH, self.rounds)
-            for line in wa.format_board_state(self.board.as_dict(self.rounds)):
+            summary = self.board.as_dict(self.rounds)
+            for line in wa.format_board_state(summary):
                 self.talk(line)
 
     def _reconcile_empty_board(self, frame: Frame) -> None:
@@ -6963,7 +7210,7 @@ class Player:
         # 这里重复读人数并提前清掉重试状态。
         if self.watch_deploy or not self.board.heroes:
             return
-        if read_deployed_count(frame.view) != 0:
+        if lineups.ali_mode or read_deployed_count(frame.view) != 0:
             return
         stale_names = list(self.board.heroes)
         self.board.heroes.clear()
@@ -7012,6 +7259,16 @@ class Player:
         没有硬性限制的牌退回"血条检测到的第一名英雄"(不知道名字,返回 None);
         有硬性限制就不使用,免得随便拖到别人身上白费。
         """
+        if rule.get("名称") == "简易协作":
+            # The chosen +3 goes only to the carry, not the generic first unit.
+            # The game still chooses the separate +2 recipient at random.
+            hero = ali.CARRY
+            cell = self.board.cell_of(hero)
+            if (cell is None or any(name == hero for name, _ in self.watch_deploy)
+                    or any(name != hero and unit.cell == cell
+                           for name, unit in self.board.heroes.items())):
+                return None, None
+            return hero, wa.cell_center(self.config, *cell)
         spec = rule.get("目标") or {}
         required_tag = effect_required_tag(rule)
         if spec.get("敌方"):
@@ -7020,6 +7277,17 @@ class Player:
                 self.hinted.add("敌方目标")
                 self.talk("锦囊要指定敌方英雄,棋盘状态没有敌方信息,这类牌先留着")
             return None, None
+        if lineups.ali_mode:
+            # The board record is the authoritative position for Ali effects.
+            # Keep the exact effect constraints, but do not re-detect blood bars.
+            hit = self.board.target_cell(spec, hero_priority_order(), required_tag=required_tag)
+            if hit is None:
+                return None, None
+            name, cell = hit
+            if (any(n == name for n, _ in self.watch_deploy)
+                    or any(n != name and h.cell == cell for n, h in self.board.heroes.items())):
+                return None, None
+            return name, wa.cell_center(self.config, *cell)
         left, right, top, bottom = self._field_bar_bounds()
 
         def field_bars(cell: tuple[int, int] | None = None):
@@ -7313,6 +7581,8 @@ class Player:
         cell = self.board.cell_of(hero)
         if cell is None:
             return None
+        if lineups.ali_mode:
+            return self._ali_bounded_hero_drop(frame,hero,cell_point)
         left, right, top, bottom = self._field_bar_bounds()
         bars = [
             bar
@@ -7332,6 +7602,8 @@ class Player:
         self, frame: Frame, point: tuple[float, float] | None = None
     ) -> list[tuple[float, float]]:
         """把装备往哪儿拖:先试指定英雄的席位,再试场上英雄(血条),最后默认落点。"""
+        if lineups.ali_mode:
+            return [point] if point is not None else [wa.cell_center(self.config,*h.cell) for h in self.board.heroes.values()]
         default = wa.drop_center(self.config)
         points = [point] if point is not None else []
         # 血条扫描的上界按商店开没开分开:商店展开时上排是商品卡面,绿/青
@@ -7502,6 +7774,10 @@ class Player:
             if len(hero.equipment) < MAX_EQUIP_SLOTS  # 2026-12-02 删除 seen 检查
         ]
 
+    def _ali_carry_equipment_slot(self):
+        carry=self.board.heroes.get(ali.CARRY) if lineups.ali_mode else None
+        return carry if carry is not None and len(carry.equipment)<MAX_EQUIP_SLOTS else None
+
     def equip_target(
         self, card: dict[str, Any]
     ) -> tuple[str | None, tuple[float, float] | None]:
@@ -7519,6 +7795,11 @@ class Player:
         match = card.get("match") or {}
         if str(match.get("category") or "") != "装备":
             return None, None
+        if lineups.ali_mode:
+            carry = self._ali_carry_equipment_slot()
+            if carry is None or any(key[0]==carry.name for key in self.watch_deploy):
+                return None,None
+            return carry.name,wa.cell_center(self.config,*carry.cell)
         kind = str((match.get("item") or {}).get("equipmentType") or "")
         strategy = wa.equipment_strategy()
         priority = list(
@@ -7622,7 +7903,19 @@ class Player:
         failed = getattr(self, "_equipment_failed_round", {})
         if failed.get(name, -1) == self.rounds:
             return False
-        if hero is not None:
+        if lineups.ali_mode:
+            carry = self._ali_carry_equipment_slot()
+            if (carry is None or hero != carry.name or any(key[0]==hero for key in self.watch_deploy)
+                    or action_regions.card_bounds(card or {}) is None):
+                return False
+            # The body detector tolerates feet outside the seat, but the drag needs
+            # an actual calibrated destination. Use the recorded seat center.
+            target = wa.cell_center(self.config,*carry.cell)
+            if action_regions.board_cell(self.config,target) != frame_guard.from_xywh(
+                    wa.cell_rect(self.config,*carry.cell)):
+                return False
+            targets = [target]
+        elif hero is not None:
             if point is None or any(key[0] == hero for key in self.watch_deploy):
                 return False
             verified = self._equip_point_for_hero(frame, hero, point)
@@ -7640,7 +7933,8 @@ class Player:
             direct = bool((card or {}).get("direct_equip")) and card is not None
             if direct:
                 # 成装/特殊装备（套娃枪等）没有锻造四选一，直接拖到英雄身上。
-                self.use_bench_card(frame, card, name, target)
+                if self.use_bench_card(frame, card, name, target) is False:
+                    return False
                 result = {"recipe": name, "hero": hero, "card": name}
             else:
                 try:
@@ -7733,16 +8027,13 @@ class Player:
                 return True
         return False
 
-    def _sold_from_field(self, bars, bar_near, before_near, before_count) -> bool:
-        """场上出售判据:那条血条没了/总数减少,命中即走,否则 0.2 秒后再看。"""
-        for attempt in range(2):
-            after = Frame(True, read_state=False)
-            remaining = bars(after.view)
-            if not bar_near(after.view) and (
-                before_near or len(remaining) < before_count
-            ):
-                return True
-        return False
+    def _sold_from_field(self, bars, in_cell, previous) -> bool:
+        """仅在拖拽发出后检查一次结果，不用血条选择出售起点。"""
+        before = bars(previous)
+        after = bars(Frame(True, read_state=False).view)
+        return not any(in_cell(point) for point in after) and (
+            any(in_cell(point) for point in before) or len(after) < len(before)
+        )
 
     def sell_bench_card(self, frame: Frame, card: dict[str, Any], name: str) -> None:
         """仅出售目录精确识别的英雄卡：从备战席卡位垂直向下拖到底部。"""
@@ -7902,48 +8193,38 @@ class Player:
         return None
 
     def sell_field_hero(
-        self, frame: Frame, hero: str, cell: tuple[int, int], *, require_visible=False
+        self, frame: Frame, hero: str, cell: tuple[int, int]
     ) -> None:
-        """把已确认属于英雄目录的场上英雄垂直向下拖到出售区。
-
-        带登场/退场词条的非必拿英雄先上阵再卖:登场效果在打出时触发,退场
-        效果在卖出时触发(用户 2026-11-27 的规则)。终点在同一列的视口下沿外。
-
-        **起点不能直接用记录的上阵席位**:单位模型和血条相对格子中心有
-        偏移(实机 2026-11-28 00:28 的大乔:记录 4排3列,血条在 x≈0.31、
-        离格子中心 0.07),从格子中心按下去是空地,拖到出售区只会把英雄
-        退回备战席。这里改从"离这个格子最近的血条"按下去,和校准脚本
-        (`wanxiangqi_calibrate.py` 的 `field_heroes`)一致。
-        """
+        """场上出售从棋盘记录格中心拖出，不重新识别英雄或人数。"""
         if not self._is_catalog_hero(hero):
             message = f"安全拦截:场上出售仅允许英雄目录中的英雄({hero})"
             self.talk(message)
             raise RuntimeError(message)
-        if shop_open(frame) or getattr(frame.view, "_wxq_consumed_frame", False):
-            raise frame_guard.ActionCancelled("场上出售需要商店折叠后的新帧")
-        cell_point = wa.cell_center(self.config, *cell)
+        if getattr(frame.view, "_wxq_consumed_frame", False):
+            raise frame_guard.ActionCancelled("场上出售需要新的有效画面")
         if not self.execute:
             self.talk(f"演练:把场上的英雄 {hero} 垂直向下拖到出售区。")
             return
-
-        # 2026-12-06 修"拖空席位":上一局残留/已经卖掉的棋盘记录会让这里
-        # 去拖一个根本不在场上的英雄（实机第4回合空场反复拖虞姬/沈梦溪）。
-        # 棋盘右上角的"已上阵 N/M"比血条可靠：0 人时直接判定记录过期，
-        # 不发拖拽，避免抓错别的单位。
-        try:
-            deployed = read_deployed_count(frame.view)
-        except Exception:
-            deployed = None
-        if deployed == 0 and hero in self.board.heroes:
-            raise StaleFieldRecord(
-                f"{hero} 不在场上(棋盘显示已上阵 0 人),棋盘记录已过期"
-            )
+        recorded_cell = self.board.cell_of(hero)
+        if recorded_cell is None:
+            raise frame_guard.ActionCancelled(f"{hero} 没有上阵位置记录")
+        cell = recorded_cell
+        point = wa.cell_center(self.config, *cell)
+        source = frame_guard.from_xywh(wa.cell_rect(self.config, *cell))
+        act.drag(
+            frame.rect,
+            point,
+            (point[0], wa.SELL_DROP_Y),
+            f"出售场上英雄 {hero}",
+            execute=True,
+            owner=self.owner,
+            detail=f"按棋盘记录第{cell[0]}排第{cell[1]}列拖到出售区",
+            frame=frame,target_boxes=(source,),board_exit=True,
+        )
 
         left, right, top, bottom = self._field_bar_bounds()
 
         def bars(view: Image.Image) -> list[tuple[float, float]]:
-            # 只扫玩家格子:左边镜像台上的镜(x≈0.21~0.24)不算。
-            # bar_offset 0.10 落在身体/脚边,校准脚本就是这么拖的。
             return board_heroes(
                 view,
                 top_fraction=top,
@@ -7953,65 +8234,7 @@ class Player:
                 right_fraction=right,
             )
 
-        # 离记录席位最近的那条血条就是刚上阵的英雄,但必须落在这**一格**
-        # 的范围里。旧代码找不到时退回格子中心,结果从空地上按下去;而在
-        # 左边镜像台附近,镜像单位的血条还可能比英雄本人的更近--抓错人
-        # 拖到出售区什么也卖不掉(2026-11-28 04:52/04:55)。找不到就报错,
-        # 让上层重截一帧(英雄可能已经退回备战席)。
-        in_cell = [
-            bar for bar in bars(frame.view) if self._bar_in_cell(bar, cell)
-        ]
-        point = self._nearest_bar_point(in_cell, cell_point)
-        if point is None:
-            if require_visible:
-                raise frame_guard.ActionCancelled(f"{hero} 新帧未确认原格子的英雄血条")
-            # 兑底(2026-11-30 用户要求):血条检测不到但英雄确实在这一格
-            # (`seen` 刚被上一阵记录、`refresh_board` 还没跑到),从这一格
-            # 的 rect 中心试探着拖一次。这一格有英雄只是血条颜色被压暗/特效
-            # 挡住了,从 rect 中心拖通常还是能选中本体;上层售出判据是
-            # "血条消失",拖错了也只是失败重试,不会误伤别人。
-            # 2026-12-02 用户要求:场上英雄数据根据上阵历史保存,不要图像识别。
-            # 兑底逻辑不检查 seen,直接根据 board.heroes 判断。
-            if hero in self.board.heroes:
-                x, y, width, height = wa.cell_rect(self.config, *cell)
-                point = (x + width / 2, y + height / 2)
-                self.talk(
-                    f"提示:{hero} 席位附近没检测到血条,从这一格的中心"
-                    "试探着拖一次(拖错了下一次重试)"
-                )
-            else:
-                raise RuntimeError(
-                    f"{hero} 席位附近没有它的血条(可能已不在场上/退回备战席)"
-                )
-        if point != cell_point:
-            # 再对一次其他英雄的席位:如果这条血条离别人记录的格子更近,
-            # 它多半就是别人(模型偏移可能把它推到相邻格),不要动。
-            other = self._bar_belongs_to_other_hero(hero, point, cell_point)
-            if other is not None:
-                raise RuntimeError(
-                    f"{hero} 席位附近最近的血条更像 {other},不拖去出售"
-                )
-        def bar_near(view: Image.Image) -> bool:
-            # 席位横向间距约 0.08、纵向约 0.08:容差要比它小,别把隔壁英雄
-            # 当成"没卖掉"。
-            return any(
-                abs(x - point[0]) <= 0.06 and abs(y - point[1]) <= 0.07
-                for x, y in bars(view)
-            )
-
-        before_count = len(bars(frame.view))
-        before_near = bar_near(frame.view)
-        act.drag(
-            frame.rect,
-            point,
-            (point[0], wa.SELL_DROP_Y),
-            f"出售场上英雄 {hero}",
-            execute=True,
-            owner=self.owner,
-            detail="垂直向下拖到出售区",
-            frame=frame,target_boxes=(action_regions.board_cell(self.config,point),),board_exit=True,
-        )
-        if self._sold_from_field(bars, bar_near, before_near, before_count):
+        if self._sold_from_field(bars, lambda point: self._bar_in_cell(point, cell), frame.view):
             self.talk(f"已出售场上英雄 {hero}(向下拖拽)")
             wa.record_action_result(f"出售场上英雄 {hero}", True, "向下拖到出售区")
 
@@ -8022,33 +8245,15 @@ class Player:
             return
         raise RuntimeError(f"{hero} 向下拖拽后仍在场上(可能禁止售卖)")
 
-    def _attempt_field_sale(self, frame, hero, cell, *, trigger=False, require_visible=False):
+    def _attempt_field_sale(self, frame, hero, cell, *, trigger=False):
         """True means end this frame, even if the action was rejected."""
         key = f"卖场上{hero}"
         if self._blocked(key):
             return False
         if getattr(frame.view, "_wxq_consumed_frame", False):
             return True
-        if shop_open(frame):
-            if require_visible:
-                return True
-            attempt = (self.rounds, hero)
-            if attempt in self._field_sale_close_attempts:
-                return False
-            self._field_sale_close_attempts.add(attempt)
-            sent = self.collapse_shop(frame)
-            if sent or getattr(frame.view, "_wxq_consumed_frame", False):
-                self._field_sale_after_close = _FieldSaleAfterClose(
-                    hero, cell, self.rounds, frame.state, frame.captured_at,
-                    time.monotonic() + 4.0, trigger,
-                )
-            return True
         try:
-            # 收店后跨帧操作必须重新核验目标，普通出售保留三参数接口。
-            if require_visible:
-                self.sell_field_hero(frame, hero, cell, require_visible=True)
-            else:
-                self.sell_field_hero(frame, hero, cell)
+            self.sell_field_hero(frame, hero, cell)
         except StaleFieldRecord as exc:
             if trigger:
                 self._finish_pending_sale(hero)
@@ -8081,31 +8286,6 @@ class Player:
             self.talk(f"棋盘:{hero} 已出售")
             if trigger:
                 self._finish_pending_sale(hero)
-        return True
-
-    def _continue_field_sale(self, frame):
-        pending = self._field_sale_after_close
-        if pending is None:
-            return False
-        if (self.rounds != pending.round or frame.state != pending.phase
-                or self.board.cell_of(pending.hero) != pending.cell
-                or (pending.trigger and pending.hero not in self.pending_sales)):
-            self._field_sale_after_close = None
-            return False
-        if time.monotonic() >= pending.deadline:
-            self._field_sale_after_close = None
-            self._block(f"卖场上{pending.hero}", 15.0)
-            self.talk(f"场上出售暂缓:{pending.hero} 收店后未确认折叠")
-            return False
-        if (frame.captured_at <= pending.close_frame_at
-                or getattr(frame.view, "_wxq_consumed_frame", False)
-                or shop_open(frame)):
-            return True
-        if self.execute and getattr(frame, "rule_shop_open", None) is not False:
-            return True  # Unknown/transition frames are not proof of a folded shop.
-        self._field_sale_after_close = None
-        self._attempt_field_sale(frame, pending.hero, pending.cell,
-                                 trigger=pending.trigger, require_visible=True)
         return True
 
     def _finish_pending_sale(self, hero: str) -> None:
@@ -8163,6 +8343,9 @@ class Player:
         if raw is None:
             return None
         effective = min(raw, ceiling[1]) if ceiling else raw
+        refresh = self._ali_refresh_balance
+        if refresh is not None and self.refresh_pending and refresh[0]==self.rounds:
+            effective = min(effective,refresh[1])
         for item in self.pending_buys:
             if item.get("fast") and item.get("round") == self.rounds:
                 before, price = item.get("energy"), item.get("price")
@@ -8171,12 +8354,33 @@ class Player:
         return effective
 
     def _reserve_confirmed_buy(self, pending, raw):
+        self._note_ali_purchase(pending)
         before, price = pending.get("energy"), pending.get("price")
         if (pending.get("round") != self.rounds or before is None or price is None):
             return
         balance = max(0, int(before) - int(price))
         if raw is None or raw > balance:
             self._fast_energy_ceiling = (self.rounds, balance)
+
+    def _note_ali_purchase(self, pending):
+        if not lineups.ali_mode:
+            return
+        hero = ali.name(pending.get("name"))
+        if hero == ali.OPENER:
+            self._ali_opener_bought = True
+        stamp = pending.get("started_at")
+        if stamp is not None:
+            purchases = self._ali_stage_purchases(4).get(hero)
+            if purchases is not None and stamp not in purchases:
+                purchases.add(stamp)
+                self.talk(f"阿离：本局已确认购买{hero} {len(purchases)}/{ali.SHOP_GOAL_COPIES} 张")
+        if hero != ali.COINER:
+            return
+        stamp = pending.get("started_at")
+        if stamp is None or stamp in self._ali_counted_purchases:
+            return
+        self._ali_counted_purchases.add(stamp)
+        self.talk(f"阿离：本局已购买李元芳 {len(self._ali_counted_purchases)}/4 张")
 
     def buy(
         self,
@@ -8199,9 +8403,14 @@ class Player:
         一次（第二击），两次都没买到才放弃或锁店。
         """
         label = str(name or f"牌位{slot}")
+        if lineups.ali_mode and not self._ali_shop_allowed(label,getattr(frame,"_buy_bench_cards",())):
+            return False
         point = None if self.execute else self.shop_slot_points.get(int(slot))
+        pair_token = getattr(frame,"_ali_buy_pair_token",None)
         if self._blocked(f"购买{label}") or any(
-            pending.get("slot") == int(slot) or pending.get("fast")
+            pending.get("slot") == int(slot) or (pending.get("fast") and
+            not getattr(frame,"_ali_direct_shop",False)
+            and (pair_token is None or pending.get("pair_token") is not pair_token))
             for pending in self.pending_buys
         ):
             return False
@@ -8256,6 +8465,8 @@ class Player:
             return False
         if not self.execute:
             return True
+        if lineups.ali_mode:
+            self._ali_claim_shop_purchase(label)
         now = time.time()
         self.pending_buys.append(
             {
@@ -8268,9 +8479,14 @@ class Player:
                 "started_at": now,
                 "round": self.rounds,
                 "fast": fast,
+                "pair_token": pair_token,
                 "shop_signature": shop_signature,
                 "bench_before": (
-                    self._exact_bench_count(frame._buy_bench_cards, label)
+                    (self._ali_hero_copies(frame._buy_bench_cards,label) if pair_token is not None
+                     else self._exact_bench_count(frame._buy_bench_cards,label)) + sum(
+                        1 for order in self.pending_buys if pair_token is not None
+                        and order.get("pair_token") is pair_token
+                        and ali.name(order["name"]) == ali.name(label))
                     if hasattr(frame,"_buy_bench_cards") else None
                 ),
             }
@@ -8321,10 +8537,13 @@ class Player:
         for pending in list(self.pending_buys):
             name = str(pending["name"])
             before = pending.get("bench_before")
-            if before is not None and self._exact_bench_count(cards,name) > before:
+            exact_count = (self._ali_hero_copies if pending.get("pair_token") is not None
+                           else self._exact_bench_count)
+            if before is not None and exact_count(cards,name) > before:
                 # A new exact actionable card already materialized: no fixed
                 # wait, no reread of energy, no extra frame or repeat click.
                 self.pending_buys.remove(pending)
+                self._note_ali_purchase(pending)
                 if pending.get("fast"):
                     self._reserve_confirmed_buy(pending, frame_energy(frame, self.config) if frame else None)
                 self._block(f"购买{name}", 3.0)
@@ -8373,8 +8592,18 @@ class Player:
                 and energy_after is not None
                 and int(energy_after) <= expected  # 已扣到位(扣完或过充)
             )
+            if pending.get("pair_token") is not None:
+                # A single debit or global name disappearance cannot confirm
+                # two purchases (especially two copies of the same hero).
+                slot_row = next((r for r in (heroes or ()) if r.get("slot") == pending["slot"]),None)
+                left_shop = bool(slot_row and (
+                    slot_row.get("state") in {"sold","empty"} or
+                    (slot_row.get("match_name") and ali.name(slot_row.get("match_name")) != ali.name(name)
+                     and float(slot_row.get("score") or 0) >= .72)))
+                on_bench = charged_ok = False
             if on_bench or left_shop or charged_ok:
                 self.pending_buys.remove(pending)
+                self._note_ali_purchase(pending)
                 if pending.get("fast"):
                     self._reserve_confirmed_buy(pending, energy_after)
                 self._block(f"购买{name}", 3.0)
@@ -8416,11 +8645,13 @@ class Player:
                         wa.record_action_result(f"购买 {name}", True, "已生效")
                 continue
             timed_out = now - float(pending["started_at"]) > 8.0
-            if (shop_names is None or pending.get("fast")) and not timed_out:
-                continue  # A fast purchase remains reserved until confirmed or timed out.
+            capped = lineups.ali_mode and ali.name(name) in ali.SHOP_CAPS
+            if (shop_names is None or pending.get("fast") or lineups.ali_mode) and not timed_out:
+                continue  # capped orders are not blindly sent again
             if (
                 int(pending["attempts"]) < 2
                 and not pending.get("fast")
+                and not capped
                 and not timed_out
                 and frame is not None
                 and not acted
@@ -8559,7 +8790,7 @@ class Player:
             if not self.click(
                 frame,
                 wa.shop_lock_center(self.config),
-                "锁定商店(能量不够,下回合再买)",
+                "锁定商店",
                 verify=False,
             ):
                 return False
@@ -8571,20 +8802,21 @@ class Player:
             return True
         return False
 
-    def unlock_shop(self, frame: Frame) -> None:
+    def unlock_shop(self, frame: Frame) -> bool:
         """解开我们自己锁的商店(要留的牌已经买到了、或者不在商店里了)。"""
         if not self.click(
             frame,
             wa.shop_lock_center(self.config),
-            "解锁商店(要留的牌已经不在商店)",
+            "解锁商店",
             verify=False,
         ):
-            return
+            return False
         self.lock_round = None
         self.hold_target = None
         self.shop_locked = False
         self.board.shop_locked = False
         self.board.save(BOARD_STATE_PATH, self.rounds)
+        return True
 
     def note_shop_state(self, frame: Frame) -> None:
         """读剩余能量、商店锁定、商店展开/折叠;有变化就写进棋盘状态并报一行。"""
@@ -8645,6 +8877,18 @@ class Player:
         self._shop_toggle_pending = None
         return False
 
+    def _ali_wait_shop_open(self, frame, opened):
+        """One successful toggle per folded episode; the next fresh open frame releases it."""
+        pending = self._shop_toggle_pending
+        if pending is None or pending[0] is not True:
+            return False
+        if frame.captured_at <= pending[1] or opened is not True:
+            return True  # No timer-based re-click on an unconfirmed opening.
+        self._shop_toggle_pending = self._shop_toggle_confirmed_at = None
+        self.expand_wait_until = 0.0
+        self.expand_tries = 0
+        return False
+
     def _note_shop_toggle(self, frame: Frame, want: bool) -> None:
         self._shop_toggle_pending = (want, frame.captured_at, time.monotonic())
         self._shop_toggle_confirmed_at = None
@@ -8667,9 +8911,13 @@ class Player:
         if self._shop_ready_round == self.rounds:
             return False
         opened = shop_open(frame)
-        self._release_shop_toggle(frame, opened)
-        if self._shop_toggle_inflight(frame, opened):
-            return True
+        if lineups.ali_mode:
+            if self._ali_wait_shop_open(frame, opened):
+                return True
+        else:
+            self._release_shop_toggle(frame, opened)
+            if self._shop_toggle_inflight(frame, opened):
+                return True
         if opened:
             return False
         if frame.captured_at < self.expand_wait_until:
@@ -8701,33 +8949,20 @@ class Player:
         self.expand_wait_until = time.time() + SHOP_EXPAND_WAIT_SECONDS
         return True
 
-    def collapse_shop(self, frame: Frame) -> bool:
-        """商店展开了就按空格键收起。
-
-        读场上信息前调用:商店展开会遮挡战场,读不准场上英雄/血条。
-        返回 True = 刚点过收起(下一帧应等它折叠完再读场)。
-        """
-        opened = shop_open(frame)
-        self._release_shop_toggle(frame, opened)
-        if self._shop_toggle_inflight(frame, opened):
-            return False  # observation only; don't increment caller's click retry count
-        if not opened:
-            return False
-        if frame.captured_at < self.collapse_wait_until:
-            return True
-        self.talk("策略:收起商店(读场上信息前)")
-        if not self.key(frame, "toggle_shop", "收起商店", verify=False):
-            return False
-        self._note_shop_toggle(frame, False)
-        self.collapse_wait_until = frame.captured_at + 0.35
-        return True
-
     def shop_state(self, frame: Frame) -> str:
         """商店展开/折叠作为一个状态分量返回('展开'/'折叠')。
 
         备战/战斗中都记录它:备战时商店展开会遮挡战场,战斗时通常折叠。
         """
         return "展开" if shop_open(frame) else "折叠"
+
+    def safe_selection_step(self, frame: Frame) -> bool:
+        """Recover from a bad frame or canceled choice without leaving the match loop."""
+        try:
+            return self.selection_step(frame)
+        except (RuntimeError, ValueError, KeyError, OSError) as exc:
+            self.talk(f"锦囊选择暂未确认：{exc}，下一帧重识别")
+            return True
 
     def selection_step(self, frame: Frame) -> bool:
         """备战画面上压着的锦囊选择框:按优先度点一张,点了返回 True。
@@ -8778,9 +9013,29 @@ class Player:
         # 没有刷新按钮才确认效果牌选择;有的话推翻判断,是商店,不点卡牌。
         if _shop_refresh_text_visible(frame.view):
             return False
-        listing = "、".join(choice_label(option) for option in options)
+        bounded = [option for option in options if action_regions.card_bounds(option) is not None]
+        if not bounded:
+            known_page = bool(selection_kind or frame.state == scene_bridge.SELECTION)
+            readings = "、".join(f"{option.get('text', '?')}→{choice_label(option)}"
+                                   for option in options)
+            key = f"锦囊候选缺边界:{self.rounds}:{readings}"
+            if key not in self.hinted:
+                self.hinted.add(key)
+                self.talk(f"锦囊候选未确认（缺单卡边界）：{readings}")
+                if self.execute:
+                    try:
+                        wa.save_new_screen(frame.view, "锦囊候选缺边界")
+                    except OSError as exc:
+                        self.talk(f"锦囊诊断图保存失败：{exc}")
+            # Unknown pages must not be promoted from OCR readings alone.
+            return known_page
+        if not selection_kind and not frame.state == scene_bridge.SELECTION:
+            distinct_boxes = {action_regions.card_bounds(option) for option in bounded}
+            if len(distinct_boxes) < 2 and not wa.effect_dialog_title_visible(frame.view):
+                return False
+        listing = "、".join(choice_label(option) for option in bounded)
         choice, reason = wa.choose_selection(
-            options,
+            bounded,
             wa.hero_priority(self.config),
             wa.effect_priority(self.config),
             None,
@@ -8792,10 +9047,16 @@ class Player:
         kind_text = f"{selection_kind}选择" if selection_kind else "类型未知"
         self.talk(f"锦囊选择框({kind_text}):候选 {listing} → {label}({reason})")
         wa.set_action_context(f"第{max(1, self.rounds)}回合 锦囊选择")
-        act.select_effect_option(
-            frame, choice, self.config, execute=self.execute, owner=self.owner,
-            detail=f"{label}({reason})",
-        )
+        try:
+            clicked = act.select_effect_option(
+                frame, choice, self.config, execute=self.execute, owner=self.owner,
+                detail=f"{label}({reason})",
+            )
+        except frame_guard.ActionCancelled as exc:
+            self.talk(f"锦囊选择取消：{exc}，下一帧重识别")
+            return True
+        if clicked is False:
+            return True
         self._block("锦囊选择框", HERO_CHOICE_BLOCK_SECONDS)
         return True
 
@@ -8804,6 +9065,7 @@ class Player:
         if getattr(self, "_waiting_battle", False) or not (
             getattr(frame, "visual_vote", {}).get("board_context", {}).get("confirmed")
             or getattr(frame, "visual_vote", {}).get("prep_controls_verified")
+            or (lineups.ali_mode and scene_bridge.ali_prep_action_phase(frame))
         ):
             return False
         must, extras = set(must_heroes()), extra_heroes()
@@ -8843,8 +9105,61 @@ class Player:
                 return True
         return False
 
+    def _settle_ali_deploy(self,frame,cards=None):
+        if not self.watch_deploy or frame.state != STATE_PREP:
+            return
+        if cards is None:
+            cards = _bench_cards_from_pipeline(frame)
+        current = getattr(frame,"capture_stamp",None)
+        for key,(_bars,started,old,_bench,_old_pop) in list(self.watch_deploy.items()):
+            hero,cell=key
+            source_stamp,before=self._ali_deploy_source.get(key,(None,1))
+            if (source_stamp is not None and (current is None or current <= source_stamp)
+                    or getattr(frame.view,"_wxq_consumed_frame",False)):
+                continue
+            elapsed=time.time()-started
+            clear=cards is not None and all(
+                not c.get("target_stale") and (_name(c) or c.get("geometry_kind")=="secret")
+                for c in cards)
+            current_cards = getattr(frame, "_board_bench_cards", cards)
+            # A confirmed geometry count shrinking by one also proves the
+            # source left even if other titles are obscured by the animation.
+            # A recognition dropout without a geometry change is not proof.
+            geometry_drop = (_bench is not None and current_cards is not None
+                             and len(current_cards) == len(_bench)-1)
+            confirmed=(clear or geometry_drop) and cards is not None and (
+                self._ali_hero_copies(cards,hero)==before-1)
+            if not confirmed and elapsed < 2.5:
+                timing.note_wait(f"等待上阵后备战席确认：{hero}")
+                continue
+            del self.watch_deploy[key]
+            self._ali_deploy_source.pop(key,None)
+            if getattr(self,"_priority_pending",None)==hero:
+                self._priority_pending = None
+            if confirmed:
+                if ali.name(hero)==ali.COINER and old is None:
+                    self._ali_note_yuanfang_used(started,"上阵确认")
+                frame_guard.note_deploy_outcome(hero,True)
+                self.talk(f"棋盘确认上阵:{hero} 第{cell[0]}排第{cell[1]}列")
+                wa.record_action_result(f"上阵 {hero}",True,"拖拽后新帧同名备战牌少一张")
+            else:
+                # Don't repeatedly drag when the game refused to place a unit.
+                if old is None:
+                    self.board.remove(hero)
+                if cards is not None and self._ali_hero_copies(cards, hero) >= before:
+                    self._advance_deploy_position(hero, cell)
+                    self.talk(f"上阵未确认:{hero}；牌仍在备战席，尝试下一个候选格")
+                else:
+                    self.deploy_position_skipped_rounds.add((self.rounds,hero))
+                    self.talk(f"上阵未确认:{hero}；备战席未读清，本回合不重复拖")
+                wa.record_action_result(f"上阵 {hero}",False,"新帧未确认同名备战牌减少")
+            self.board.save(BOARD_STATE_PATH,self.rounds)
+
     def _settle_deploy_watch(self, frame, population, *, fast=False):
-        """Only population growth confirms deployment; bench movement alone does not."""
+        """Ali confirms the hand slot on a fresh frame; other modes retain their checks."""
+        if lineups.ali_mode:
+            self._settle_ali_deploy(frame)
+            return
         if self.watch_deploy:
             now_ts = time.time()
             # Reuse this frame; do not read the bench to confirm a drag.
@@ -9015,6 +9330,1719 @@ class Player:
         log_timing(f"耗时[上阵快通道识别（不含拖拽）]:{time.perf_counter()-started:.3f}秒")
         return self._fill_open_seat(frame, exact, bench_snapshot=tuple(_name(c) for c in cards))
 
+    def _ali_board(self):
+        return [
+            {"name": hero.name, "cell": list(hero.cell),
+             "awakened": hero.awaken == 4 if hero.awaken else None,
+             "equipment_count": len(hero.equipment)}
+            for hero in self.board.heroes.values()
+        ]
+
+    def _ali_coin_notice(self, frame, observed, cards):
+        """Live read-only reminder: a missing identity is not a missing hero."""
+        coins = tuple(dict.fromkeys(ali.name(_name(card)) for card in cards
+                                   if card.get("catalog_exact") and ali.name(_name(card)) in ali.COINS))
+        if not observed.bench_readable:
+            coins = ()
+        if not coins and getattr(frame, "state", None) == STATE_PREP and isinstance(frame.view, Image.Image):
+            now = time.monotonic()
+            if now < getattr(self, "_ali_coin_title_next", 0.0):
+                return
+            self._ali_coin_title_next = now + 1.5
+            coins = ali_observation.visible_coin_names(frame.view, wa.read_visible_texts)
+        if not coins:
+            self._ali_coin_notice_key = None
+            return
+        names = {ali.name(h.name) for h in self.board.heroes.values()}
+        reasons = []
+        if ali.ENGINE not in names:
+            reasons.append("女帝未确认上场")
+        proof = getattr(frame, "ali_coin_evidence", None)
+        stamp = getattr(frame, "capture_stamp", None)
+        current = stamp is not None and isinstance(proof, dict) and proof.get("capture_stamp") == stamp
+        if not current or proof.get("umbrella") != "bound_carry":
+            reasons.append("枫叶伞绑定未核实")
+        if not current or ali.name(proof.get("yuanfang_target")) != ali.ENGINE:
+            reasons.append("元芳联动女帝未核实")
+        if not current or proof.get("carry_unique_max_equipment") is not True:
+            reasons.append("公孙离装备数独占最高未核实")
+        if all(c == "破损古币" for c in coins) and (
+                not current or proof.get("broken_coin_verified") is not True):
+            reasons.append("破损古币适用条件未核实")
+        reason = "暂缓：" + "、".join(reasons) if reasons else "先手动给女帝一枚，核对公孙离是否涨级"
+        key = (self.rounds, coins, reason)
+        if key != getattr(self, "_ali_coin_notice_key", None):
+            self._ali_coin_notice_key = key
+            self.talk(f"阿离古币：{'、'.join(coins)} → {ali.ENGINE}（不是直接给公孙离）；{reason}")
+
+    def _ali_use_coin_on_empress(self, frame, cards, readable):
+        """Spend expiring coins on the Empress, or Yuanfang if she's not on the board."""
+        if not self.execute or getattr(frame,"state",None)!=STATE_PREP or not readable:
+            return False
+        stamp=getattr(frame,"capture_stamp",None)
+        if stamp is None:
+            return False
+        coins={name:[] for name in ali.COINS}
+        for card in cards:
+            name=ali.name(_display_name(card))
+            if (name in coins and card.get("catalog_exact") and not card.get("target_stale")
+                    and _category(card)=="效果牌" and action_regions.card_bounds(card) is not None):
+                coins[name].append(card)
+        pending=self._ali_coin_pending
+        if pending is not None:
+            name,before,old_stamp,started,round_no=pending
+            if round_no!=self.rounds:
+                self._ali_coin_pending=None
+            elif (stamp>old_stamp and len(coins[name])==before-1
+                  and self._ali_ready_bench_clear(frame,cards)):
+                self._ali_coin_pending=None
+                wa.record_action_result(f"使用 {name}",True,"下一帧同名古币少一张")
+            elif time.monotonic()-started>=2.5:
+                self._ali_coin_pending=None
+                self._block(f"阿离投币{name}",4.0)
+                self.talk(f"阿离：{name}未确认消耗，暂不重复拖")
+            else:
+                return False  # unrelated prep actions can still run
+        if not any(coins.values()) or self.watch_deploy:
+            return False
+        if any(t.get("名称")=="多彩古币" for t in self.board.talents):
+            return False  # game restricts these coins to non-Heluo heroes
+        heroes={ali.name(h.name):h for h in self.board.heroes.values()}
+        target=heroes.get(ali.ENGINE) or heroes.get(ali.COINER)
+        if target is None:
+            return False
+        name=next((n for n in ("精致古币","古币","破损古币") if coins[n]
+                   and not self._blocked(f"阿离投币{n}")),None)
+        if name is None:
+            return False
+        row,col=target.cell
+        point=wa.cell_center(self.config,row,col)
+        if self.use_bench_card(frame,coins[name][0],name,point):
+            self._ali_coin_pending=(name,len(coins[name]),stamp,time.monotonic(),self.rounds)
+            self.talk(f"阿离：{name} → {target.name}（记录位置第{row}排第{col}列）")
+            return True
+        return False
+
+    def _ali_confirmation(self, tier):
+        """仅采纳本次启动后、当前回合和等级下新写入的一次性确认。"""
+        path = getattr(self, "ali_confirm_path", None)
+        if not path:
+            return {}
+        try:
+            stamp = path.stat().st_mtime_ns
+            if stamp <= self.ali_confirm_after or not 0 <= time.time_ns() - stamp <= 15_000_000_000:
+                return {}
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if path.stat().st_mtime_ns != stamp:
+                return {}
+        except (OSError, ValueError):
+            return {}
+        if (not isinstance(data, dict) or not ali.known_int(data.get("round"))
+                or not ali.known_int(data.get("tier")) or data["round"] != self.rounds
+                or data["tier"] != tier):
+            return {}
+        return dict(data, stamp=stamp)
+
+    def _ali_note_yuanfang_used(self, stamp, method):
+        if not lineups.ali_mode or not self.execute or stamp in self._ali_yuanfang_used:
+            return
+        self._ali_yuanfang_used.add(stamp)
+        count = len(self._ali_yuanfang_used)
+        self.talk(f"阿离：李元芳已用 {count}/4 张（{method}）")
+        wa.record_action_result("使用 李元芳",True,f"{method}，本局累计 {count} 张")
+
+    @staticmethod
+    def _ali_seen_hero(card):
+        if (card.get("catalog_exact") and not card.get("special_card")
+                and not card.get("target_stale") and action_regions.card_bounds(card) is not None):
+            return ali.name(_hero_name(card)) if _hero_name(card) else None
+        return None
+
+    def _ali_hero_copies(self, cards, name):
+        return sum(self._ali_seen_hero(c) == ali.name(name) for c in cards)
+
+    def _ali_shop_cap(self, hero):
+        if hero == ali.CARRY:
+            return None  # 四张是升五级的统计门槛，不是公孙离的购买上限
+        cap = ali.SHOP_CAPS.get(hero)
+        return (ali.SHOP_GOAL_COPIES if cap is None and hero in ali.SHOP_LEVEL_GOALS.get(self.level, ())
+                else cap)
+
+    def _ali_shop_allowed(self, raw, cards=()):
+        hero=ali.name(raw)
+        cap=self._ali_shop_cap(hero)
+        if cap is None:
+            return True
+        confirmed = self._ali_stage_purchases(self.level).get(hero, ())
+        if not self._ali_count_known or max(self._ali_shop_claims.get(hero,0),len(confirmed))>=cap:
+            return False
+        if hero == ali.OPENER and (self._ali_opener_bought or hero in self.board.heroes
+                                    or self._ali_hero_copies(cards, hero)):
+            return False
+        return hero != ali.COINER or len(self._ali_counted_purchases) < cap
+
+    def _ali_claim_shop_purchase(self, raw):
+        hero=ali.name(raw)
+        if self.execute and hero != ali.CARRY and (hero in ali.SHOP_CAPS or hero in ali.SHOP_LEVEL_GOALS[4]):
+            confirmed = self._ali_stage_purchases(self.level).get(hero, ())
+            used=max(self._ali_shop_claims.get(hero,0),len(confirmed))+1
+            self._ali_shop_claims[hero]=used
+            cap=self._ali_shop_cap(hero)
+            if cap is not None:
+                self.talk(f"阿离商店限购：{hero} 已占用 {used}/{cap} 张")
+
+    def _ali_pick_shop(self, rows, energy, *, cards=(), returned=False, priority=None):
+        def bounded(row):
+            return (frame_guard.xyxy(row.get("bbox_xyxy_norm")) is not None and
+                    frame_guard.xyxy(row.get("title_bbox_xyxy_norm")) is not None) if returned else (
+                    action_regions.card_bounds(row) is not None)
+        return ali.must_buy_offer([r for r in rows if bounded(r)],must_heroes() if priority is None else priority,energy,
+                                  lambda n:self._ali_shop_allowed(n,cards),returned=returned)
+
+    def _ali_yuanfang_closed(self, cards=()):
+        return (not getattr(self,"_ali_count_known",False)
+                or len(self._ali_counted_purchases) >= 4
+                or len(self._ali_yuanfang_used) + self._exact_bench_count(cards,ali.COINER) >= 4)
+
+    def _ali_follow_confirmed_fusion(self, frame, cards):
+        pending = self._ali_fusion_pending
+        if pending is None:
+            return False
+        round_no, stamp, before, started = pending
+        if self.rounds != round_no or time.monotonic()-started > 3.0:
+            self._ali_fusion_pending = None
+            return False
+        if getattr(frame,"capture_stamp",stamp) <= stamp:
+            return True
+        if (all(_name(c) and not c.get("target_stale") for c in cards)
+                and self._exact_bench_count(cards,ali.COINER) == before-1
+                and ali.COINER in self.board.heroes):
+            self._ali_note_yuanfang_used(stamp,"合成确认")
+            self._ali_fusion_pending = None
+            return False
+        return True
+
+    def _ali_stage_purchases(self, level):
+        if level == 2:
+            return self._ali_two_book_purchases
+        if level == 3:
+            return self._ali_three_book_purchases
+        if level == 4:
+            return {ali.CARRY:self._ali_carry_purchases,
+                    **self._ali_two_book_purchases, **self._ali_three_book_purchases}
+        return {}
+
+    def _ali_book_goal_met(self, level):
+        if level == 1:
+            return len(self._ali_counted_purchases) >= ali.SHOP_GOAL_COPIES
+        needed = ali.SHOP_GOAL_HEROES.get(level)
+        return needed is not None and sum(
+            len(confirmed) >= ali.SHOP_GOAL_COPIES
+            for confirmed in self._ali_stage_purchases(level).values()
+        ) >= needed
+
+    def _ali_upgrade_due(self, level):
+        # 五级仍可搜牌；升级按钮确实可用且余额足够时，优先升六级。
+        return level == 5 or self._ali_book_goal_met(level)
+
+    def _ali_four_card_progression(self, frame, observed, cards, *, upgrade_only=False):
+        """Live upgrade path uses confirmed purchases; legacy replay remains callable."""
+        from wanxiangqi.ali_battle_reward import AfterBattle, shop_row
+
+        if self.fixed_level or (not upgrade_only and len(self._ali_yuanfang_used) < 4):
+            return None
+        if upgrade_only and not self._ali_upgrade_due(self.level) and self._ali_upgrade_sent is None:
+            return None
+        if getattr(frame,"state",None) != STATE_PREP:
+            return False
+        scene = Scene(frame.round,frame.state,frame.screen,frame.rule,frame.visual_vote)
+        if not _ali_battlefield_board(scene):
+            return False
+        level_hint = 2 if 2 in (observed.level,self.level) else (observed.level or self.level)
+        read_shop = not upgrade_only and (level_hint == 2 or getattr(observed,"shop_open",False))
+        if upgrade_only and isinstance(observed,BoardFrameData):
+            # These fields already belong to this frame; never request a new full snapshot.
+            data = {"upgrade":observed.upgrade}
+            level, energy = observed.level, observed.energy
+        else:
+            data = self.ali_battlefield_reader(frame.view,scene,include_shop=read_shop)
+            if data["state"].get("phase") == STATE_BATTLE:
+                return False
+            level, energy = data.get("level") or observed.level, data.get("energy")
+        stamp = frame.capture_stamp
+        if self._ali_upgrade_sent is not None:
+            previous, sent_at = self._ali_upgrade_sent
+            if stamp <= sent_at or level is None or level <= previous:
+                timing.note_wait("升级待后续画面确认；其他备战动作可继续")
+                return None
+            if self.execute:
+                wa.record_action_result("升级",True,f"棋手等级 {previous} → {level}")
+            self._ali_upgrade_sent = None
+        if (level == 1 and not upgrade_only) or (upgrade_only and self._ali_upgrade_due(level)):
+            if upgrade_only:
+                energy = self._limit_purchase_energy(energy)
+            item = data.get("upgrade") or {}
+            cost = item.get("cost_energy")
+            box = frame_guard.xyxy(item.get("bbox_xyxy_norm"))
+            if (item.get("kind") != "visible" or item.get("sufficient_energy") is not True
+                    or type(cost) is not int or type(energy) is not int or not 0 < cost <= energy or not box):
+                return False
+            if self.click(frame,action_regions.target_center(box),"升级",target_bbox=box):
+                self._ali_upgrade_sent = (level,stamp)
+                if upgrade_only and self.execute:
+                    self._fast_energy_ceiling = (self.rounds, energy-cost)
+                if level in ali.SHOP_LEVEL_GOALS:
+                    done = "、".join("武则天" if hero == ali.ENGINE else hero
+                                     for hero,confirmed in self._ali_stage_purchases(level).items()
+                                     if len(confirmed) >= ali.SHOP_GOAL_COPIES)
+                    reason = f"已确认{done}满四张"
+                elif level == 5:
+                    reason = "五级已可升级"
+                else:
+                    reason = "已确认买到四张李元芳" if upgrade_only else "已用满四张李元芳"
+                self.talk(f"阿离：{reason}，点击升到 {level+1} 级（{cost} 能量）")
+                return True
+            return False
+        if upgrade_only:
+            if level is not None:
+                self.level = level
+            return None
+        if level != 2:
+            return None if level is not None else False
+        if not read_shop:
+            self.level=2
+            return None  # let ordinary actions continue on this frame
+        targets = (ali.ENGINE,ali.CARRY,ali.TANK)
+        shop = data["shop"]
+        buy = self._ali_core_buy
+        if buy is not None:
+            raw, before, sent_at = buy
+            if stamp <= sent_at or self._ali_hero_copies(cards,raw) <= before:
+                timing.note_wait(f"购买 {raw} 待备战席确认；其他牌可继续")
+                return None
+            self._ali_core_buy = None
+            if self.execute:
+                self._note_ali_purchase({"name":raw,"started_at":sent_at})
+                wa.record_action_result(f"购买 {raw}",True,"二级找牌，备战席同名牌增加")
+        task = self._ali_core_search
+        if task is not None and task.stage == "refresh_wait":
+            if not task.refresh_confirmed(shop,stamp):
+                return False
+            if self.execute:
+                wa.record_action_result("刷新商店",True,"阿离二级找牌：免费次数减少，商店已换牌")
+        owned = {ali.name(n) for n in self.board.heroes}
+        owned.update(n for c in cards if (n:=self._ali_seen_hero(c)))
+        missing = [name for name in targets if name not in owned and self._ali_shop_allowed(name,cards)]
+        if shop["state"] == "closed":
+            return self.expand_shop(frame) if missing else None
+        if shop["state"] != "open":
+            return False
+        slots = shop.get("slots") or ()
+        offer = self._ali_pick_shop([r for r in slots if ali.name(r.get("name")) != ali.COINER],
+                                    energy,cards=cards,returned=True)
+        if offer is not None:
+            raw=offer["name"]
+            if self._ali_click_returned_shop_card(frame,offer,raw):
+                self._ali_core_buy = (raw,self._ali_hero_copies(cards,raw),stamp)
+                return True
+            return False
+        if not missing or any(ali.name(r.get("name")) in missing for r in slots):
+            return None  # never reroll an already-visible target
+        row, ref = shop_row(shop), shop.get("refresh") or {}
+        remaining = ref.get("remaining")
+        box = frame_guard.xyxy(ref.get("bbox_xyxy_norm"))
+        if (not row or shop.get("locked") is not False or ref.get("kind") != "free"
+                or ref.get("cost_energy") != 0 or type(remaining) is not int or remaining <= 0 or box is None):
+            return None
+        if task is not None and task.stage == "end":
+            return None  # no retry when a previously sent reroll couldn't be confirmed
+        if self.click(frame,action_regions.target_center(box),"刷新商店",target_bbox=box):
+            if task is None:
+                task = self._ali_core_search = AfterBattle(self.rounds,stamp,stage="shop")
+            task.refresh_sent(remaining,row,stamp)
+            return True
+        return False
+
+    def _ali_targetless_specials(self,frame,cards, *, allow_ocr=True):
+        """Only exact manifest-backed 翩跹舞步 hand cards, never the gray skill icon."""
+        expected={"92001","92002","92003","92004","92010"}
+        found=[]
+        read={}
+        candidates={}
+        for i,c in enumerate(cards):
+            box=action_regions.card_bounds(c)
+            if (box is None or c.get("disabled") or c.get("target_stale")
+                    or c.get("geometry_kind")=="secret"):
+                continue
+            raw=str(c.get("text") or "").strip()
+            identity=str((c.get("special_card") or {}).get("name") or raw).strip()
+            item=special_card_exact(identity,"bench") if identity else None
+            if (item and item.get("player_id")=="player-ali" and item.get("raw_id") in expected
+                    and item.get("use_target_mode")=="none"):
+                found.append((item,c))
+                continue
+            if c.get("catalog_exact") or not allow_ocr or not isinstance(frame.view,Image.Image):
+                continue
+            x,y,X,Y=box
+            w,h=frame.view.size
+            # Gold card has a dark title; the default bench name reader
+            # optimizes for white lettering and can miss it entirely.
+            patch=frame.view.crop((round(x*w),round((y+.78*(Y-y))*h),round(X*w),round(Y*h))).convert("RGB")
+            if min(patch.size)<9:
+                continue
+            a=np.asarray(patch,dtype=np.int16)
+            red,green,blue=a.transpose(2,0,1)
+            gold=(red>=150)&(green>=100)&(red-blue>=32)&(green-blue>=17)
+            if float(gold.mean())<.23:
+                continue
+            key=f"ali_special_{i}"
+            candidates[key]=c
+            read[key]=patch.resize((patch.width*3,patch.height*3))
+        if read:
+            try:
+                observed=wa.read_visible_texts(read,cjk_only=False,dedupe=True)
+            except (RuntimeError,ValueError,OSError):
+                observed={}
+            for key,card in candidates.items():
+                options=[special_card_exact(row[0],"bench") for row in observed.get(key,()) if row]
+                options=[r for r in options if r and r.get("player_id")=="player-ali"
+                         and r.get("raw_id") in expected and r.get("use_target_mode")=="none"]
+                if len(options)==1:
+                    found.append((options[0],card))
+        return found
+
+    def _ali_resolve_targetless_bench(self,frame,cards, *, allow_ocr=True):
+        """Label exact same-frame special cards before publishing actionable slots."""
+        found=self._ali_targetless_specials(frame,cards,allow_ocr=allow_ocr)
+        for row,card in found:
+            if card.get("text")!=row["name"]:
+                card["text"]=row["name"]
+                card["match_name"]=row["name"]
+        return found
+
+    def _ali_use_targetless_special(self,frame,cards, *, direct=False):
+        if frame.state != STATE_PREP or getattr(frame,"screen",None):
+            return False
+        found=getattr(frame,"_ali_targetless_cards",None)
+        if found is None:
+            found=self._ali_resolve_targetless_bench(frame,cards,allow_ocr=not direct)
+            # Legacy preparation may already have published the initial bench.
+            # Republish only a precisely confirmed card at its existing slot/bounds.
+            for row,card in found:
+                slot=card.get("target_id")
+                bbox=action_regions.card_bounds(card)
+                before=action_regions.targets(frame).get(slot)
+                if (slot and slot.startswith("bench.") and before is not None
+                        and bbox==before["bbox"] and not before["actionable"]):
+                    action_regions.publish(frame,slot,bbox,label=row["name"],actionable=True)
+        held=getattr(self,"_ali_special_pending",None)
+        stamp=getattr(frame,"capture_stamp",0.)
+        blocked=self._ali_special_blocked
+        if held:
+            name,before,sent_at,deadline=held
+            if stamp<=sent_at:
+                return not direct
+            if sum(r["name"]==name for r,_ in found)<before:
+                self._ali_special_pending=None
+                if self.execute:
+                    wa.record_action_result(f"使用 {name}",True,"当前备战席上同名特技牌减少")
+                return not direct
+            if time.monotonic()<deadline:
+                return not direct
+            self._ali_special_pending=None
+            blocked.add(name)  # don't keep dragging a card whose result is unclear
+        for row,card in found:
+            name=row["name"]
+            retry=f"阿离特技{name}"
+            if name in blocked or self._blocked(retry):
+                continue
+            try:
+                sent=self.use_bench_card(frame,card,name)
+            except frame_guard.ActionCancelled as exc:
+                self._block(retry,2.0)
+                self.talk(f"阿离：{name}未发出，其他动作继续：{exc}")
+                if getattr(frame.view,"_wxq_consumed_frame",False):
+                    return True
+                continue
+            if sent:
+                before=sum(r["name"]==name for r,_ in found)
+                self._ali_special_pending=(name,before,stamp,time.monotonic()+2.5)
+                self.talk(f"阿离：使用无指定对象特技 {name}")
+                return True
+            return bool(getattr(frame.view,"_wxq_consumed_frame",False))
+        return False
+
+    def _ali_maple_allowed(self, hero):
+        # If attached mid-match, prior applications are unknown. Don't risk
+        # duplicating them after a restart.
+        return bool(hero and self._ali_maple_history_known and ali.name(hero) not in self._ali_maple_targets)
+
+    def _ali_give_maple(self, frame, source, hero, point):
+        if point is None or not self._ali_maple_allowed(hero):
+            return False
+        sent = self.use_bench_card(frame,source,"枫叶舞",point)
+        if sent:
+            # Remember dispatch immediately, even if rendering/OCR still sees
+            # the card. The latch is shared by opening and all later branches.
+            self._ali_maple_targets.add(ali.name(hero))
+            self.talk(f"阿离：枫叶舞已拖给 {hero}，本局不再对他尝试")
+        return sent
+
+    def _ali_yuanfang_field_target(self, frame):
+        """Bind only a confirmed Yuanfang portrait to the adjacent in-cell body."""
+        portrait = ali_observation.yuanfang_field_portrait(frame.view)
+        if portrait is None:
+            return None
+        candidate = (portrait[0]+.033,portrait[1]+.079)
+        cell = next(((row,col) for row in range(1,5) for col in range(1,8)
+                     if frame_guard.contains(frame_guard.from_xywh(wa.cell_rect(self.config,row,col)),candidate)),None)
+        if cell is None or any(h.cell == cell and ali.name(h.name) != ali.COINER
+                               for h in self.board.heroes.values()):
+            return None
+        box = frame_guard.from_xywh(wa.cell_rect(self.config,*cell))
+        return (cell,candidate) if action_regions.board_cell(self.config,candidate) == box else None
+
+    def _ali_bounded_hero_drop(self, frame, hero, center):
+        """Use the recorded cell centre; never re-locate an already recorded hero."""
+        cell = self.board.cell_of(hero)
+        if cell is None or any(n != hero and h.cell == cell for n,h in self.board.heroes.items()):
+            return None
+        if any(n == hero for n,_ in self.watch_deploy):
+            return None
+        return wa.cell_center(self.config,*cell)
+
+    def _ali_field_at_capacity(self, tier):
+        """Compare tracked occupied cells with the fixed cap for this player level."""
+        cap=ali_observation.BASE_FIELD_CAPACITY.get(tier)
+        return cap is not None and len(self.board.occupied())>=cap
+
+    def _ali_carry_neighbor(self,frame,carry=None):
+        """Use the recorded Yuanfang cell; do not infer a different unit or displace one."""
+        yuanfang=self.board.heroes.get(ali.COINER)
+        if yuanfang is None:
+            return None
+        row,col=yuanfang.cell
+        if carry is not None and carry.cell[0]==row and abs(carry.cell[1]-col)==1:
+            return None
+        for candidate in ((row,col+1),(row,col-1)):
+            if 1<=candidate[1]<=7 and candidate not in self.board.occupied():
+                return candidate
+        return None
+
+    def _ali_carry_formation_step(self,frame):
+        if (not self.execute or getattr(frame,"state",None)!=STATE_PREP
+                or getattr(frame,"capture_stamp",None) is None or not isinstance(frame.view,Image.Image)
+                or self.watch_deploy):
+            return False
+        carry=self.board.heroes.get(ali.CARRY)
+        if carry is None:
+            self._ali_carry_move=None
+            return False
+        if self._ali_carry_move_round==self.rounds:
+            return False
+        candidate=self._ali_carry_neighbor(frame,carry)
+        if candidate is None:
+            return False
+        source=carry.cell
+        start=self._ali_bounded_hero_drop(frame,carry.name,wa.cell_center(self.config,*source))
+        end=wa.cell_center(self.config,*candidate)
+        source_box=frame_guard.from_xywh(wa.cell_rect(self.config,*source))
+        end_box=frame_guard.from_xywh(wa.cell_rect(self.config,*candidate))
+        if (start is None or action_regions.board_cell(self.config,start)!=source_box
+                or action_regions.board_cell(self.config,end)!=end_box):
+            return False
+        if act.drag(frame.rect,start,end,"公孙离移到李元芳旁边",execute=True,owner=self.owner,
+                    frame=frame,target_boxes=(source_box,end_box)):
+            carry.row,carry.column=candidate
+            self.board.save(BOARD_STATE_PATH,self.rounds)
+            self._ali_carry_move=None
+            self._ali_carry_move_round=self.rounds
+            self.talk(f"阿离：公孙离已按记录移到第{candidate[0]}排第{candidate[1]}列，紧邻李元芳")
+            return True
+        return False
+
+    def _ali_sell_tracked_hero(self, frame, hero, energy):
+        """Sell from the recorded seat center without re-identifying the hero."""
+        if (not self.execute or getattr(frame,"state",None)!=STATE_PREP
+                or not isinstance(frame.view,Image.Image) or self._ali_field_sale is not None
+                or getattr(frame,"capture_stamp",None) is None
+                or type(energy) is not int
+                or (ali.name(hero.name)!=ali.OPENER and not self._is_catalog_hero(hero.name))):
+            return False
+        cell = self.board.cell_of(hero.name)
+        if cell is None:
+            return False
+        start = wa.cell_center(self.config,*cell)
+        source = frame_guard.from_xywh(wa.cell_rect(self.config,*cell))
+        zones,y = wa.sell_zones(frame.view)
+        _,x = min(zones,key=lambda zone: abs(zone[1]-start[0]))
+        destination=(x-.022,y-.024,x+.022,y+.024)
+        sent = act.drag(frame.rect,start,(x,y),f"出售 {hero.name}",execute=True,
+                        owner=self.owner,frame=frame,target_boxes=(source,destination))
+        if sent:
+            self._ali_field_sale=(hero.name,cell,frame.capture_stamp,energy,time.monotonic(),self.rounds)
+            self.talk(f"阿离：按棋盘记录第{cell[0]}排第{cell[1]}列发出出售 {hero.name}")
+        return sent
+
+    def _ali_settle_field_sale(self, frame, energy):
+        pending=self._ali_field_sale
+        if pending is None:
+            return
+        name,cell,stamp,before,started,round_no=pending
+        current=getattr(frame,"capture_stamp",None)
+        if current is None or current<=stamp:
+            return
+        if round_no != self.rounds:
+            self._ali_field_sale=None
+            return
+        # A same-round energy receipt is the sale evidence. No blood-bar check.
+        if type(before) is int and type(energy) is int and energy>before:
+            self.board.remove(name)
+            self.board.save(BOARD_STATE_PATH,self.rounds)
+            self._ali_field_sale=None
+            self.talk(f"阿离：已确认出售 {name}")
+        elif time.monotonic()-started>=2.5:
+            self._ali_field_sale=None
+            self._block(f"阿离出售{name}",5.0)
+            self.talk(f"阿离：出售 {name} 未确认，保留场上记录")
+
+    def _ali_click_returned_shop_card(self, frame, row, name):
+        if not self._ali_shop_allowed(name):
+            return False
+        box = frame_guard.xyxy(row.get("bbox_xyxy_norm"))
+        title = frame_guard.xyxy(row.get("title_bbox_xyxy_norm"))
+        if box is None or title is None:
+            return False
+        action_regions.publish_cards(frame,"shop",[{
+            "slot":row["slot"],"name":name,"bbox_xyxy_normalized":box,
+            "name_bbox_xyxy_normalized":title,
+        }])
+        sent=self.click(frame,action_regions.target_center(box),f"购买 {name}",
+                        target_bbox=box,exact_center=True)
+        if sent:
+            self._ali_claim_shop_purchase(name)
+        return sent
+
+    def _ali_observe_battle(self, frame):
+        from wanxiangqi.ali_battle_reward import AfterBattle, heroes
+
+        if getattr(frame,"round",None) is None or frame.round < 1:
+            return
+        scene = Scene(frame.round,frame.state,frame.screen,frame.rule,frame.visual_vote)
+        if frame.state != STATE_BATTLE or not _ali_battlefield_board(scene):
+            return
+        task = getattr(self,"_ali_after_battle",None)
+        if task is None or task.battle_round != frame.round:
+            self._ali_after_battle = task = AfterBattle(frame.round,frame.capture_stamp)
+        if (task.baseline is not None or task.stage != "detect"
+                or frame.capture_stamp - task.start > 2.5 or self.pending_buys or self.watch_deploy):
+            return
+        data = getattr(frame,"_ali_worker_battle",None)
+        if data is None:
+            data = self.ali_battlefield_reader(frame.view,scene,include_shop=False)
+        task.sample(heroes(data["bench"]),frame.capture_stamp)
+
+    def _ali_reward_prep(self, frame, *, deployment_only=False):
+        """Return True when the reward branch owns this frame, even while waiting."""
+        from wanxiangqi.ali_battle_reward import heroes, shop_row
+
+        task = getattr(self,"_ali_after_battle",None)
+        if task is None or task.stage == "end":
+            return False
+        if deployment_only and task.stage not in {"detect", "deploy"}:
+            return False
+        if frame.round != task.battle_round+1:
+            if frame.round is not None and frame.round != task.battle_round:
+                task.stage = "end"
+            return False
+        scene = Scene(frame.round,frame.state,frame.screen,frame.rule,frame.visual_vote)
+        if frame.state != STATE_PREP or not _ali_battlefield_board(scene):
+            return True
+        if getattr(frame.view,"_wxq_consumed_frame",False) or frame.capture_stamp <= task.sent_stamp:
+            return True
+        if self.pending_buys or self.refresh_pending:
+            task.stage = "end"  # intervening actions make causal attribution impossible
+            return False
+        data = self.ali_battlefield_reader(frame.view,scene,include_shop=task.stage in ("shop","refresh_wait"))
+        if data["state"].get("phase") == STATE_BATTLE:
+            return True
+        bench = data["bench"]
+        census = heroes(bench)
+        if task.stage == "detect":
+            task.identify(census,frame.capture_stamp)
+            if task.stage != "deploy":
+                return not deployment_only and task.stage != "end"
+        name = task.candidate
+        if task.stage == "deploy":
+            if name in self.board.heroes or self._deploy_position_skipped(name):
+                task.stage="end"
+                return False  # no forcing a merge and no indefinitely blocking the shop
+            if census is None or census[name] != 1 or self.watch_deploy:
+                return True
+            slot = next((r for r in bench["slots"] if r.get("name") == name
+                         and r.get("category") == "hero"),None)
+            box = frame_guard.xyxy(slot.get("bbox_xyxy_norm")) if slot else None
+            if box is None:
+                return True
+            centre = action_regions.target_center(box)
+            if not frame_guard.contains(box,(centre[0],wa.hand_click_y(self.config))):
+                return True
+            source = {"text":name,"centre":centre[0]*frame.view.width,
+                      "bbox_xyxy_normalized":box,"catalog_exact":True,
+                      "match":{"category":"英雄","item":{"name":name}}}
+            if self.deploy_hero(frame,source,name,deploy_cells().get(name),
+                                bench_snapshot=tuple(c.get("name") or "" for c in bench["slots"])):
+                task.stage,task.sent_stamp = "shop",frame.capture_stamp
+                self.talk(f"阿离：战斗后新增英雄 {name}，优先上阵")
+            return True
+        if task.stage == "deploy_wait":
+            self._settle_deploy_watch(frame,None)
+            if self.watch_deploy:
+                return True
+            if name not in self.board.heroes:  # watcher rolled back
+                task.stage = "end" if self._deploy_position_skipped(name) else "deploy"
+                return task.stage != "end"
+            if census is None or census[name]:
+                return True
+            task.stage = "shop"
+            return True  # open/read shop starting on the next screenshot
+        if task.stage == "buy_wait":
+            raw=task.buy_name
+            if census is not None and sum(k for n,k in census.items() if ali.name(n)==ali.name(raw)) > task.buy_before:
+                if self.execute:
+                    self._note_ali_purchase({"name":raw,"started_at":task.sent_stamp})
+                    wa.record_action_result(f"购买 {raw}",True,"奖励英雄先上阵，备战席下一帧确认新买牌")
+                task.stage = "end" if ali.name(raw)==ali.COINER else "shop"
+                return True
+            timing.note_wait(f"购买 {raw} 待备战席确认；其他动作可继续")
+            return False
+        if self.watch_deploy:
+            self._settle_ali_deploy(frame)
+        shop = data["shop"]
+        if task.stage == "refresh_wait":
+            if not task.refresh_confirmed(shop,frame.capture_stamp):
+                return True
+            if self.execute:
+                wa.record_action_result("刷新商店",True,"阿离找李元芳：免费次数已减少，商店已换牌")
+        assert task.stage == "shop"
+        if shop["state"] == "closed":
+            self.expand_shop(frame)
+            return True
+        if shop["state"] != "open":
+            return True
+        rows = shop.get("slots") or ()
+        energy=data.get("energy")
+        coin_allowed=(self._ali_shop_allowed(ali.COINER)
+                       and not getattr(self,"_ali_heluo_banned",False)
+                       and (census is None or len(self._ali_yuanfang_used)+census[ali.COINER]<4))
+        offers=[r for r in rows if ali.name(r.get("name")) != ali.COINER or coin_allowed]
+        offer=self._ali_pick_shop(offers,energy,returned=True)
+        if offer is None and coin_allowed:
+            offer=next((r for r in offers if r.get("name")==ali.COINER
+                        and r.get("kind")=="英雄" and r.get("state")=="recognized"),None)
+        if offer is None and not coin_allowed:
+            task.stage="end"
+            return True
+        if offer is None:
+            row = shop_row(shop)
+            if row is None:
+                return True  # unknown slots might already contain 李元芳
+            refresh = shop.get("refresh") or {}
+            count = refresh.get("remaining")
+            if (shop.get("locked") is not False or refresh.get("kind") != "free"
+                    or type(count) is not int or count <= 0 or refresh.get("cost_energy") != 0):
+                task.stage = "end"
+                return True
+            box = frame_guard.xyxy(refresh.get("bbox_xyxy_norm"))
+            if box and self.click(frame,action_regions.target_center(box),"刷新商店",target_bbox=box):
+                task.refresh_sent(count,row,frame.capture_stamp)
+                self.talk(f"阿离：没看到李元芳，免费刷新（刷新前剩余 {count} 次）")
+            return True
+        cost, energy = offer.get("price"),data.get("energy")
+        if census is None or type(cost) is not int or type(energy) is not int:
+            return True
+        if not 0 < cost <= energy:
+            task.stage = "end"
+            return True
+        raw=offer["name"]
+        if self._ali_click_returned_shop_card(frame,offer,raw):
+            task.stage,task.sent_stamp = "buy_wait",frame.capture_stamp
+            task.buy_name=raw
+            task.buy_before=sum(k for n,k in census.items() if ali.name(n)==ali.name(raw))
+        return True
+
+    def _ali_round_one(self, frame, observed=None, cards=None):
+        from wanxiangqi.ali_opening import HEROES, MAPLE, Move, Opening
+
+        scene = Scene(frame.round, frame.state, frame.screen, frame.rule, frame.visual_vote)
+        if frame.round != 1 or frame.state != STATE_PREP or not _ali_battlefield_board(scene):
+            return False
+        if not (frame.visual_vote.get("prep_controls_verified") or _prep_button_visible(frame.view)):
+            return False  # clover-negative is not on its own proof that actions are available
+        machine = getattr(self, "_ali_opening", None)
+        if machine is None:
+            self._ali_opening = machine = Opening()
+        if machine.launched or getattr(frame.view, "_wxq_consumed_frame", False):
+            return False
+        if cancel_ready_button(frame.view) is not None:
+            machine.launched = True
+            return False
+
+        if self.watch_deploy:
+            self._settle_ali_deploy(frame)
+            if self.watch_deploy:
+                return False
+            if machine.waiting and machine.waiting[0].kind == "deploy":
+                target = machine.waiting[0].name
+                if target not in self.board.heroes:
+                    machine.waiting = None
+        if self.pending_buys or self.refresh_pending:
+            return False
+        identified = self.ali_battlefield_reader(frame.view, scene)
+        if (identified["state"].get("phase") == STATE_BATTLE or
+                identified["state"].get("round") != 1):
+            return False
+        bench_view = identified["bench"]
+        rows = bench_view.get("slots")
+        complete = (bench_view.get("state") in ("confirmed","empty") and
+                    isinstance(rows,list) and bench_view.get("slot_count") == len(rows))
+        bench = {}
+        # Most first-round frames already have bench geometry and identities
+        # from the new engine. Only the special Maple icon needs the old probe.
+        if cards is None:
+            wants_maple = "桑启" in self.board.heroes and not machine.maple_done
+            cards = (_bench_cards_from_pipeline(frame) or []) if wants_maple else []
+        known_maple = next((c for c in cards if c.get("ali_maple_verified") and _name(c) == MAPLE
+                             and action_regions.card_bounds(c) is not None), None)
+        if known_maple is not None:
+            bench[MAPLE] = known_maple
+        # Take both name and full range from the battlefield result; keep the
+        # existing distinct Maple verifier for the detachable special card.
+        for row in rows or ():
+            name = row.get("name")
+            box = frame_guard.xyxy(row.get("bbox_xyxy_norm"))
+            if (row.get("state") != "recognized" or not name):
+                # A geometrically confirmed independent secret slot cannot hide
+                # a hero; its unreadable icon must not block buying hero cards.
+                if row.get("category") == "secret" and box is not None:
+                    if machine.waiting and machine.waiting[0].kind == "maple":
+                        # A hidden icon in the old slot is not evidence the drag applied.
+                        previous = action_regions.card_bounds(machine.waiting[0].row)
+                        if previous is None or frame_guard.contains(box,action_regions.target_center(previous)):
+                            complete = False
+                    continue
+                maple_box = action_regions.card_bounds(known_maple) if known_maple else None
+                if not (box and maple_box and frame_guard.contains(
+                        box, action_regions.target_center(maple_box))):
+                    complete = False
+                continue
+            if (name not in HEROES or row.get("category") != "hero"
+                    or row.get("disabled") or box is None or name in bench):
+                continue
+            centre = action_regions.target_center(box)
+            if not frame_guard.contains(box,(centre[0], wa.hand_click_y(self.config))):
+                complete = False
+                continue
+            bench[name] = {"text":name,"centre":centre[0]*frame.view.width,
+                           "bbox_xyxy_normalized":box,"catalog_exact":True,
+                           "match":{"category":"英雄","item":{"name":name}}}
+
+        if (observed is not None and observed.bench_readable and
+                isinstance(rows,list) and len(cards) > len(rows)):
+            complete = False
+        shop, energy = identified["shop"], identified["energy"]
+        on_board = {n for n in HEROES if n in self.board.heroes}
+        if "桑启" in on_board and not self._ali_maple_allowed("桑启"):
+            waiting = machine.waiting
+            if waiting and waiting[0].kind == "maple":
+                if frame.capture_stamp > machine.last_stamp and (MAPLE in bench or not complete):
+                    # At most one send to this hero. Ambiguous visual feedback
+                    # must not prevent proceeding with the rest of the opening.
+                    machine.waiting = None
+                    machine.maple_done = True
+            elif waiting is None:
+                machine.maple_done = True
+        from collections import Counter
+        counts=Counter(r["name"] for r in (rows or ())
+                       if r.get("state")=="recognized" and r.get("category")=="hero" and r.get("name"))
+        move, confirmed = machine.plan(shop=shop, energy=energy, bench=bench, on_board=on_board,
+                                       bench_clean=complete, stamp=frame.capture_stamp,bench_counts=counts,
+                                       can_buy=lambda n: self._ali_shop_allowed(n))
+        if (shop["state"]=="open" and complete and not machine.waiting
+                and (not machine.shopping_done or (move is not None and move.kind == "fight"))
+                and not machine.launched and (machine.last_stamp is None or frame.capture_stamp>machine.last_stamp)):
+            budget=energy
+            if type(energy) is int and machine.energy_ceiling is not None:
+                budget=min(energy,machine.energy_ceiling)
+            row=self._ali_pick_shop(shop.get("slots") or (),budget,returned=True)
+            if row is not None:
+                move=Move("buy",row["name"],row)
+        if confirmed and self.execute:
+            label = {"buy":"购买", "refresh":"刷新商店", "deploy":"上阵", "maple":"拖拽"}[confirmed.kind]
+            wa.record_action_result(f"{label} {confirmed.name}".strip(),True,"阿离首回合：后续帧确认")
+            if confirmed.kind == "buy":
+                self._note_ali_purchase({"name":confirmed.name,"started_at":machine.last_stamp})
+
+        if move is None:
+            state_key = (shop["state"], identified["energy"], bench_view["state"],
+                         "待动作确认" if machine.waiting else "等待清晰识别")
+            if state_key != getattr(self,"_ali_opening_wait_key",None):
+                self._ali_opening_wait_key = state_key
+                self.talk(f"阿离首回合等待：商店={state_key[0]}，能量={state_key[1]}，"
+                          f"备战席={state_key[2]}，{state_key[3]}")
+            return False
+        self._ali_opening_wait_key = None
+        name, row = move.name, move.row
+        try:
+            if move.kind == "open":
+                # Same frame's confirmed button evidence overrides an unknown
+                # legacy scene vote; expand_shop still performs all target checks.
+                frame.shop_is_open = False
+                sent = self.expand_shop(frame)
+            elif move.kind == "buy":
+                sent = self._ali_click_returned_shop_card(frame,row,name)
+            elif move.kind == "refresh":
+                box = frame_guard.xyxy(row.get("bbox_xyxy_norm"))
+                sent = box is not None and self.click(frame,action_regions.target_center(box),
+                                                      "刷新商店",target_bbox=box)
+            elif move.kind == "deploy":
+                sent = self.deploy_hero(frame,row,name,deploy_cells().get(name),
+                                        bench_snapshot=tuple(r.get("name") or "" for r in (rows or ())))
+            elif move.kind == "maple":
+                opener = self.board.heroes["桑启"]
+                point = self._ali_bounded_hero_drop(frame,opener.name,
+                                                   wa.cell_center(self.config,*opener.cell))
+                sent = self._ali_give_maple(frame,row,opener.name,point)
+            else:
+                # Opening's two starters are handled; apply the same shop,
+                # deployment and equipment checks as every other prep round.
+                observed = read_board_frame(frame, self.config, self.shop_slots())
+                frame._ali_opening_finished = True
+                frame._ali_opening_sold = machine.sold_slots
+                return self._ali_prep(frame, observed, list(observed.bench_cards))
+        except frame_guard.ActionCancelled as exc:
+            self.talk(str(exc))
+            return False
+        if sent:
+            machine.sent(move,frame.capture_stamp,shop=shop,energy=energy,bench_counts=counts)
+            self.talk(f"阿离首回合：{move.kind} {name}".rstrip())
+        return bool(sent)
+
+    def _ali_ready_shop_clear(self, offers, energy, cards, *, priority=None):
+        """Whether any recognized eligible card still warrants a purchase."""
+        mandatory = {ali.name(n) for n in (must_heroes() if priority is None else priority)} | {ali.CARRY}
+        for item in offers:
+            name = ali.name(item["name"])
+            if name not in mandatory or not self._ali_shop_allowed(name, cards):
+                continue
+            price = item.get("price")
+            if not ali.known_int(price) or price <= 0 or not ali.known_int(energy) or price <= energy:
+                return False
+        return True
+
+    @staticmethod
+    def _ali_ready_bench_clear(frame, cards):
+        # Stable output can omit a stale card; use the underlying frame to
+        # distinguish a truly empty slot from a temporarily unreadable one.
+        raw = getattr(frame, "_board_bench_cards", cards)
+        return all(not c.get("target_stale") and (c.get("special_card")
+                   or c.get("geometry_kind") == "secret"
+                   or (_is_effect_pouch(_effect_use_name(c)) and action_regions.card_bounds(c) is not None)
+                   or (c.get("catalog_exact") and _category(c))) for c in raw)
+
+    def _ali_equip_from_bench(self, frame, hand):
+        """Pick known bench equipment for the recorded, incomplete Carry slot."""
+        gear_order=hand.items()
+        if self._ali_carry_equipment_slot() is None:
+            return None
+        gear_order=sorted(gear_order,key=lambda row: row[0] not in ali.CARRY_GEAR)
+        for name, source in gear_order:
+            if (_category(source) != "装备" or self._blocked(name)
+                    or action_regions.card_bounds(source) is None
+                    or getattr(self, "_equipment_failed_round", {}).get(name) == self.rounds):
+                continue
+            hero, point = self.equip_target(source)
+            if hero is None or point is None:
+                continue
+            item = (source.get("match") or {}).get("item") or {}
+            if "direct_equip" not in source and ("relatedCards" in item or item.get("rawId") or item.get("raw_id")):
+                source = dict(source, direct_equip=not wa.equipment_recipes(item))
+            return name, source, hero, point
+        return None
+
+    def _ali_try_bench_effect(self, frame, cards, *, only_names=None):
+        """Use an identified Ali bench effect; dedicated coin and Maple routes stay separate."""
+        if (getattr(frame,"state",None)!=STATE_PREP or getattr(self,"_effect_followup",None)
+                or getattr(frame.view,"_wxq_consumed_frame",False)):
+            return False
+        experience = {"研读会", "经典研读会"}
+        for card in sorted(cards,key=lambda c:(_effect_use_name(c) not in experience, not _is_effect_pouch(_effect_use_name(c)))):
+            name = _effect_use_name(card)
+            if (only_names is not None and name not in only_names) or (self.watch_deploy and name not in experience):
+                continue
+            pouch = _is_effect_pouch(name)
+            special = card.get("special_card") or {}
+            ordinary_effect = special.get("kind") == "effect" and not special.get("player_id")
+            if (not _is_effect_card(card) or card.get("target_stale")
+                    or (special and not ordinary_effect)
+                    or card.get("ali_maple_verified") or name=="枫叶舞" or ali.name(name) in ali.COINS
+                    or action_regions.card_bounds(card) is None
+                    or (not pouch and not card.get("catalog_exact") and name not in DIRECT_USE_EFFECT_NAMES)
+                    or self._blocked(name)):
+                continue
+            rule = effect_rule(name)
+            if not rule and not pouch and name not in DIRECT_USE_EFFECT_NAMES:
+                continue  # no known use/target contract
+            if "遗志" in name:
+                continue  # requires a confirmed removal from the board before reuse
+            if name=="逍遥自在" and len(self.board.heroes)<EFFECT_MIN_HERO_COUNT:
+                continue
+            target_hero, target = None, None
+            if effect_needs_target(name):
+                target_hero, target = self.effect_target(rule or {},frame)
+                if target is None:
+                    continue
+            picks = max(1,effect_picks(name))
+            try:
+                # Reuse the normal selection resolver (not the Maple third-column rule).
+                if pouch or effect_picks(name)>0 or (rule or {}).get("性质")=="二次选择":
+                    self.use_effect_card(frame,name,target=target,picks=picks,source_card=card)
+                elif not self.use_bench_card(frame,card,name,target):
+                    continue
+            except (RuntimeError, ValueError, OSError) as exc:
+                self._block(name,4.0)
+                self.talk(f"阿离：效果牌 {name} 未发出：{exc}")
+                return bool(getattr(frame.view,"_wxq_consumed_frame",False))
+            self._block(name,3.0)
+            self.talk(f"阿离：使用效果牌 {name}"+(f" → {target_hero}" if target_hero else ""))
+            return True
+        return False
+
+    def _ali_purchase_pair(self, frame, first, available, energy, cards, priority):
+        if not self.execute or self.pending_buys or getattr(frame.view,"_wxq_consumed_frame",False):
+            return self.buy(frame,first["slot"],first["name"],first["price"],energy)
+        first_box = action_regions.card_bounds(first)
+        first_name = ali.name(first["name"])
+        def eligible_second(row):
+            box = action_regions.card_bounds(row)
+            name = ali.name(row["name"])
+            if row["slot"] == first["slot"] or box is None or first_box is None:
+                return False
+            if min(first_box[2],box[2]) > max(first_box[0],box[0]) and min(first_box[3],box[3]) > max(first_box[1],box[1]):
+                return False
+            if self._blocked(f"购买{row['name']}"):
+                return False
+            if name == first_name:
+                cap = self._ali_shop_cap(name)
+                used = max(self._ali_shop_claims.get(name,0),
+                           len(self._ali_stage_purchases(self.level).get(name, ())))
+                if name == ali.COINER:
+                    used = max(used,len(self._ali_counted_purchases))
+                return cap is None or used + 2 <= cap
+            return True
+        second = self._ali_pick_shop([r for r in available if eligible_second(r)],
+                                     energy-first["price"],cards=cards,priority=priority)
+        if second is None:
+            return self.buy(frame,first["slot"],first["name"],first["price"],energy)
+
+        plan = [(r["name"],action_regions.card_bounds(r)) for r in (first,second)]
+        sent = 0
+        try:
+            with frame_guard.shop_pair(frame.view,plan) as token:
+                frame._ali_buy_pair_token = token
+                balance = energy
+                for row in (first,second):
+                    if not self._ali_shop_allowed(row["name"],cards) or not self.buy(
+                            frame,row["slot"],row["name"],row["price"],balance):
+                        break
+                    balance -= row["price"]
+                    sent += 1
+        except frame_guard.ActionCancelled as exc:
+            self.talk(str(exc))
+        finally:
+            if hasattr(frame,"_ali_buy_pair_token"):
+                del frame._ali_buy_pair_token
+        if sent == 2:
+            self.talk(f"阿离同帧连买：{first['name']}（{first['slot']}号）＋{second['name']}（{second['slot']}号）")
+        return bool(sent)
+
+    def _ali_reward_from_board(self, frame, observed, cards):
+        """Optional reward priority; incomplete recognition never owns this frame."""
+        from collections import Counter
+        task = getattr(self,"_ali_after_battle",None)
+        if task is None or task.stage not in {"detect","deploy"}:
+            return None
+        if self.rounds != task.battle_round+1:
+            if self.rounds > task.battle_round+1:
+                task.stage = "end"
+            return None
+        if task.stage == "detect":
+            counts = (Counter(n for card in cards if (n := self._ali_seen_hero(card)))
+                      if observed.bench_readable and self._ali_ready_bench_clear(frame,cards) else None)
+            if task.baseline is not None:
+                canonical = Counter()
+                for name,count in task.baseline.items():
+                    canonical[ali.name(name)] += count
+                task.baseline = canonical
+            task.identify(counts,getattr(frame,"capture_stamp",0.))
+        return task.candidate if task.stage == "deploy" else None
+
+    def _ali_prep(self, frame, observed, cards):
+        decision_started = time.perf_counter()
+        use_battlefield = getattr(self,"ali_battlefield_reader",None) is not None
+        if use_battlefield:
+            frame._ali_direct_shop = True
+        if not getattr(self, "_ali_heluo_banned", False) and ali_observation.heluo_banned(frame.view):
+            self._ali_heluo_banned = True
+            self.talk("阿离：本局禁河洛，停止为李元芳和武则天刷新")
+        confirm = self._ali_confirmation(getattr(observed,"level",None))
+        self._settle_ali_deploy(frame,cards if observed.bench_readable else None)
+        if not observed.bench_readable and not use_battlefield:
+            return False
+        shop = list(observed.shop_cards) if observed.shop_open else []
+        frame.shop_cards = shop if observed.shop_open else None
+        shop_ready=self.shop_settled(frame)
+        if self.pending_buys and self.settle_pending_buy(cards,shop if observed.shop_open and shop_ready else None,frame):
+            return True
+        outstanding={ali.name(p.get("name")) for p in self.pending_buys}
+        if self._ali_core_buy is not None:
+            outstanding.add(ali.name(self._ali_core_buy[0]))
+        reward=getattr(self,"_ali_after_battle",None)
+        if reward is not None and reward.stage=="buy_wait":
+            outstanding.add(ali.name(reward.buy_name))
+        active_shop=observed.shop_open and shop_ready
+        # Reserve energy for any clicks whose effect has not been observed.
+        energy=self._limit_purchase_energy(observed.energy)
+        if type(energy) is int and self.pending_buys:
+            energy=min([energy]+[max(0,p["energy"]-p["price"]) for p in self.pending_buys
+                                    if type(p.get("energy")) is int and type(p.get("price")) is int])
+        if not self.rounds:
+            return False
+        offers=[]
+        if observed.shop_open:
+            for item in shop:
+                raw=item.get("name")
+                slot=item.get("slot")
+                # A newly identified card can be bought before the rest of the
+                # row finishes animating. Never reuse a pre-refresh slot.
+                changed_slot = (use_battlefield and self.refresh_pending and
+                                self._refresh_previous_names.get(slot) not in (None,raw))
+                if ((active_shop or changed_slot) and raw and raw==item.get("match_name")
+                        and float(item.get("score") or 0)>=ali.SHOP_ACCEPT_SCORE
+                        and action_regions.card_bounds(item) is not None):
+                    prices=getattr(frame,"_ali_seen_shop_prices",None)
+                    offers.append(dict(item,price=prices.get(slot) if prices is not None
+                                       else self.shop_price(frame,item)))
+        # 一级元芳四张目标以购买记录为准。只要本帧费用可支付，升级必须
+        # 先于上阵、合成、装备、刷新；不足时用无目标经验牌补经验。
+        if not self.fixed_level and observed.level is not None:
+            if observed.level != self.level:
+                self.level = observed.level
+                if self.level >= 4:
+                    self.pending_upgrade = None
+        early_upgrade_checked = (use_battlefield and self.level == 1
+                                 and self._ali_book_goal_met(1) and not self.pending_buys)
+        if early_upgrade_checked:
+            advanced = self._ali_four_card_progression(frame,observed,cards,upgrade_only=True)
+            if advanced or getattr(frame.view,"_wxq_consumed_frame",False):
+                return bool(advanced)
+            if (self._ali_upgrade_sent is None and observed.bench_readable
+                    and self._ali_try_bench_effect(frame,cards,only_names={"研读会","经典研读会"})):
+                return True
+        if (getattr(frame,"state",None)==STATE_PREP
+                and self._ali_use_targetless_special(frame,cards,direct=use_battlefield)):
+            return True
+        fusion_pending=use_battlefield and self._ali_follow_confirmed_fusion(frame,cards)
+        tier = self.level
+
+        board = self._ali_board()
+        bench = {}
+        hand = {}
+        for card in cards:
+            raw = _name(card)
+            hero = self._ali_seen_hero(card)
+            if hero and observed.bench_readable:
+                bench.setdefault(hero, card)
+            elif observed.bench_readable and action_regions.card_bounds(card) is not None:
+                if card.get("ali_maple_verified") and raw == "枫叶舞":
+                    hand.setdefault(raw, card)
+                elif card.get("catalog_exact") and _category(card) in ("装备", "效果牌"):
+                    canonical = (card.get("match") or {}).get("item", {}).get("name") or raw
+                    hand.setdefault(ali.name(canonical), card)
+        state = dict(round=self.rounds, phase="prep", tier=tier, board=board,
+                     free_slots=None, allow_trial_deploy=not self.watch_deploy,
+                     bench=[n for n in bench if not self._deploy_position_skipped(n)],
+                     allow_bench_fill=(self.rounds > 1 or getattr(frame, "_ali_opening_finished", False)
+                                       or any(n in bench for n in (ali.OPENER, ali.COINER))),
+                     hand=[n for n in hand if n not in ali.COINS], shop_open=active_shop, energy=energy)
+        count_known = self._ali_count_known
+        state["yuanfang_purchased"] = len(self._ali_counted_purchases) if count_known else 4
+        if use_battlefield and self._ali_yuanfang_closed(cards):
+            state["yuanfang_purchased"] = 4
+        state["yuanfang_count_unknown"] = not count_known
+        state["heluo_banned"] = getattr(self, "_ali_heluo_banned", False)
+        state["opener_bought"] = self._ali_opener_bought
+        request = confirm.get("action") if tier == observed.level else None
+        if (request=="level_up" and confirm.get("carry_unique_max_equipment") is True
+                and confirm.get("umbrella")=="bound_carry"
+                and ali.name(confirm.get("yuanfang_target"))==ali.ENGINE):
+            state.update(umbrella="bound_carry",yuanfang_target=ali.ENGINE,
+                         stable=confirm.get("stable") is True,
+                         can_fill_next_slot=confirm.get("can_fill_next_slot") is True)
+        if request == "bind_umbrella" and confirm.get("umbrella") == "unbound":
+            state["umbrella"] = "unbound"
+        slots = [None] * len(self.shop_slots())
+        for item in shop:
+            slot, raw = item.get("slot"), item.get("name")
+            if (not raw or raw != item.get("match_name") or not isinstance(slot, int)
+                    or not 1 <= slot <= len(slots) or float(item.get("score") or 0) < ali.SHOP_ACCEPT_SCORE
+                    or action_regions.card_bounds(item) is None):
+                continue
+            matched = next((r for r in offers if r["slot"]==slot),None)
+            if matched is not None:
+                slots[slot - 1] = {"name":raw,"cost":matched["price"]}
+        state["shop"] = slots
+        if observed.shop_open and observed.energy is not None:
+            if ((tier == 1 and not use_battlefield)
+                    or (tier in (2, 3) and state.get("stable"))):
+                available, cost = wa.read_upgrade_pill(
+                    frame.view, wa.player_region(self.config, "upgrade", frame.view))
+                state["can_level"] = (available and str(cost).isdigit()
+                                      and state["energy"] >= int(cost) and not self.fixed_level)
+                if use_battlefield and tier == 1:
+                    state["can_level"] = False  # use the dedicated actual-use progression only
+            # 免费按钮有独立读数，不要求每张商店牌都识别成功。
+            if observed.shop_locked is not True:
+                if use_battlefield:
+                    ref = frame_refresh_template(frame)
+                    free = (ref.count if ref and ref.kind in {"free","temporary"}
+                            else 0 if ref and ref.kind == "paid" else None)
+                else:
+                    free = frame_free_refresh(frame,self.config)
+                if free is not None:
+                    state["free_refresh"] = free > 0
+                if (request == "refresh" and free == 0 and observed.shop_locked is False
+                        and shop and len(shop) == len(slots) and art.shop_reading_reliable(shop)
+                        and all(slot is not None for slot in slots)
+                        and all(ali.known_int(slot["cost"]) for slot in slots)
+                        and not any(ali.name(slot["name"]) in ali.CORE for slot in slots)):
+                    for field in ("refresh_price", "refresh_energy_reserve", "refresh_target_cost"):
+                        state[field] = confirm.get(field)
+
+        if use_battlefield and tier == 2 and len(self._ali_yuanfang_used) >= 4:
+            state.update(free_refresh=False, refresh_price=None)
+
+        board_by_name = {ali.name(r["name"]):r for r in board}
+        if (use_battlefield and self.execute and ali.COINER in bench and ali.COINER not in board_by_name
+                and not self.watch_deploy and isinstance(frame.view,Image.Image)):
+            field = self._ali_yuanfang_field_target(frame)
+            if field is not None:
+                cell, _ = field
+                quality,faction = self.hero_info(ali.COINER)
+                self.board.deploy(ali.COINER,cell,1,quality,faction)
+                board = self._ali_board()
+                board_by_name = {ali.name(r["name"]):r for r in board}
+                state["board"] = board
+                self.talk(f"阿离：李元芳已经在第{cell[0]}排第{cell[1]}列，备战席同名牌走合成")
+        sale_pending = self._ali_field_sale
+        self._ali_settle_field_sale(frame, observed.energy)
+        if sale_pending is not None and self._ali_field_sale is None:
+            board = self._ali_board()
+            board_by_name = {ali.name(r["name"]):r for r in board}
+            state["board"] = board
+        if self._ali_field_sale is not None:
+            return True  # wait for the next normal heartbeat frame; no new capture
+        if self.execute and getattr(frame,"state",None)==STATE_PREP:
+            if ali.CARRY in bench or (ali.CARRY in board_by_name and not self.watch_deploy):
+                self._ali_carry_swap = True
+            opener = self.board.heroes.get(ali.OPENER)
+            if (self._ali_carry_swap and opener and not self.watch_deploy
+                    and self._ali_field_sale is None and not self._blocked(f"阿离出售{ali.OPENER}")
+                    and (ali.CARRY in bench or ali.CARRY in board_by_name)):
+                if self._ali_sell_tracked_hero(frame, opener, observed.energy):
+                    return True
+        if (self.execute and self._ali_carry_swap and ali.CARRY in bench
+                and ali.CARRY not in board_by_name and ali.OPENER not in self.board.heroes
+                and getattr(frame,"state",None)==STATE_PREP and not self.watch_deploy):
+            protected={ali.name(n) for n in must_heroes()} | set(ali.FINAL) | {ali.OPENER}
+            for hero in list(self.board.heroes.values()):
+                if ali.name(hero.name) in protected or hero.name in self._ali_swap_cleanup_attempted:
+                    continue
+                if self._ali_sell_tracked_hero(frame,hero,observed.energy):
+                    self._ali_swap_cleanup_attempted.add(hero.name)
+                    return True
+        if self._ali_carry_swap:
+            # Never redeploy the transitional hero, including via the generic fallback.
+            bench.pop(ali.OPENER,None)
+            if ali.OPENER in self.board.heroes:
+                bench.pop(ali.CARRY,None)
+            state["bench"] = [n for n in state["bench"] if n in bench]
+        carry = self.board.heroes.get(ali.CARRY)
+        if (self._ali_carry_swap and carry and ali.OPENER not in self.board.heroes
+                and not self.watch_deploy and "枫叶舞" in hand and self._ali_maple_allowed(carry.name)):
+            center=wa.cell_center(self.config,*carry.cell)
+            point=self._ali_bounded_hero_drop(frame,carry.name,center)
+            if point is not None and self._ali_give_maple(frame,hand["枫叶舞"],carry.name,point):
+                return True
+        protected={ali.name(n) for n in must_heroes()} | set(ali.FINAL) | {ali.OPENER}
+        full=False
+        swap_target=None
+        swap_slot=None
+        if self._ali_bench_swap is not None:
+            old_round,sold,waiting_name,freed_cell=self._ali_bench_swap
+            if old_round!=self.rounds or sold in self.board.heroes or waiting_name not in bench:
+                self._ali_bench_swap=None
+            else:
+                swap_target,swap_slot=waiting_name,freed_cell
+        if (self.execute and getattr(frame,"state",None)==STATE_PREP and observed.bench_readable
+                and not self.watch_deploy and any(n not in board_by_name for n in bench)):
+            full=self._ali_field_at_capacity(tier)
+            waiting=[n for n in bench if n in protected and n not in board_by_name
+                     and not self._deploy_position_skipped(n) and not self._blocked(f"上阵{n}")]
+            if full and waiting and not self.pending_buys:
+                disposable=[h for h in self.board.heroes.values()
+                            if ali.name(h.name) not in protected
+                            and not self._blocked(f"阿离出售{h.name}")]
+                for hero in sorted(disposable,key=lambda h:(bool(h.equipment),h.awaken,h.level,h.name)):
+                    if self._ali_sell_tracked_hero(frame,hero,observed.energy):
+                        baseline=ali_observation.BASE_FIELD_CAPACITY.get(tier)
+                        self.talk(f"阿离：场上已达{tier}级的{baseline}人上限，出售{hero.name}给必选英雄腾位")
+                        return True
+            if full and not waiting and not self.pending_buys and self._ali_bench_swap_round!=self.rounds:
+                bench_extras=[n for n in bench if n not in protected and not self._deploy_position_skipped(n)
+                              and not self._blocked(f"上阵{n}")]
+                board_extras=[h for h in self.board.heroes.values()
+                              if ali.name(h.name) not in protected and not self._blocked(f"阿离出售{h.name}")]
+                # If the waiting hero already stands elsewhere, only its own
+                # sale can make that exact bench copy an actual replacement.
+                for h in sorted(board_extras,key=lambda h:(bool(h.equipment),h.awaken,h.level,h.name)):
+                    desired=next((n for n in bench_extras if n not in board_by_name or n==ali.name(h.name)),None)
+                    if desired is None:
+                        continue
+                    freed_cell=h.cell
+                    if self._ali_sell_tracked_hero(frame,h,observed.energy):
+                        self._ali_bench_swap=(self.rounds,h.name,desired,freed_cell)
+                        self._ali_bench_swap_round=self.rounds
+                        self.talk(f"阿离：先出售场上{h.name}，确认后上场备战席{desired}")
+                        return True
+            if full:
+                # No new hero can enter; a same-name fusion still costs no slot.
+                bench={n:c for n,c in bench.items() if n in board_by_name}
+                state["bench"]=[n for n in state["bench"] if n in bench]
+        reward_name = self._ali_reward_from_board(frame,observed,cards) if use_battlefield else None
+        if observed.bench_readable and not self.watch_deploy:
+            def bench_priority(name):
+                order = tuple(dict.fromkeys(((ali.CARRY,) if self._ali_carry_swap else ()) +
+                                            (reward_name,ali.OPENER,ali.COINER,ali.CARRY,ali.ENGINE,ali.TANK,*ali.SUPPORT)))
+                return (name not in protected,name!=swap_target,order.index(name) if name in order else len(order))
+            for hero in sorted(bench,key=bench_priority):
+                if (hero in board_by_name or self._deploy_position_skipped(hero)
+                        or self._blocked(f"上阵{hero}")):
+                    continue
+                source = bench[hero]
+                actual = _hero_name(source) or _name(source)
+                preferred = (self._ali_carry_neighbor(frame) if hero==ali.CARRY else None)
+                if hero==swap_target and swap_slot not in self.board.occupied():
+                    preferred=swap_slot
+                preferred = preferred or deploy_cells().get(actual) or deploy_cells().get(hero)
+                # Preserve the configured opening/formation positions.
+                if preferred is None:
+                    advice = ali.deploy_advice(state,board_by_name,hero,"middle","备战席优先上阵",
+                                               lambda action,reason,**fields: fields)
+                    cell = advice.get("cell") or advice.get("preferred_cell")
+                    if cell:
+                        preferred = (cell["row"],cell["column"])
+                sent = self.deploy_hero(frame,source,actual,preferred,
+                                        bench_snapshot=tuple(_name(c) for c in cards))
+                if sent and hero == reward_name:
+                    reward.stage = "end"
+                if sent and hero==swap_target:
+                    self._ali_bench_swap=None
+                if sent or getattr(frame.view,"_wxq_consumed_frame",False):
+                    return bool(sent)
+
+        if self._ali_use_coin_on_empress(frame,cards,observed.bench_readable):
+            return True
+        if self._ali_carry_formation_step(frame):
+            return True
+
+        # 桑启只接开局枫叶舞；普通装备一律留给公孙离。
+        opener = self.board.heroes.get(ali.OPENER)
+        if (opener and not self._ali_carry_swap and "枫叶舞" in hand
+                and self._ali_maple_allowed(opener.name)):
+            center = wa.cell_center(self.config, *opener.cell)
+            target = (self._ali_bounded_hero_drop(frame,opener.name,center) if self.execute
+                      else self._equip_point_for_hero(frame,opener.name,center))
+            if target is not None:
+                return self._ali_give_maple(frame,hand["枫叶舞"],opener.name,target)
+
+        # 同名合成不新增站位；只等待该手牌被消耗。
+        for hero in self.board.heroes.values():
+            name = ali.name(hero.name)
+            if name not in ali.CORE or name not in bench or hero.awaken == 4 or (name==ali.COINER and fusion_pending):
+                continue
+            retry = f"阿离合成{hero.name}"
+            if self._blocked(retry) or self._deploy_capped(hero.name):
+                continue
+            center = wa.cell_center(self.config, *hero.cell)
+            target = (self._ali_bounded_hero_drop(frame,hero.name,center) if self.execute
+                      else self._equip_point_for_hero(frame,hero.name,center))
+            if target is not None:
+                self._block(retry, 3.0)
+                self._note_deploy_try(hero.name)
+                sent = self.use_bench_card(frame, bench[name], hero.name, target)
+                if sent and use_battlefield and self.execute and name == ali.COINER:
+                    self._ali_fusion_pending = (self.rounds,frame.capture_stamp,
+                                               self._exact_bench_count(cards,ali.COINER),time.monotonic())
+                return sent
+        equipment = self._ali_equip_from_bench(frame, hand) if observed.bench_readable else None
+        if equipment is not None:
+            gear, source, hero, point = equipment
+            return self.equip_card(frame, gear, hero, source, point)
+
+        if observed.bench_readable and self._ali_try_bench_effect(frame,cards):
+            return True
+
+        # Book goals use confirmed purchases, never drags or merge counts.
+        if (use_battlefield and not early_upgrade_checked and not self.pending_buys
+                and (self._ali_upgrade_due(self.level) or self._ali_upgrade_sent is not None)):
+            advanced = self._ali_four_card_progression(frame,observed,cards,upgrade_only=True)
+            if advanced or getattr(frame.view,"_wxq_consumed_frame",False):
+                return bool(advanced)
+            tier = self.level
+
+        if use_battlefield:
+            raw_bench = getattr(frame,"_board_bench_cards",cards) or []
+            bench_busy = bool(self.watch_deploy or self._ali_fusion_pending
+                             or self._ali_coin_pending or self._ali_field_sale
+                             or getattr(self,"_effect_followup",None)
+                             or getattr(self,"_ali_special_pending",None))
+            crowded = observed.bench_readable and len(raw_bench) >= 12
+            if bench_busy or crowded:
+                # Do not spend energy filling an already congested bench or
+                # changing its geometry during a pending drag. Next frame
+                # again runs the bench organiser above.
+                reason = "备战席动作待下一帧" if bench_busy else f"备战席{len(raw_bench)}张，优先整理"
+                if reason != getattr(self,"_ali_bench_priority_reason",None):
+                    self.talk(f"阿离：{reason}，暂停购买和刷新")
+                self._ali_bench_priority_reason = reason
+                return False
+            self._ali_bench_priority_reason = None
+
+        stage_hunt = use_battlefield and tier in ali.SHOP_LEVEL_GOALS
+        hunt = None
+        if stage_hunt:
+            # 任一目标满四张后，停止追另一个，给升级留能量。公孙离仍全局必选。
+            hunt = () if self._ali_book_goal_met(tier) else tuple(
+                hero for hero in ali.SHOP_LEVEL_GOALS[tier] if self._ali_shop_allowed(hero,cards)
+            )
+        if offers:
+            available=[r for r in offers if ali.name(r["name"]) not in outstanding]
+            offer=self._ali_pick_shop(available,energy,cards=cards,priority=hunt)
+            if offer is not None:
+                if observed.bench_readable:
+                    frame._buy_bench_cards=cards
+                elif hasattr(frame,"_buy_bench_cards"):
+                    del frame._buy_bench_cards
+                log_timing(f"耗时[棋盘读数→购买决策]:{time.perf_counter()-decision_started:.3f}秒")
+                return self._ali_purchase_pair(frame,offer,available,energy,cards,hunt)
+        if (active_shop and getattr(frame,"state",None)==STATE_PREP
+                and type(energy) is int and not self.pending_buys):
+            # Every offer here already passed this frame's identity/slot checks.
+            # Use the same tier eligibility and limit as the actual purchase path.
+            eligible=[r for r in offers if ali.name(r["name"]) not in outstanding
+                      and type(r.get("price")) is int and r["price"]>0]
+            keep=self._ali_pick_shop(eligible,max((r["price"] for r in eligible),default=0),
+                                     cards=cards,priority=hunt)
+            if keep is not None and keep["price"]>energy:
+                if observed.shop_locked is False:
+                    frame._board_shop_lock=False  # use snapshot, no second read
+                    if self.hold_shop(frame,keep["name"],keep["price"],energy):
+                        return True
+                # Preserve any confirmed target, even if the lock state is unclear.
+            elif self.hold_target is not None:
+                if observed.shop_locked is False and self.lock_round != self.rounds:
+                    self.hold_target=self.lock_round=None
+                elif (observed.shop_locked is True and keep is None
+                      and len({r.get("slot") for r in shop if r.get("kind")=="牌背"
+                               or (r.get("name") and r["name"]==r.get("match_name")
+                                   and float(r.get("score") or 0)>=ali.SHOP_ACCEPT_SCORE)})==len(slots)):
+                    if self.unlock_shop(frame):
+                        return True
+        if not observed.bench_readable:
+            return False
+        if not observed.shop_open:
+            self.talk("阿离：商店折叠，先展开再检查必选英雄")
+            return self.expand_shop(frame)
+
+        refresh_reason = "刷新按钮或费用未读清"
+        refresh_complete = not use_battlefield  # Legacy mode keeps its prior policy.
+        if use_battlefield:
+            wanted = {ali.name(n) for n in (must_heroes() if hunt is None else hunt)
+                      if self._ali_shop_allowed(n,cards)}
+            shown = {ali.name(r["name"]) for r in offers}
+            if tier >= 6:
+                refresh_reason = "已到六级，停止刷新"
+                refresh_complete = True
+            elif not active_shop:
+                refresh_reason = "商店换牌未稳定"
+            elif observed.shop_locked is not False:
+                refresh_reason = "商店已锁或锁定状态未识别"
+                refresh_complete = observed.shop_locked is True
+            elif self.pending_buys or self._blocked("刷新验帧退避"):
+                refresh_reason = "商店有待核对动作"
+            elif self._ali_upgrade_sent is not None or (stage_hunt and self._ali_book_goal_met(tier)):
+                refresh_reason = "购牌目标已达成，等升级"
+                upgrade = getattr(observed,"upgrade",None) or {}
+                refresh_complete = (self._ali_upgrade_sent is None and upgrade.get("kind") in ("visible","hidden")
+                                    and upgrade.get("sufficient_energy") is not True)
+            elif not wanted:
+                refresh_reason = "没有需搜索的必选英雄"
+                refresh_complete = True
+            elif stage_hunt and tier == 2 and (type(energy) is not int or energy < 4):
+                refresh_reason = "二级搜牌能量不足 4，停止刷新"
+                refresh_complete = type(energy) is int and energy < 4
+            elif (wanted | {ali.CARRY}) & shown:
+                refresh_reason = "当前商店已有必选英雄，保留店牌"
+            else:
+                ref = frame_refresh_template(frame)
+                kind, count = (ref.kind,ref.count) if ref is not None else (None,None)
+                free = kind in {"free","temporary"} and type(count) is int and count > 0
+                paid = kind == "paid" and type(count) is int and count > 0
+                reserve_level = tier == 1 and self._ali_book_goal_met(1)
+                if paid and reserve_level:
+                    refresh_reason = "李元芳已买够四张，保留能量升级"
+                    upgrade = getattr(observed,"upgrade",None) or {}
+                    refresh_complete = (upgrade.get("kind") in ("visible","hidden")
+                                        and upgrade.get("sufficient_energy") is not True)
+                elif paid and (type(energy) is not int or energy - count < 3):
+                    refresh_reason = "付费刷新后不足3能量，保留购牌预算"
+                    refresh_complete = type(energy) is int and energy - count < 3
+                if free or (paid and not reserve_level and type(energy) is int and energy - count >= 3):
+                    frame._ali_refresh_eligible = True
+                    self.begin_refresh(frame)
+                    if self.click(frame,wa.refresh_center(self.config),"刷新商店",verify=False):
+                        if paid and self.execute:
+                            self._ali_refresh_balance = (self.rounds,energy-count)
+                        self.talk(f"阿离：{'付费 '+str(count)+' 能量' if paid else '免能量'}刷新找必选英雄")
+                        return True
+                    self.refresh_pending = False
+                    self.refresh_before = self.refresh_prev = None
+                    refresh_reason = "刷新动作未发出"
+                    if getattr(frame.view,"_wxq_consumed_frame",False):
+                        return False
+
+        # 徽章圆环算法以局部图为尺度。只检查阵容中需要觉醒的英雄。
+        for hero in self.board.heroes.values():
+            if not isinstance(frame.view,Image.Image):
+                break  # a visual badge requires a real frame, never synthetic/test metadata
+            if ali.name(hero.name) not in ali.CORE or hero.awaken == 4:
+                continue
+            probe = f"阿离徽章{hero.name}"
+            if self._blocked(probe):
+                continue
+            self._block(probe, 2.0)
+            center = wa.cell_center(self.config, *hero.cell)
+            badge = find_level_badge(frame.view, center)
+            if badge:
+                level, (x, y) = badge
+                w, h = frame.view.size
+                radius = round(h * (BADGE_UP + BADGE_DOWN) / 2)
+                cx, cy = round(x*w), round(y*h)
+                crop = frame.view.crop((cx-radius, cy-radius, cx+radius, cy+radius))
+                hero.level = level
+                hero.awaken = _awaken_from_badge(crop, (.5, .5)) + 1
+            break
+        diagnostic = (tier, count_known, state["yuanfang_purchased"],
+                      state.get("free_refresh"), state.get("can_level"),
+                      observed.shop_locked, state["heluo_banned"],
+                      tuple(bench), state["free_slots"])
+        if diagnostic != getattr(self, "_ali_last_search_diagnostic", None):
+            self._ali_last_search_diagnostic = diagnostic
+            self.talk(f"阿离查店：等级={tier}，李元芳购买次数="
+                      f"{state['yuanfang_purchased'] if count_known else '未知'}，"
+                      f"有免费刷新={state.get('free_refresh', '未确认')}，"
+                      f"可升级={state.get('can_level', '未确认')}，"
+                      f"锁店={observed.shop_locked}，禁河洛={state['heluo_banned']}，"
+                      f"备战席可用英雄={'、'.join(bench) or '无'}")
+        if stage_hunt:
+            eligible_names = {ali.CARRY, *hunt}
+            state["shop"] = [row if row and ali.name(row["name"]) in eligible_names else None
+                             for row in slots]
+        decision = ali.choose(dict(state,allow_trial_deploy=False,
+                                   free_refresh=state.get("free_refresh") if not use_battlefield else False,
+                                   refresh_price=state.get("refresh_price") if not use_battlefield else None))
+        if (decision["action"] == "review_position" and decision.get("card") == ali.TANK
+                and decision.get("occupied_by") == [ali.OPENER] and ali.TANK in bench):
+            # 桑启仍在场，使用已有的避让和重试逻辑，保留前排。
+            return self.deploy_hero(frame, bench[ali.TANK], ali.TANK, deploy_cells()[ali.TANK],
+                                    bench_snapshot=tuple(_name(c) for c in cards))
+        if decision["action"] == "review_position" and decision.get("card") in bench:
+            decision = ali.choose(dict(state,allow_trial_deploy=False))
+        action, name = decision["action"], decision.get("card")
+        if action != "hold":
+            self.talk(f"阿离：{action} {name or ''} {decision['reason']}")
+        if action == "deploy" and name in bench and not self._deploy_position_skipped(name):
+            cell = decision.get("cell")
+            preferred = (cell["row"], cell["column"]) if cell else None
+            source = bench[name]
+            return self.deploy_hero(frame, source, _hero_name(source) or _name(source), preferred,
+                                    bench_snapshot=tuple(_name(c) for c in cards))
+        if action == "buy":
+            if stage_hunt:
+                return False  # only the already-checked tier targets are eligible
+            slot = decision["slot"]
+            target = slots[slot - 1]
+            if not shop_ready or ali.name(target["name"]) in outstanding or not self._ali_shop_allowed(target["name"],cards):
+                return False
+            if name in bench and name != ali.COINER:
+                return False
+            return self.buy(frame, slot, target["name"], target["cost"], state["energy"])
+        if action == "level_up" and not (use_battlefield and tier in (1,2,3,4,5,6)) and not self._blocked("升级"):
+            if tier > 1 and self._ali_confirmation(observed.level) != confirm:
+                return False
+            self._block("升级", 3.0)
+            if tier > 1:
+                self.ali_confirm_after = confirm["stamp"]
+            return self.key(frame, "upgrade", "升级", decision["reason"])
+        if (shop_ready and not self.pending_buys and action in ("refresh_free", "refresh")
+                and (not use_battlefield or request == "refresh" and not stage_hunt and tier < 6)
+                and not self._blocked("刷新验帧退避")):
+            if action == "refresh":
+                if self._ali_confirmation(observed.level) != confirm:
+                    return False
+                self.ali_confirm_after = confirm["stamp"]
+            self.begin_refresh(frame)
+            if self.click(frame, wa.refresh_center(self.config), "刷新商店", verify=False):
+                return True
+            self.refresh_pending = False
+            self.refresh_before = self.refresh_prev = None
+            return False
+        single = action == "bind_umbrella"
+        if single and (request != "bind_umbrella" or confirm.get("card") != name):
+            return False
+        if single or (action == "use_effect" and name in ("妙音", "天籁琴音", "破境之证", "神明垂佑")):
+            target = None
+            if name == "枫叶舞" and not self._ali_maple_allowed(decision.get("target")):
+                return False
+            if decision.get("target"):
+                hero = next(h for h in self.board.heroes.values() if ali.name(h.name) == decision["target"])
+                center=wa.cell_center(self.config,*hero.cell)
+                target = (self._ali_bounded_hero_drop(frame,hero.name,center)
+                          if self.execute and name=="枫叶舞" else self._equip_point_for_hero(frame,hero.name,center))
+                if target is None:
+                    return False
+            if self._blocked(name):
+                return False
+            self._block(name, 3.0)
+            if single:
+                if self._ali_confirmation(observed.level) != confirm:
+                    return False
+                self.ali_confirm_after = confirm["stamp"]
+            if name == "枫叶舞":
+                return self._ali_give_maple(frame,hand[name],hero.name,target)
+            return self.use_bench_card(frame, hand[name], name, target)
+        if action == "equip":
+            hero=self._ali_carry_equipment_slot()
+            if hero is None or len(hero.equipment)>=MAX_EQUIP_SLOTS:
+                return False
+            point=wa.cell_center(self.config,*hero.cell)
+            return self.equip_card(frame,name,hero.name,hand[name],point)
+        if action == "hold" and not observed.shop_open:
+            self.talk("阿离：商店折叠，先展开再判断是否有牌可买")
+            return self.expand_shop(frame)
+        if action == "hold":
+            equipment = self._ali_equip_from_bench(frame, hand)
+            if equipment is not None:
+                gear, source, hero, point = equipment
+                return self.equip_card(frame, gear, hero, source, point)
+            shop_clear = active_shop and self._ali_ready_shop_clear(offers,energy,cards,priority=hunt)
+            bench_clear = observed.bench_readable and self._ali_ready_bench_clear(frame, cards)
+            skipped = [n for n in bench if self._deploy_position_skipped(n)]
+            status = ("已识别牌位无可买目标" if shop_clear else "已识别牌位仍有可买目标或商店未打开",
+                      "备战席已读清" if bench_clear else "备战席未读清",
+                      f"本回合跳过上阵：{'、'.join(skipped)}" if skipped else "无可执行上阵",
+                      "无可佩戴装备",
+                      f"未刷新：{refresh_reason}")
+            self.talk("阿离停手检查：" + "；".join(status))
+            # A transient rejection or animation is not a decision to stop D.
+            # No fixed waiting period: dispatch as soon as the next frame
+            # proves all remaining actions are genuinely exhausted.
+            pending_action = (self.pending_buys or self.refresh_pending or self._shop_toggle_pending
+                              or self.watch_deploy or self.pending_sales or self._ali_field_sale
+                              or self._ali_upgrade_sent is not None or getattr(self,"_effect_followup",None))
+            if use_battlefield and (not refresh_complete or pending_action):
+                return False
+            if (self.board.heroes and shop_clear and bench_clear
+                    and not getattr(frame.view, "_wxq_consumed_frame", False)):
+                return self._ready_tail(frame)
+        return False
+
+    def _ali_offer(self, frame, auction=False):
+        if auction:
+            options = wa.read_auction_cards(frame.view, self.config, self.catalogs)
+            if self._auction_target is not None:
+                self._advance_auction_target(frame, options)
+                return
+        else:
+            raw = wa.read_selection_options(frame.view, wa.talent_band(self.config), self.catalogs)
+            options = wa.actionable_talent_options(raw, frame.view, self.config)
+        offers = [str(c.get("name") or c.get("text") or "").strip() for c in options]
+        state = dict(round=getattr(frame, "round", None) or self.rounds,
+                     phase="auction" if auction else "talent", board=self._ali_board(), offers=offers)
+        if auction:
+            state["must_heroes"] = must_heroes()
+            if self.execute:
+                # A rejected or already processed listing must not prevent the next mandatory bid.
+                canonical = [ali.name(value) for value in offers]
+                state["offers"] = [label for label, key, card in zip(offers, canonical, options)
+                                   if key and canonical.count(key) == 1
+                                   and key not in self.auction_skip
+                                   and card.get("slot") not in self.auction_seen_slots
+                                   and self._auction_probe_allowed(card)]
+        decision = ali.choose(state)
+        name = decision.get("card")
+        if auction:
+            listing = "、".join(filter(None, offers)) or "未识别"
+            summary = f"阿离拍卖：候选 {listing}；{decision['reason']} {name or ''}".rstrip()
+            if (cap := decision.get("suggested_bid_cap")) is not None:
+                summary += f"，参考上限 {cap} 能量"
+            if not self._blocked(summary):
+                self._block(summary, 12.0)
+                self.talk(summary)
+            canonical_offers = [ali.name(value) for value in offers]
+            if self.execute and cap is not None and canonical_offers.count(name) == 1:
+                card = options[canonical_offers.index(name)]
+                if (name not in self.auction_skip
+                        and card.get("slot") not in self.auction_seen_slots
+                        and self._auction_probe_allowed(card)):
+                    self._select_auction_target(frame, card, priority=True, limit=cap)
+            return
+        if not options:
+            # Previously selected talent previews can be classified as choices.
+            # Dismiss promptly using the native ESC-then-space shortcut.
+            if not self._blocked("阿离天赋退出"):
+                self._block("阿离天赋退出",1.0)
+                self.talk("阿离：未读到可点击的天赋，按 ESC+空格 退出")
+                self.key(frame,"blank_esc_first","退出天赋详情")
+            return
+        if decision["action"] == "choose_talent":
+            index = decision.get("offer_index")
+            choice = options[offers.index(name) if index is None else index]
+            reason = decision["reason"]
+        else:
+            choice = options[0]
+            reason = "候选位置已确认，选择首个可用天赋"
+        name = wa._talent_label(choice)
+        self.talk(f"阿离：{reason} {name}")
+        sent = act.select_talent(
+            frame, (float(choice["centre"]) / frame.view.width, wa.talent_click_y(self.config)),
+            "选择天赋", execute=self.execute, owner=self.owner,
+            target_bbox=action_regions.card_bounds(choice), detail=name)
+        if sent is not False:
+            self._record_talent(choice, "伞阿离")
+            self._arm_talent_space(frame=frame,box=action_regions.card_bounds(choice))
+
     def prep_step(self, frame: Frame, allow_deploy: bool = True) -> bool:
         """执行一个备战动作;没有可做的动作时点击准备并返回 True。
 
@@ -9032,42 +11060,66 @@ class Player:
         # Frame 截图时已经读过顶栏，同一帧没有读到则不再重复识别。
         rounds = getattr(frame, "round", None)
         if rounds is not None and rounds != self.rounds:
+            self._ali_core_search = None
             self.rounds = rounds
-            self._field_sale_close_attempts.clear()
             # 上一回合的天赋展示页不会跨回合留着,别拿旧时间戳去点空白。
             self.talent_selected_at = 0.0
             self.expand_wait_until = 0.0
+            if lineups.ali_mode:
+                self._shop_toggle_pending = self._shop_toggle_confirmed_at = None
             # 备战段计时从回合切换算起(超时收手机制已删除)。
             self.prep_since = time.time()
         if not allow_deploy:
             # 战斗阶段允许按原策略买牌；备战结束状态不跨阶段。
             self._shop_ready_round = None
-            self._shop_ready_close_tries = 0
+            if lineups.ali_mode:
+                self._shop_toggle_pending = self._shop_toggle_confirmed_at = None
         if self.prep_since <= 0:
             self.prep_since = time.time()
         # 开局左侧"我的/阵容组合"抽屉常是展开的,会挡住备战席和准备按钮,
         # 点战场空白处把它收起来,再按备战流程走。
-        if lineup_panel_open(frame.view):
+        battlefield_ready = (lineups.ali_mode and getattr(self,"ali_battlefield_reader",None) is not None
+                             and frame.state == STATE_PREP and frame.screen is None
+                             and bool(getattr(frame,"visual_vote",{}).get("ali_hud_verified")))
+        if not battlefield_ready and lineup_panel_open(frame.view):
             self.talk("左侧阵容面板挡住了备战,按 ESC+空格 关闭")
             self.key(frame, "blank", "关闭阵容面板")
             return True
-        if allow_deploy and self._fast_prep_allowed(frame):
+        if lineups.ali_mode and not allow_deploy:
+            return False
+        if not lineups.ali_mode and allow_deploy and self._fast_prep_allowed(frame):
             if self._fast_shop_buy(frame, must) or getattr(frame.view, "_wxq_consumed_frame", False):
                 return True
             if self._fast_deploy(frame) or getattr(frame.view, "_wxq_consumed_frame", False):
                 return True
-        observed = read_board_frame(frame, self.config, self.shop_slots())
-        self._release_shop_toggle(frame, observed.shop_open)
-        if self._shop_toggle_inflight(frame, observed.shop_open):
-            return True
+        reader = getattr(self,"ali_battlefield_reader",None) if lineups.ali_mode else None
+        fast_level = getattr(reader,"fast_level",None)
+        board_started = time.perf_counter()
+        want_upgrade = reader is not None and (self._ali_upgrade_due(self.level)
+                         or self._ali_upgrade_sent is not None or bool(self.pending_buys))
+        fast_upgrade = getattr(reader,"fast_upgrade",None) if want_upgrade else None
+        observed = getattr(frame,"board_data",None)
+        if observed is None:
+            observed = read_board_frame(frame,self.config,self.shop_slots(),fast_level=fast_level,
+                                        fast_upgrade=fast_upgrade,fast_energy=getattr(reader,"fast_energy",None))
+        if reader is not None:
+            log_timing(f"耗时[策略读取本帧棋盘]:{time.perf_counter()-board_started:.3f}秒")
+        if reader is not None:
+            if self._ali_wait_shop_open(frame, observed.shop_open):
+                return True
+            if (frame.state == STATE_PREP and not observed.shop_open
+                    and self._shop_ready_round != self.rounds):
+                return self.expand_shop(frame)
+        else:
+            self._release_shop_toggle(frame,observed.shop_open)
+            if self._shop_toggle_inflight(frame,observed.shop_open):
+                return True
         # 不只在回合切换时校验：错误拖拽即使发生在当前回合，也要在
         # 下一张可识别的备战画面中及时清掉，不能长期污染棋盘摘要。
         self._reconcile_empty_board(frame)
-        if self._continue_field_sale(frame):
-            return True
         # 每回合开战前更新一次棋盘状态(英雄等级/位置)。放在收起阵容面板
         # 之后,看得见战场才读得准;每回合只做一次,不会拖慢每个备战动作。
-        if self.board.updated_round != self.rounds:
+        if reader is None and self.board.updated_round != self.rounds:
             self.refresh_board(frame, rounds if rounds is not None else self.rounds)
         # 等级只接受本帧实读；读不到则保留策略等级，不用回合推算。
         odds_level = observed.level
@@ -9079,6 +11131,12 @@ class Player:
                 self.pending_upgrade = None
         cards = list(observed.bench_cards)
         frame._buy_bench_cards = cards
+        if lineups.ali_mode:
+            sent = self._ali_prep(frame,observed,cards)
+            if (reader is not None and not sent and not getattr(frame.view,"_wxq_consumed_frame",False)
+                    and self.board.updated_round != self.rounds):
+                self.refresh_board(frame,rounds if rounds is not None else self.rounds)
+            return sent
         # 镜像牌按**文字原文**判断("无穷镜像"会被目录模糊落到英雄"镜"上,
         # 解析名不能拿去比 MIRROR_USE_CARDS);日志仍显示解析后的完整名字。
         names = [_name(card) for card in cards]
@@ -9110,21 +11168,22 @@ class Player:
         # _effect_use_capped 每回合封顶 2 次。
         if self.watch_used:
             now_ts = time.time()
-            keep: list[tuple[str, float]] = []
-            for watch_name, watched_at in self.watch_used:
+            keep: list[tuple[str, float, int | None]] = []
+            for watch_name, watched_at, pouch_count in self.watch_used:
                 if now_ts - watched_at > 15.0:
                     continue
                 if now_ts - watched_at <= 1.5:
-                    keep.append((watch_name, watched_at))
+                    keep.append((watch_name, watched_at, pouch_count))
                     continue
-                if any(wa._same_card_name(item, watch_name) for item in names):
-                    self._block(watch_name, 60.0)
-                    self.talk(
-                        f"{watch_name} 上次拖到英雄身上没有生效(牌还在备战席),"
-                        "60 秒内不再用"
-                    )
+                if pouch_count is not None:
+                    # Another bag of the same type is not proof that the drag failed.
+                    if count_effect_pouches(cards) < pouch_count:
+                        continue
+                elif not any(wa._same_card_name(item, watch_name) for item in names):
+                    keep.append((watch_name, watched_at, pouch_count))
                     continue
-                keep.append((watch_name, watched_at))
+                self._block(watch_name, 60.0)
+                self.talk(f"{watch_name} 上次使用未确认（备战席数量未减少），60 秒内不再用")
             self.watch_used = keep
         if self.watch_deploy:
             self._settle_deploy_watch(frame, frame_population(frame))
@@ -9460,8 +11519,14 @@ class Player:
             for card in cards
             if _is_effect_card(card) and not self._blocked(_effect_use_name(card))
         ]
+        effects.sort(key=lambda card: not _is_effect_pouch(_effect_use_name(card)))
         for card in effects:
             name = _effect_use_name(card)
+            pouch = _is_effect_pouch(name)
+            if pouch and (frame.state != STATE_PREP
+                          or action_regions.card_bounds(card) is None
+                          or any(count is not None for _, _, count in self.watch_used)):
+                continue
             # 2026-11-30 12:20 bug1 修复:每回合每张牌最多试用 2 次。OCR 残影
             # /假成功会让同一张牌被反复重试("简易协作"9 次死循环)。
             if self._effect_use_capped(name):
@@ -9507,7 +11572,7 @@ class Player:
                 # 14 次(OCR 截断成"终极复",规则表匹配不到就重试)。下一帧
                 # 顺路看它有没有真从备战席消失,还在就封 60 秒。
                 # 2026-11-30 12:20 bug1:改队列(同名多张牌会同时待核)。
-                self.watch_used.append((name, time.time()))
+                self.watch_used.append((name, time.time(), count_effect_pouches(cards) if pouch else None))
                 if "遗志" in name and target_hero is not None:
                     # 遗志把目标英雄从场上移除:棋盘状态同步删掉,空出的格
                     # 之后可以给别的英雄。
@@ -9555,7 +11620,7 @@ class Player:
                 )
                 if self._attempt_field_sale(frame, name, cell):
                     return True
-            # 无法确认身份的场上单位不占用整帧，也不尝试出售。
+            # 不处理没有上阵记录的场上单位。
 
         # 4. 非必拿英雄:四级以前白给的直接上场提升质量,不直接出售
         #     (2026-11-30 用户策略);四级以后才卖掉。
@@ -10037,22 +12102,9 @@ class Player:
             if options:
                 # 有选择框,优先处理选择框,不收起商店
                 return False
-            # 2026-11-30 用户流程:没有可执行的操作后 → 关闭商店 → 读取场上
-            # 信息 → 点击准备。商店展开会遮挡战场(读不准场上),先收起。
-            # 2026-12-01 用户确认:上场英雄时商店自动折叠,但读场上信息前
-            # 还是需要收起商店(保证战场完全可见)。
-            if self._shop_ready_round != self.rounds:
-                self._shop_ready_round = self.rounds
-                self._shop_ready_close_tries = 0
-            if self._shop_ready_close_tries < 2 and self.collapse_shop(frame):
-                self._shop_ready_close_tries += 1
-                return True  # 等新帧确认折叠，不能在收店动画时立即反向展开
-            # 两次收不起也不能空转一整轮；准备按钮已在本帧独立确认。
-            # 如果店牌仍遮住棋盘，这次不读取不完整的场上数据。
-            if self.board.updated_round != self.rounds and not shop_open(frame):
-                self.refresh_board(
-                    frame, getattr(frame, "round", None) or self.rounds
-                )
+            # 商店展开不遮挡此棋盘，准备按钮已由本帧确认。不主动收店。
+            if self.board.updated_round != self.rounds:
+                self.refresh_board(frame, getattr(frame, "round", None) or self.rounds)
             if not allow_deploy:
                 # 战斗阶段：买牌/刷新等动作都做完了就等战斗结束，绝不按 G。
                 return False
@@ -10062,6 +12114,7 @@ class Player:
             self.talk(f"没有可执行的动作，尝试{label}")
             if not self.key(frame, "ready", label):
                 return False
+            self._shop_ready_round = self.rounds
             # 按 G 后立刻截图确认取消准备按钮是否出现。
             # 出现 → 已准备就绪,设置等待开战中;不出现 → 下一帧继续检测。
             try:
@@ -10107,9 +12160,11 @@ class Player:
         return False
 
     # -- 天赋 -------------------------------------------------------------
-    def _arm_talent_space(self) -> None:
+    def _arm_talent_space(self, *, frame=None, box=None) -> None:
         self.talent_selected_at = time.time()
         self._talent_space_until = self.talent_selected_at + 7.0 if self.execute else 0.0
+        self._ali_talent_click_proof = ((frame.view,box)
+                                        if self.execute and frame is not None and box else None)
 
     def _apply_action_recovery(self, frame: Frame) -> bool:
         if not self.execute:
@@ -10152,6 +12207,10 @@ class Player:
             # Single centered preview's name and art; verified as a card,
             # not a generic empty board region or old pre-click selection.
             proof=(.40,.29,.60,.67)
+        elif frame.state==STATE_TALENT and name is None and label=="天赋选择":
+            original=getattr(self,"_ali_talent_click_proof",None)
+            if original and frame_guard.verify_roi(original[0],frame.view,original[1]):
+                proof=original[1]  # same post-click selection still visible
         elif frame.state in (STATE_BATTLE,STATE_AUCTION,STATE_LOBBY) or (
                 frame.state==STATE_PREP and (
                     getattr(frame,"visual_vote",{}).get("prep_controls_verified")
@@ -10168,8 +12227,45 @@ class Player:
         try:
             wa.press_talent_space(frame,proof,self.owner)
         except (RuntimeError,OSError,ValueError) as exc:
-            self.talk(f"天赋后空格未确认：{exc}")
+            self.talk(f"天赋后 Esc+空格未确认：{exc}")
         return True
+
+    def ali_maple_choice_step(self, frame: Frame, *, enabled: bool = False) -> None:
+        """One right-column suggestion/selection per confirmed Maple panel."""
+        if (not lineups.ali_mode or frame.state != ali_observation.MAPLE_STATE
+                or getattr(self, "_ali_maple_latched", False)):
+            return
+        choices = ali_observation.maple_choices(frame.view)
+        if len(choices) != 3:
+            return
+        self.talk(f"阿离枫舞强化：选择第 3 项「{choices[2]}」")
+        if not enabled:
+            self._ali_maple_latched = True
+            return
+        fresh = frame
+        if self.execute:
+            try:
+                fresh = Frame(self.execute, read_state=False)
+            except (OSError, RuntimeError, ValueError):
+                self.talk("阿离枫舞强化：未取到复核帧，不点击")
+                return
+            old_stamp = getattr(frame, "capture_stamp", None)
+            new_stamp = getattr(fresh, "capture_stamp", None)
+            if old_stamp is None or new_stamp is None or new_stamp <= old_stamp:
+                self.talk("阿离枫舞强化：不是新帧，不点击")
+                return
+        fresh_choices = ali_observation.maple_choices(fresh.view)
+        if (fresh_choices != choices and not (
+                len(fresh_choices)==3 and ali_observation.MAPLE_POSITIONAL_OPTIONS in (choices,fresh_choices))):
+            return
+        target = ali_observation.maple_click_target(fresh.view, wa.read_visible_texts)
+        if target is None:
+            self.talk("阿离枫舞强化：右侧牌名未复核，不点击")
+            return
+        point, bounds = target
+        if self.click(fresh, point, f"阿离枫舞强化 {fresh_choices[2]}", target_bbox=bounds):
+            self._ali_maple_latched = True
+            self.talk("阿离枫舞强化：已提交右侧选择；尚未核实获得")
 
     def xiangxiang_choice_step(self, frame: Frame) -> bool:
         options = wa.read_xiangxiang_overlay(frame.view)
@@ -10224,6 +12320,8 @@ class Player:
             self.talk("策略:天赋选择画面长时间没变化,可能是天赋展示页,按 ESC+空格 关闭")
             self.key(frame, "blank", "关闭天赋展示")
             return
+        if lineups.ali_mode:
+            return self._ali_offer(frame)
         self.talk("策略:按天赋牌排序选择天赋")
         try:
             observed_round=getattr(frame,"round",None)
@@ -10266,7 +12364,9 @@ class Player:
                         )
                         self.key(frame, "blank", "关闭天赋预览")
                         return
-                    # 只读出一张：不再空转报错，直接点这一张（总比卡住好）。
+                    if not wa.actionable_talent_options(options, frame.view, self.config):
+                        self.talk("天赋候选缺少可用边界或已停用，下一帧重识别")
+                        return
                     self.talk(
                         f"天赋只读到 {len(options)} 张"
                         f"（{choice.get('text') or '?'}，模板={rule_label or '无'}），"
@@ -10278,9 +12378,10 @@ class Player:
                             float(choice["centre"]) / frame.view.width,
                             wa.talent_click_y(self.config),
                         ),
-                        "选择天赋(只读到一张)",
+                        "选择天赋",
                         execute=self.execute,
-                        owner=self.owner,target_bbox=action_regions.card_bounds(choice),
+                        owner=self.owner, target_bbox=action_regions.card_bounds(choice),
+                        detail=f"{wa._talent_label(choice)}（只读到一张）",
                     )
                     if self.execute and sent is False:
                         return
@@ -10295,9 +12396,13 @@ class Player:
                         "已存图，下一帧重试"
                     )
                 return
-            choice = options[0]
+            eligible = wa.actionable_talent_options(options, frame.view, self.config)
+            if not eligible:
+                self.talk("天赋候选缺少可用边界或已停用，下一帧重识别")
+                return
+            choice = eligible[0]
             self.talk(
-                f"天赋不在优先度表里({exc}),改选最左边一张:"
+                f"天赋读取兜底({exc}),改选最左边的可用候选:"
                 f"{choice.get('text') or '?'}"
             )
             sent = act.select_talent(
@@ -10306,9 +12411,10 @@ class Player:
                     float(choice["centre"]) / frame.view.width,
                     wa.talent_click_y(self.config),
                 ),
-                "选择天赋(表外兜底)",
+                "选择天赋",
                 execute=self.execute,
-                owner=self.owner,target_bbox=action_regions.card_bounds(choice),
+                owner=self.owner, target_bbox=action_regions.card_bounds(choice),
+                detail=f"{wa._talent_label(choice)}（表外兜底）",
             )
             if self.execute and sent is False:
                 return
@@ -10341,300 +12447,165 @@ class Player:
         wa.note_frame_view(view)
         return view
 
+    @staticmethod
+    def _auction_label(card):
+        return str(card.get("name") or card.get("text") or "")
+
     def auction_step(self, frame: Frame) -> None:
+        if lineups.ali_mode:
+            return self._ali_offer(frame, auction=True)
         cards = wa.read_auction_cards(frame.view, self.config, self.catalogs)
-        listing = "、".join(
-            str(card.get("name") or card.get("text") or "?") for card in cards
-        )
-        # 拍卖准备(最多两分钟)和"没有可竞拍的牌"时每一帧都会走到这里:
-        # 同一份牌面只报一次,不然一整场刷出几百行一样的"跳过",真正的
-        # 变化全被埋掉。
+        listing = "、".join(self._auction_label(card) or "?" for card in cards)
         if listing != self.auction_listing:
             self.auction_listing = listing
             self.talk(f"拍卖卡牌:{listing or '(空)'}")
+        if self._auction_target is not None:
+            self._advance_auction_target(frame, cards)
+            return
         if getattr(frame, "visual_vote", {}).get("auction_raise_fallback"):
             self._auction_raise(frame, cards, listing)
             return
         must = must_heroes()
         extras = extra_heroes()
-        # 必选的英雄牌 = 必拿英雄 + 还没拥有的额外英雄(弈星,每局一只):
-        # 拍卖里有就正常竞拍它(3 能量上限内跟价),按 策略/固定站位 的
-        # 序号排、序号小的先拍。2026-11-29 用户确认"必选=必拿":旧规则
-        # "必拿一律不拍、只拍非必拿"作废--拍卖里见到猪八戒要抢的是它,
-        # 不是拍大乔。没有必选牌的场次走 _auction_raise 抬价。
-        order = {
-            hero: index for index, hero in enumerate(hero_priority_order())
-        }
-        chosen = None
-        for card in sorted(
-            cards,
-            key=lambda item: order.get(str(item.get("name") or ""), len(order)),
-        ):
+        order = {hero: i for i, hero in enumerate(hero_priority_order())}
+        for card in sorted(cards, key=lambda item: order.get(self._auction_label(item), len(order))):
             name = str(card.get("name") or "")
-            category = str(card.get("category") or "")
-            if category != "英雄" or not name:
-                continue
-            if name in self.auction_skip:
-                # 本场拍卖已经放弃过一次,别再点开反复跟价。
-                continue
-            # 2026-11-30 12:20 bug2:按物理位置(slot)去重,防 OCR 名字
-            # 变体(ZL拉拉裤/乙L粒拉裤)把同一张卡反复点开。
             slot = int(card.get("slot") or 0)
-            if slot and slot in self.auction_seen_slots:
+            if (card.get("category") != "英雄" or not name or name in self.auction_skip
+                    or slot in self.auction_seen_slots or not self._auction_probe_allowed(card)):
                 continue
             if name in must or (name in extras and name not in self.extra_owned):
-                chosen = card
-                break
-        if chosen is None:
-            self._auction_raise(frame, cards, listing)
-            return
-
-        label = str(chosen.get("name") or chosen.get("text") or "?")
-        chosen_slot = int(chosen.get("slot") or 0)
-        limit = 3
-        # 点卡牌是让"出价"按钮出现的前提。
-        selected = act.select_auction_card(
-            frame, chosen["centre"], "选择拍卖卡牌",
-            execute=self.execute, owner=self.owner, detail=label,
-            target_bbox=action_regions.card_bounds(chosen),
-        )
-        if selected is False:
-            return
-        after_view = self._view(frame)
-        price = wa.read_bid_price(after_view, self.config)
-        if price is None:
-            misses, give_up = auction_no_button_action(
-                self.auction_nobutton, label
-            )
-            if give_up:
-                # 连点几次都不出"出价"按钮:多半是能量不够,顶栏在弹
-                # "当前能量不足,无法购买卡牌"。这场别再点它,下一帧换一张。
-                self.auction_skip.add(label)
-                if chosen_slot:
-                    self.auction_seen_slots.add(chosen_slot)
-                self.talk(
-                    f"拍卖:{label} 连点 {misses} 次都没有出价按钮"
-                    "(能量不足?),这场放弃这张"
-                )
-            else:
-                self.talk("拍卖:点了卡牌还没出现「出价」按钮,下一帧再看")
-            return
-        if chosen_slot:
-            self.auction_seen_slots.add(chosen_slot)
-        self.auction_nobutton.pop(label, None)
-        self.talk(f"策略:竞拍 {label}(按钮下一口 {price}),超过 {limit} 能量放弃")
-        bid_x, bid_y, bid_width, bid_height = wa.auction_bid_button(
-            self.config, after_view
-        )
-        bid_point = (bid_x + bid_width / 2, bid_y + bid_height / 2)
-        # 自己已经出到多少,跨帧记着(也在 日志/拍卖出价状态.json 里留一份,
-        # 另一个进程重复调用 auction 时就不会从"没出过价"重新开始)。
-        last = self.auction_bids.get(label)
-        if last is None:
-            last = wa.load_auction_bid(label)
-        repeats = 0
-        said: tuple[str, int | None] | None = None
-        deadline = time.time() + 45
-        while time.time() < deadline:
-            decision, reason = wa.auction_decision(price, last, limit, repeats)
-            if decision == "stop":
-                if price is None:
-                    self.talk(
-                        f"拍卖:{label} 的拍卖结束(已在 {last} 能量出价)"
-                        if last
-                        else "拍卖:结束"
-                    )
-                elif price > limit:
-                    self.auction_skip.add(label)
-                    self.talk(f"拍卖:出价 {price} 超过 {limit} 能量,放弃 {label}")
-                else:
-                    self.talk(f"拍卖:{reason}")
+                self._select_auction_target(frame, card, priority=True)
                 return
-            if decision == "wait":
-                if said != (decision, price):
-                    said = (decision, price)
-                    self.talk(f"拍卖:{reason}")
-                low = price is not None and last is not None and price <= last
-                repeats = repeats + 1 if low else 0
-            else:
-                act.place_bid(
-                    SimpleNamespace(view=after_view,rect=frame.rect), bid_point, "出价",
-                    target_bbox=frame_guard.from_xywh(wa.auction_bid_button(self.config,after_view)),
-                    execute=self.execute, owner=self.owner,
-                    detail=f"{label},{price} 能量(上限 {limit})",
-                )
-                last = price
-                self.auction_bids[label] = price
-                repeats = 0
-                said = None
-                if self.execute:
-                    wa.save_auction_bid(label, price)
-                else:
-                    # 演练不会真的点击,价格不会变;出一次价就交给下一帧。
-                    return
-            # 2026-11-30 12:36 用户要求:拍卖即时性高,跟价也要快,
-            # 删掉 1.2 秒等待,紧密重读价格(仍领先/被超都快速响应)。
-            after_view = self._view(frame)
-            price = wa.read_bid_price(after_view, self.config)
-        self.talk(f"拍卖:{label} 跟价超时,停止(最后出价 {last})")
+        self._auction_raise(frame, cards, listing)
 
-    def _auction_click_bid(self, frame: Frame, view: Image.Image, label: str) -> None:
-        """点"出价"按钮(按下一口的价格出价),并记下我们出到多少。"""
-        bid_x, bid_y, bid_width, bid_height = wa.auction_bid_button(
-            self.config, view
+    def _auction_probe_allowed(self, card) -> bool:
+        slot = int(card.get("slot") or 0)
+        return (action_regions.card_bounds(card) is not None
+                and time.monotonic() >= self.auction_probe_at.get(slot, 0.0))
+
+    def _auction_identity(self, card):
+        label = self._auction_label(card)
+        return ali.name(label.strip()) if lineups.ali_mode else label
+
+    def _select_auction_target(self, frame, card, *, priority, limit=3):
+        name = self._auction_identity(card)
+        slot = int(card.get("slot") or 0)
+        bounds = action_regions.card_bounds(card)
+        if not name or not slot or bounds is None:
+            return
+        # Only one mouse input per recognized frame. The next main-loop frame
+        # must independently show the same card and the new bid control.
+        if act.select_auction_card(frame, card["centre"], "选择拍卖卡牌",
+                                   execute=self.execute, owner=self.owner,
+                                   detail=name, target_bbox=bounds) is False:
+            return
+        self.auction_probe_at[slot] = time.monotonic() + 3.0
+        self._auction_target = SimpleNamespace(
+            name=name, slot=slot, cx=card["centre"][0], priority=priority, limit=limit,
+            stamp=max(frame.captured_at, time.time()) if self.execute else frame.captured_at,
+            last=None, empty=0,
         )
-        act.place_bid(
-            SimpleNamespace(view=view,rect=frame.rect),
-            (bid_x + bid_width / 2, bid_y + bid_height / 2),
-            "出价",
-            target_bbox=frame_guard.from_xywh((bid_x,bid_y,bid_width,bid_height)),
-            execute=self.execute,
-            owner=self.owner,
-            detail=f"{label},2 能量(抬价上限 2)",
+
+    def _advance_auction_target(self, frame, cards) -> None:
+        target = self._auction_target
+        if frame.captured_at <= target.stamp:
+            return
+        target.stamp = frame.captured_at
+        still_present = any(
+            self._auction_identity(c) == target.name and abs(c["centre"][0] - target.cx) < .024
+            and int(c.get("slot") or 0) == target.slot and action_regions.card_bounds(c)
+            for c in cards
         )
+        price = wa.read_bid_price(frame.view, self.config) if still_present else None
+        if price is None:
+            target.empty += 1
+            if target.empty >= 2:
+                if target.last is not None:
+                    self.auction_seen_slots.add(target.slot)
+                elif target.priority:
+                    _, give_up = auction_no_button_action(self.auction_nobutton, target.name)
+                    if give_up:
+                        self.auction_skip.add(target.name)
+                self._auction_target = None
+                self.auction_raise_active = None
+            return
+        target.empty = 0
+        self.auction_nobutton.pop(target.name, None)
+        if not target.priority:
+            if target.last is None and price != 2:
+                self._auction_target = None
+                return
+            if target.last is not None:
+                if price >= 4:
+                    self.auction_skip.add(target.name)
+                    self._auction_target = None
+                    self.auction_raise_active = None
+                # 3 is leading; <=2 may be a stale button. Never repeat the
+                # same bid on an unchanged reading in this branch.
+                return
+            if self._auction_click_bid(frame, frame.view, target.name) is not False:
+                target.last = 2
+                self.auction_seen_slots.add(target.slot)
+                self.auction_raise_active = target.name
+                if self.execute:
+                    target.stamp = time.time()
+            return
+        # Respect the selected card’s price cap and leading detection, and do not
+        # place another bid on the same or a backwards price reading.
+        if target.last is None:
+            target.last = self.auction_bids.get(target.name)
+            if target.last is None:
+                target.last = wa.load_auction_bid(target.name)
+        decision, _ = wa.auction_decision(price, target.last, target.limit)
+        if decision == "stop":
+            self.auction_seen_slots.add(target.slot)
+            self.auction_skip.add(target.name)
+            self._auction_target = None
+            return
+        if decision != "bid":
+            return
+        x,y,w,h = wa.auction_bid_button(self.config, frame.view)
+        sent = act.place_bid(frame, (x+w/2,y+h/2), "出价",
+                             target_bbox=frame_guard.from_xywh((x,y,w,h)),
+                             execute=self.execute, owner=self.owner,
+                             detail=f"{target.name},{price} 能量(上限 {target.limit})")
+        if sent is not False:
+            target.last = price
+            self.auction_bids[target.name] = price
+            self.auction_seen_slots.add(target.slot)
+            if self.execute:
+                target.stamp = time.time()
+                wa.save_auction_bid(target.name, price)
+
+    def _auction_click_bid(self, frame: Frame, view: Image.Image, label: str) -> bool:
+        x,y,w,h = wa.auction_bid_button(self.config, view)
+        sent = act.place_bid(frame, (x+w/2,y+h/2), "出价",
+                             target_bbox=frame_guard.from_xywh((x,y,w,h)),
+                             execute=self.execute, owner=self.owner,
+                             detail=f"{label},2 能量(抬价上限 2)")
+        if sent is False:
+            return False
         self.auction_bids[label] = 2
         if self.execute:
             wa.save_auction_bid(label, 2)
+        return True
 
-    def _auction_raise(
-        self,
-        frame: Frame,
-        cards: list[dict[str, Any]],
-        listing: str,
-    ) -> None:
-        """抬价算法(2026-11-29 用户要求):没有必选(必拿)英雄牌的场次
-        不追求赢牌。专挑**他人已出价 1 能量**的卡(点开后"出价"按钮的
-        下一口正好是 2)加价到 2 能量;对方再加价(下一口 ≥ 4,即被超)
-        就**立刻**换另一个目标,以此循环。永远只出到 2、被超不跟--和
-        必选牌 3 能量上限的跟价是两套逻辑。自己出过价的卡(含必选牌的
-        跟价)不当抬价目标,不会自己抬自己;1 是没人出价、3 以上已经被
-        抬过,都不碰。整场没有 1 价目标就等下一帧再看。
-        """
-
-        def label_of(card: dict[str, Any]) -> str:
-            return str(card.get("name") or card.get("text") or "")
-
-        swept: set[str] = set()
-        stale = 0
-        acted = False
-        label: str | None = None
-        # 每次最多核对四次价格，把时间让回外层识别。出价上限、
-        # 被超后换目标、相同槽位冷却仍由原规则决定。
-        selected_label: str | None = None
-        for _ in range(4):
-            label = self.auction_raise_active
-            card = None
-            if label is not None:
-                card = next(
-                    (item for item in cards if label_of(item) == label), None
-                )
-                if card is None:
-                    # 这张卡已经不在牌面(拍出/流拍):换目标。
-                    self.auction_raise_active = None
-                    label = None
-            if label is None:
-                card = next(
-                    (
-                        item
-                        for item in cards
-                        if label_of(item)
-                        and action_regions.card_bounds(item) is not None
-                        and label_of(item) not in self.auction_skip
-                        and label_of(item) not in swept
-                        and time.monotonic() >= self.auction_probe_at.get(
-                            int(item.get("slot") or 0), 0.0
-                        )
-                        and wa.load_auction_bid(label_of(item)) is None
-                        # 2026-11-30 12:20 bug2:物理位置去重,防 OCR 名字
-                        # 变体(ZL拉拉裤/乙L粒拉裤)把同一张卡反复点开。
-                        and not (
-                            int(item.get("slot") or 0)
-                            and int(item.get("slot")) in self.auction_seen_slots
-                        )
-                    ),
-                    None,
-                )
-                if card is None:
-                    if not acted and listing != self.auction_skipped:
-                        self.auction_skipped = listing
-                        self.talk(
-                            "拍卖:没有必拿英雄;也没有他人出价 1 能量的卡"
-                            "可以抬价,等待"
-                        )
-                    return
-                label = label_of(card)
-                swept.add(label)
-            clicked_slot = int(card.get("slot") or 0)
-            # 点开卡牌才会出现"出价"按钮;按钮上的数字是**下一口**的价格
-            # (1=没人出价,2=对方已出 1,领先时读自己那口 +1,更高=被超)。
-            if selected_label != label:
-                bounds = action_regions.card_bounds(card)
-                if bounds is None:
-                    return
-                selected = act.select_auction_card(
-                    frame,
-                    card["centre"],
-                    "选择拍卖卡牌",
-                    execute=self.execute,
-                    owner=self.owner,
-                    detail=label,
-                    target_bbox=bounds,
-                )
-                if selected is False:
-                    return
-                selected_label = label
-            after = self._view(frame)
-            price = wa.read_bid_price(after, self.config)
-            if self.auction_raise_active != label:
-                # 新目标:只挑对方已出 1 能量的(下一口正好 2)。
-                # 给对手留出首拍时间，稍后再读同卡位，避免连续点同一张。
-                if clicked_slot:
-                    self.auction_probe_at[clicked_slot] = time.monotonic() + 3.0
-                if price != 2:
-                    continue
-                if clicked_slot:
-                    self.auction_seen_slots.add(clicked_slot)
-                self.talk(f"拍卖:抬价 {label}(对方已出 1 能量,加价到 2)")
-                self._auction_click_bid(frame, after, label)
-                self.auction_raise_active = label
-                stale = 0
-                acted = True
-                if not self.execute:
-                    return
-                continue
-            # 在跟的目标:下一口 3 = 我们 2 领先;4 及以上 = 对方再加价。
-            if price is None:
-                self.auction_raise_active = None
-                selected_label = None
-                self.talk(f"拍卖:{label} 的拍卖结束(已出价 2 能量)")
-                continue
-            if price >= 4:
-                # 被竞价:立刻换目标(不睡、不等),下一轮 while 马上挑另一张。
-                self.auction_skip.add(label)
-                self.auction_raise_active = None
-                selected_label = None
-                stale = 0
-                self.talk(
-                    f"拍卖:{label} 被对方再加价(按钮下一口 {price}),"
-                    "立刻换下一个目标"
-                )
-                continue
-            if price == 3:
-                # 当前 2 能量领先：不要在同一张别的牌和目标间循环点击。
-                # 返回外层重识别；下一帧若读到价格≥4仍立即换目标。
+    def _auction_raise(self, frame: Frame, cards: list[dict[str, Any]], listing: str) -> None:
+        if self._auction_target is not None:
+            self._advance_auction_target(frame, cards)
+            return
+        for card in cards:
+            label = self._auction_label(card)
+            slot = int(card.get("slot") or 0)
+            if (label and slot not in self.auction_seen_slots and label not in self.auction_skip
+                    and self._auction_probe_allowed(card)
+                    and label not in self.auction_bids and wa.load_auction_bid(label) is None):
+                self._select_auction_target(frame, card, priority=False)
                 return
-            # 下一口 ≤ 2:出价没登记或读数滞后。连续两次都这样才补一次,
-            # 免得读数滞后时点出更高的价(自己抬自己,见 auction_decision)。
-            stale += 1
-            if stale >= 2:
-                self.talk(f"拍卖:抬价 {label} 的 2 能量出价没生效,补一次")
-                self._auction_click_bid(frame, after, label)
-                stale = 0
-                acted = True
-                if not self.execute:
-                    return
-            # 2026-11-30 12:36:删掉这里的 sleep(1.2),下一轮立刻重读。
-        self.talk(f"拍卖:抬价 {label or '?'} 跟进超时,停止")
+        if listing != self.auction_skipped:
+            self.auction_skipped = listing
+            self.talk("拍卖:当前没有可抬价的候选，等下一帧")
 
 
 # ---------------------------------------------------------------------------
@@ -10731,7 +12702,11 @@ class MatchEntryTracker:
                 phase in {"局外-开始匹配","局外-匹配中","局外-匹配成功"}):
             self.armed=True
             return False
-        new = (name=="对局准备·角色选择" or
+        verified_loading = (frame.state == STATE_PREGAME and name == "对局准备·加载中"
+                            and phase == "对局准备-加载中"
+                            and getattr(rule,"loading_evidence",None)
+                            in {"已核验的加载页样图","禁用提示与两排阵容卡边缘"})
+        new = (name=="对局准备·角色选择" or verified_loading or
                self.armed and (name in {"对局准备·加载中","对局准备·等待开局","对局准备·对局开始"}
                                 or (frame.state==STATE_PREP and round_==1)))
         if new:
@@ -10745,9 +12720,109 @@ class MatchEntryTracker:
         return False
 
 
+# A completed recognition may need one full foreground-validation cycle
+# before the strategy can consume it. Bound both total age and distance from
+# that independently checked screenshot, in addition to the last input.
+ALI_WORKER_MAX_AGE = 1.50
+ALI_WORKER_MAX_FRAME_GAP = .75
+
+
+def _ali_worker_scene_key(frame):
+    if (frame.state not in (STATE_PREP,STATE_BATTLE) or frame.screen is not None
+            or getattr(frame,"scene_hold",False)
+            or getattr(frame.rule,"selection_kind",None) is not None):
+        return None
+    return frame.state,frame.round,getattr(frame.rule,"shop_open",None),frame.view.size
+
+
+def _ali_worker_stabilize_round(frame, tracker):
+    """Stabilize before computing the mailbox key. Do not reuse other frame fields."""
+    rule=getattr(frame,"rule",None)
+    name=(getattr(frame,"screen",None) or {}).get("name")
+    if (getattr(rule,"settlement_confirmed",False)
+            or name=="局外·名次一览" and getattr(rule,"replay_point",None) is not None
+            or name=="局外·大厅" and getattr(rule,"start_point",None) is not None):
+        tracker.reset()
+        return
+    if _ali_worker_scene_key(frame) is not None:
+        frame.raw_round=frame.round
+        frame.round=tracker.read(frame.raw_round)
+
+
+def _ali_worker_recognize(frame, config, slots, reader, want_upgrade, price_for, special_cards_for):
+    """All coordinates and recognized fields belong to this exact screenshot."""
+    frame._ali_worker_owned=True
+    start=time.perf_counter()
+    if frame.state==STATE_BATTLE:
+        scene=Scene(frame.round,frame.state,frame.screen,frame.rule,frame.visual_vote)
+        frame._ali_worker_battle=reader(frame.view,scene,include_shop=False)
+    else:
+        data=read_board_frame(frame,config,slots,stabilize_bench=False,
+                              fast_level=getattr(reader,"fast_level",None),
+                              fast_upgrade=getattr(reader,"fast_upgrade",None) if want_upgrade else None,
+                              fast_energy=getattr(reader,"fast_energy",None),resolve_bench=special_cards_for)
+        frame._ali_seen_shop_prices = {
+            row["slot"]: price_for(frame,row) for row in data.shop_cards
+            if row.get("slot") and row.get("name") and row["name"]==row.get("match_name")
+            and float(row.get("score") or 0)>=ali.SHOP_ACCEPT_SCORE
+            and action_regions.card_bounds(row) is not None
+        }
+    log_timing(f"耗时[战场识别线程]:{time.perf_counter()-start:.3f}秒；"
+               f"截图至发布 {wa.monotonic_shared()-frame.capture_stamp:.3f}秒")
+    return frame
+
+
+def _dispatch_current_scene(player, frame):
+    """Use only this frame's confirmed scene; never route from a heartbeat payload."""
+    if getattr(frame,"scene_hold",False) or getattr(frame.view,"_wxq_consumed_frame",False):
+        return
+    reader = getattr(player,"ali_battlefield_reader",None)
+    worker = vars(player).get("ali_recognition_worker")
+    if worker is not None and frame.state in (STATE_PREP,STATE_BATTLE):
+        key=_ali_worker_scene_key(frame)
+        if key is None:
+            return
+        want_upgrade=(player._ali_upgrade_due(player.level)
+                      or player._ali_upgrade_sent is not None or bool(player.pending_buys))
+        worker.submit(frame.capture_stamp,key,(frame,want_upgrade))
+        current=frame.capture_stamp
+        now=wa.monotonic_shared()
+        frame=worker.take(newer_than=max(wa.capture_deadline(),wa.last_input_stamp(),
+                                         now-ALI_WORKER_MAX_AGE,current-ALI_WORKER_MAX_FRAME_GAP),
+                          not_after=current,key=key)
+        if frame is None:
+            timing.note_wait("识别线程尚无未使用的新战场结果")
+            return
+        log_timing(f"耗时[识别帧→策略取用]:{wa.monotonic_shared()-frame.capture_stamp:.3f}秒")
+    if reader is not None and lineups.ali_mode:
+        if frame.state == STATE_BATTLE:
+            player._ali_observe_battle(frame)
+        elif frame.state in (STATE_TALENT,STATE_AUCTION,STATE_PREGAME,STATE_LOBBY):
+            player._ali_after_battle = None  # these can change inventory or end the match
+    if frame.state == STATE_PREP:
+        player.prep_step(frame)
+    elif frame.state == STATE_BATTLE:
+        player.prep_step(frame, allow_deploy=False)
+    elif frame.state == STATE_TALENT:
+        player.talent_step(frame)
+    elif frame.state == STATE_AUCTION:
+        player.auction_step(frame)
+    elif frame.state in (STATE_PREGAME, STATE_LOBBY):
+        player.outside_step(frame)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="按策略自动打一局王者万象棋。")
-    parser.add_argument("--execute", action="store_true", help="真正发送鼠标事件。")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--execute", action="store_true", help="真正发送鼠标事件。")
+    mode.add_argument("--observe", action="store_true", help="手动对局旁观，只识别和记录，不发送输入。")
+    parser.add_argument(
+        "--ali-replay", metavar="局面JSON或截图",
+        help="使用独立阿离策略做离线回放；不捕获画面、不点击、不加载现有主阵容。",
+    )
+    parser.add_argument("--ali-battlefield", action="store_true",
+                        help="阿离心跳确认棋盘后，同帧只读战场信息，不改变策略。")
+    parser.add_argument("--ali-battlefield-root", type=Path, help="战场识别工程路径")
     parser.add_argument(
         "--interval",
         type=float,
@@ -10785,7 +12860,41 @@ def main(argv: list[str] | None = None) -> int:
         "--timing-log", type=int, choices=(0, 1, 2, 3), default=1,
         help="耗时日志：0 关闭，1 只写日志（默认），2 只打印，3 两边都输出。",
     )
+    parser.add_argument("--ali", action="store_true", help="启用伞阿离识别与策略。")
+    parser.add_argument("--mirror-replay", metavar="局面JSON",
+                        help="镜三分倒转离线回放，仅输出建议，不截图、不点击。")
+    parser.add_argument("--ali-maple-click", action="store_true",
+                        help="单独启用阿离右侧踏叶摘星；只有专属面板和牌名都确认才点。")
+    parser.add_argument("--ali-confirm", type=Path, help="读取阿离当前回合的一次性确认 JSON")
     args = parser.parse_args(argv)
+    if args.ali_battlefield and not args.ali:
+        parser.error("--ali-battlefield 只能与 --ali 一起使用")
+    if args.ali_battlefield_root is not None and not (args.ali_replay or args.ali_battlefield):
+        parser.error("--ali-battlefield-root 需要 --ali-replay 或 --ali-battlefield")
+    if args.ali_battlefield and os.environ.get("WXQ_STATE_HEARTBEAT", "1") == "0":
+        parser.error("--ali-battlefield 需要启用状态心跳（WXQ_STATE_HEARTBEAT）")
+    if args.ali_confirm and not args.ali:
+        parser.error("--ali-confirm 只能与 --ali 一起使用")
+    if args.observe and (args.ali_maple_click or args.ali_replay or args.mirror_replay):
+        parser.error("--observe 用于实机旁观，不能与自动点枫舞或离线回放同用。")
+    if args.ali_maple_click and not args.ali:
+        parser.error("--ali-maple-click 只能与 --ali 一起使用。")
+    if args.mirror_replay is not None:
+        if args.execute or args.ali or args.ali_replay is not None:
+            parser.error("--mirror-replay 不能与 --execute、--ali 或 --ali-replay 同用。")
+        from wanxiangqi.mirror_strategy import main as mirror_replay
+        return mirror_replay([args.mirror_replay])
+    if args.ali_replay is not None:
+        if args.ali:
+            parser.error("--ali 与 --ali-replay 只能选择一个")
+        if args.execute:
+            parser.error("--ali-replay 仅用于离线，不能与 --execute 同用。")
+        from wanxiangqi.ali_strategy import main as ali_replay
+        replay_args = [args.ali_replay]
+        if args.ali_battlefield_root is not None:
+            replay_args += ["--ali-battlefield-root", str(args.ali_battlefield_root)]
+        return ali_replay(replay_args)
+    lineups.ali_mode = args.ali
     timing.TIMING_LOG_MODE = args.timing_log
     # 窗口所有者写回模块常量:Frame、Player 和截图路径都读它。
     wa.WINDOW_OWNER = args.owner
@@ -10809,17 +12918,46 @@ def main(argv: list[str] | None = None) -> int:
         f"({'执行' if args.execute else '演练'})".replace("  ", " ")
     )
 
+    global _ali_player_hud_reader, _ali_current_board_reader
+    _ali_player_hud_reader = None
+    _ali_current_board_reader = None
+    read_battlefield = None
+    if args.ali_battlefield:
+        from wanxiangqi.ali_image_replay import heartbeat_reader
+        start = time.monotonic()
+        print("阿离战场识别：正在预加载模板，尚未开始操作…",flush=True)
+        try:
+            read_battlefield = heartbeat_reader(sys.modules[__name__], args.ali_battlefield_root)
+            _ali_player_hud_reader = getattr(read_battlefield,"player_hud",None)
+            _ali_current_board_reader = getattr(read_battlefield,"fast_current_board",None)
+        except (OSError, ValueError, ImportError, RuntimeError) as exc:
+            print(f"阿离战场识别初始化失败：{exc}",flush=True)
+            parser.error(f"阿离战场识别初始化失败：{exc}")
+        print(f"阿离战场识别：模板已就绪（{time.monotonic()-start:.1f} 秒）",flush=True)
+        stages=getattr(read_battlefield,"preload_report",{}).get("stages_ms",{})
+        if stages:
+            costs="、".join(f"{name}={ms/1000:.2f}s" for name,ms in
+                          sorted(stages.items(),key=lambda x:-x[1]))
+            print(f"阿离模板预热分项：{costs}",flush=True)
+
     if args.execute:
-        print("动作前二次验帧：仅商店购买（牌名模板）",flush=True)
+        print("阿离商店：使用本帧已识别槽位，不做二次牌名验帧" if args.ali else
+              "动作前二次验帧：仅商店购买（牌名模板）",flush=True)
         wa._require_executable()
         wa._focus_window(wa.WINDOW_OWNER, "activate", required=True)
 
     player = Player(args.execute, args.level or 1, bool(args.level))
+    player.ali_battlefield_reader = read_battlefield
+    if args.ali and args.execute:
+        player.talk("阿离：本次启动前购买次数不明，从 0 张开始累计；每次新局重置")
+    player.ali_confirm_path = args.ali_confirm
+    player.ali_confirm_after = time.time_ns()
     # 商店卡识别器冷启动约 15 秒：开局前先初始化，别卡在第一次商店帧。
     print("商店识别器:初始化中…", flush=True)
     from wanxiangqi_shop_verify import warm_templates
     warm_templates()  # No template-file access on the purchase path.
-    _warm_bench_recognition(shop_card_recognizer())
+    if not getattr(read_battlefield,"shared_bench_module",False):
+        _warm_bench_recognition(shop_card_recognizer())
     if args.execute:
         wa.clear_auction_bids()
         wa.record_command(f"-- 对局开始:必拿英雄 {'、'.join(must_heroes())} --")
@@ -10837,14 +12975,36 @@ def main(argv: list[str] | None = None) -> int:
             flush=True,
         )
     last_state = None
+    last_observation = None
+    observed_round = None
     match_entry = MatchEntryTracker()
     count = 0
     last_unknown_saved = None
     next_memory_sample = time.monotonic() + 120.0
     capture_retry = _CaptureRetry()
     idle_since = time.monotonic()
-    heartbeat = (SceneHeartbeat(_read_scene, _heartbeat_board, clock=wa.monotonic_shared, log=log_timing)
-                 if args.execute and not args.once and not args.frames else None)
+    recognition=None
+    stable_round=None
+    # Single-frame diagnostics remain synchronous; a live game uses the worker.
+    if read_battlefield is not None and not (args.observe or args.once or args.frames):
+        from wanxiangqi.latest_recognition import LatestRecognition, StableRound
+        stable_round=StableRound()
+        config,slots=player.config,player.shop_slots()
+        recognition=LatestRecognition(
+            lambda job: _ali_worker_recognize(job[0],config,slots,read_battlefield,job[1],
+                                              player.shop_price,player._ali_resolve_targetless_bench),
+            on_error=lambda error: log_timing(f"战场识别线程跳过一帧：{error}"),
+        )
+        player.ali_recognition_worker=recognition
+    heartbeat_reader = read_battlefield if recognition is None else None
+    heartbeat = (SceneHeartbeat(_read_scene_background, _heartbeat_board,
+                                clock=wa.monotonic_shared, log=log_timing,
+                                read_battlefield=heartbeat_reader,
+                                battlefield_check=_ali_battlefield_board if heartbeat_reader is not None else None,
+                                wake_on_change=bool(args.ali_battlefield))
+                 if (read_battlefield is not None or
+                     (args.execute and not args.once and not args.frames
+                      and os.environ.get("WXQ_STATE_HEARTBEAT", "1") != "0")) else None)
 
     def pace(frame_started: float) -> None:
         """2026-12-06 用户要求删除所有 sleep：不再限制帧间隔，立刻进入下一帧。"""
@@ -10873,27 +13033,91 @@ def main(argv: list[str] | None = None) -> int:
                     if args.once:
                         break
                     continue
+            frame_read_started=time.monotonic()
             try:
-                frame = Frame(args.execute, heartbeat=heartbeat)
+                frame = Frame(False, heartbeat=heartbeat, observe=True) if args.observe else Frame(args.execute, heartbeat=heartbeat)
             except FramePending:
+                timing.note_wait("等待新的游戏截图")
                 count -= 1
                 if (args.once or args.frames) and time.monotonic() - idle_since >= 12.0:
                     print("12 秒未收到可处理的新帧，结束有限帧测试。", flush=True)
                     break
                 # No capture wait or OCR on a stale frame. Yield briefly so
                 # the empty mailbox does not busy-spin and compete with SCK.
-                time.sleep(.012)
+                time.sleep(.15 if args.observe else .012)
                 continue
             except Exception as exc:  # 窗口被切走等
                 capture_retry.failed(exc, single=args.once)
                 if args.once:
                     break
                 continue
+            timing.note_frame(frame,time.monotonic()-frame_read_started)
+            if recognition is not None:
+                _ali_worker_stabilize_round(frame,stable_round)
+                recognition.scene(_ali_worker_scene_key(frame))
             capture_retry.recovered()
             idle_since = time.monotonic()
-            if getattr(frame, "scene_hold", False):
-                # No branch (including popup/key recovery) may use cached coordinates.
+            if args.observe:
+                scene = (frame.screen or {}).get("name") or frame.state
+                if frame.state == STATE_LOBBY:
+                    observed_round = None
+                if frame.round and (observed_round is None or observed_round <= frame.round <= observed_round + 2):
+                    observed_round = frame.round
+                auction_visible = frame.state in (STATE_AUCTION, scene_bridge.AUCTION_WAIT)
+                offers = ()
+                price = None
+                if auction_visible and not getattr(frame, "scene_hold", False):
+                    cards = wa.read_auction_cards(frame.view, player.config, player.catalogs)
+                    offers = tuple(player._auction_label(card) for card in cards)
+                    if offers:
+                        price = wa.read_bid_price(frame.view, player.config)
+                observation = (scene, observed_round, offers, price)
+                if observation != last_observation:
+                    message = f"旁观：{scene}"
+                    if observed_round is not None:
+                        message += f" · 第{observed_round}回合"
+                    if auction_visible:
+                        message += f" · 拍卖候选 {'、'.join(offers) or '未识别'}"
+                        if price is not None:
+                            message += f" · 按钮下一口价 {price} 能量"
+                        if args.ali and offers:
+                            advice = ali.choose(dict(phase="auction", round=observed_round, offers=list(offers)))
+                            message += f" · {advice['reason']}"
+                            if advice.get("card"):
+                                message += f" · 建议 {advice['card']}"
+                            if (cap := advice.get("suggested_bid_cap")) is not None:
+                                message += f" · 参考上限 {cap} 能量"
+                    player.talk(message)
+                    last_observation = observation
+                if args.once:
+                    break
+                pace(frame_started)
                 continue
+            if getattr(frame, "scene_hold", False):
+                timing.note_wait("等待心跳确认新场景")
+                # No branch (including popup/key recovery) may use cached coordinates.
+                if args.once:
+                    break
+                continue
+            if frame.state == ali_observation.MAPLE_STATE:
+                player._ali_maple_clear_streak = 0
+                player.ali_maple_choice_step(frame, enabled=args.ali_maple_click or args.execute)
+                last_state = frame.state
+                if args.once:
+                    break
+                pace(frame_started)
+                continue
+            if getattr(player, "_ali_maple_latched", False):
+                # An unreadable transition is not proof the panel closed.
+                stable = (frame.state in (STATE_PREP, STATE_BATTLE) and frame.screen is None
+                          and getattr(frame, "round", None) is not None)
+                if stable:
+                    player._ali_maple_clear_streak = getattr(player, "_ali_maple_clear_streak", 0) + 1
+                else:
+                    player._ali_maple_clear_streak = 0
+                if player._ali_maple_clear_streak >= 2 or (
+                        frame.screen is not None and frame.state in (STATE_LOBBY, STATE_PREGAME)):
+                    player._ali_maple_latched = False
             if frame.state not in (STATE_LOBBY, STATE_PREGAME):
                 player.outside_last = None
             if args.execute:
@@ -10950,15 +13174,24 @@ def main(argv: list[str] | None = None) -> int:
                 pace(frame_started)
                 continue
             if frame.state in state_rules.REVIEW_WAIT_STATES or frame.state in scene_bridge.WAIT_STATES:
+                timing.note_wait(f"等待画面恢复：{frame.state}")
                 if not player._blocked(frame.state):
                     player._block(frame.state, 3.0)
-                    player.talk(f"{frame.state}：等待画面恢复")
                     if frame.state == scene_bridge.BOARD_WAIT:
+                        player.talk(f"{frame.state}：本帧缺少阶段证据，暂不操作")
                         vote = getattr(frame, "visual_vote", {})
                         context = vote.get("board_context", {})
                         hits = "、".join(context.get("matched", ())) or "无"
                         vetoes = "、".join(vote.get("vetoes", ())) or "无"
                         player.talk(f"棋盘证据：{context.get('votes', 0)}/5（{hits}）；阶段否决：{vetoes}")
+                        if lineups.ali_mode and args.execute and not player._blocked("棋盘阶段待确认留图"):
+                            player._block("棋盘阶段待确认留图", 30.0)
+                            try:
+                                wa.save_new_screen(frame.view, "棋盘阶段待确认")
+                            except OSError:
+                                pass
+                    else:
+                        player.talk(f"{frame.state}：等待画面恢复")
                 if args.once:
                     break
                 pace(frame_started)
@@ -10966,10 +13199,7 @@ def main(argv: list[str] | None = None) -> int:
             if frame.state == scene_bridge.SELECTION:
                 # 已确认前景是锦囊选择，只让原有的选项识别与确认处理它；
                 # 即使暂时读不到牌，也不落到买牌、准备或未知弹窗兜底。
-                try:
-                    player.selection_step(frame)
-                except (RuntimeError, ValueError, KeyError, OSError) as exc:
-                    player.talk(f"锦囊选择暂未确认：{exc}")
+                player.safe_selection_step(frame)
                 if args.once:
                     break
                 pace(frame_started)
@@ -11121,7 +13351,7 @@ def main(argv: list[str] | None = None) -> int:
                 and frame.screen is None
                 and frame.state
                 in (STATE_PREP, STATE_BATTLE, STATE_TALENT, "未识别")
-                and player.selection_step(frame)
+                and player.safe_selection_step(frame)
             ):
                 if args.once:
                     break
@@ -11139,6 +13369,12 @@ def main(argv: list[str] | None = None) -> int:
             )
             if match_entry.step(frame):
                 player.start_match()
+                if recognition is not None:
+                    stable_round.reset()
+                    if hasattr(frame,"raw_round"):
+                        frame.round=stable_round.read(frame.raw_round)
+                    recognition.scene(None)
+                    recognition.scene(_ali_worker_scene_key(frame))
             player.observe_lineup_ban(frame, label)
             wa.set_action_context(f"第{max(1, player.rounds)}回合 {label}")
             if label != last_state:
@@ -11154,6 +13390,7 @@ def main(argv: list[str] | None = None) -> int:
                     player.auction_seen_slots.clear()
                     player.auction_probe_at.clear()
                     player.auction_raise_active = None
+                    player._auction_target = None
                     player.auction_bids.clear()
                     player.auction_nobutton.clear()
                     player.auction_listing = None
@@ -11170,7 +13407,7 @@ def main(argv: list[str] | None = None) -> int:
                     start = player.battle_round
                     # 只在战斗前记了号、且战斗后回合号没增长时才补:不重复、
                     # 不和 read_round 正常递增双重计数。
-                    if start is not None and player.rounds <= start:
+                    if recognition is None and start is not None and player.rounds <= start:
                         player.rounds = start + 1
                         player.talk(
                             f"提示:战斗期回合号未递增(读数被特效挡),"
@@ -11201,18 +13438,7 @@ def main(argv: list[str] | None = None) -> int:
                 pace(frame_started)
                 continue
             try:
-                if frame.state == STATE_PREP:
-                    player.prep_step(frame)
-                elif frame.state == STATE_BATTLE:
-                    # 战斗阶段也能买牌/刷新/升级/出售/用牌/穿装备，
-                    # 只是不能上阵、也不能按 G。
-                    player.prep_step(frame, allow_deploy=False)
-                elif frame.state == STATE_TALENT:
-                    player.talent_step(frame)
-                elif frame.state == STATE_AUCTION:
-                    player.auction_step(frame)
-                elif frame.state in (STATE_PREGAME, STATE_LOBBY):
-                    player.outside_step(frame)
+                _dispatch_current_scene(player, frame)
             except (RuntimeError, ValueError, KeyError, OSError) as exc:
                 print(f"跳过:{exc}", flush=True)
             if args.once:
@@ -11227,6 +13453,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.execute:
             wa.record_command("-- 手动停止 --")
     finally:
+        if recognition is not None:
+            recognition.close()
         if heartbeat is not None:
             heartbeat.close()
         # 最后一个动作可能还没等到下一帧(--once、退出、出错):把"后"图补上。

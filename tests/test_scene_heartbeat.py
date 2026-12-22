@@ -140,3 +140,145 @@ def test_classifier_can_stall_without_holding_main_thread():
     finally:
         release.set()
         svc.close()
+
+
+def test_ali_heartbeat_reads_latest_same_frame_only_after_board_confirmation():
+    clock = [100.]
+    markers = []
+    shop_open = known()
+    battle = known(w.STATE_BATTLE)
+    outside = known(w.STATE_LOBBY, screen={"name":"大厅"})
+    scenes = {10: shop_open, 11: battle, 255: outside}
+
+    def classify(view):
+        pixel = view.getpixel((0,0))[0]
+        markers.append(("classify", pixel))
+        return scenes[pixel]
+
+    def details(view, scene):
+        pixel = view.getpixel((0,0))[0]
+        assert scene is scenes[pixel]
+        markers.append(("details", pixel))
+        return {"health": 45, "state": {"phase": scene.state}}
+
+    svc = SceneHeartbeat(classify, w._heartbeat_board, read_battlefield=details,
+                         interval=60., clock=lambda:clock[0], log=Mock())
+    try:
+        first, latest, other = [picture((v,v,v)) for v in (10,11,255)]
+        svc.seed(other, 99., outside)
+        svc._tick()
+        assert not markers and svc.latest_battlefield() is None
+        svc.seed(first, 100., shop_open)
+        clock[0] = 100.2
+        assert svc.observe(latest, 100.2)[0] == "cached"
+        svc._tick()
+        assert markers == [("classify",11), ("details",11)]
+        found = svc.latest_battlefield()
+        assert found.captured_at == 100.2 and found.data["health"] == 45
+        svc._tick()
+        assert len(markers) == 2
+        clock[0] = 100.3
+        assert svc.observe(other, 100.3)[0] == "hold"
+        assert svc.latest_battlefield() is None
+        svc._tick()
+        assert markers[-1] == ("classify",255) and len(markers) == 3
+        assert svc.latest_battlefield() is None
+    finally:
+        svc.close()
+
+
+def test_ali_can_read_confirmed_combat_with_unconfirmed_shop_without_caching_scene():
+    scene = Scene(7, w.STATE_BATTLE, None, NS(shop_open=None),
+                  {"battle_stats_verified": True})
+    assert w._ali_battlefield_board(scene) and not w._heartbeat_board(scene)
+    img = picture("black")
+    read = Mock(return_value={"health": 45})
+    svc = SceneHeartbeat(Mock(return_value=scene), w._heartbeat_board,
+                         read_battlefield=read, battlefield_check=w._ali_battlefield_board,
+                         interval=60., clock=lambda: 100., log=Mock())
+    try:
+        svc.seed(img, 100., scene)
+        assert svc.observe(img, 100.) == ("sync", None)
+        svc._tick()
+        read.assert_called_once()
+        assert svc.latest_battlefield().data["health"] == 45
+    finally:
+        svc.close()
+
+
+def test_current_proof_supersedes_wait_without_background_work(hb):
+    svc, clock, classify=hb
+    original,current=picture("black"),picture("white")
+    svc.seed(original,100.,known())
+    clock[0]=100.1
+    assert svc.observe(current,100.1)==("hold",None)
+    assert svc.accept_current(current,100.1,known())
+    classify.assert_not_called()
+    assert svc.observe(current,100.1)[0]=="cached"
+    assert svc.take_scene_update() is None
+
+
+def test_heartbeat_posts_single_nonblocking_notification_on_actual_phase_change(hb):
+    svc,clock,classify=hb
+    first,current=picture("black"),picture("white")
+    svc.seed(first,100.,known())
+    clock[0]=100.2
+    classify.return_value=known(w.STATE_BATTLE)
+    assert svc.observe(current,100.2)[0]=="hold"
+    assert svc.take_scene_update() is None
+    svc._tick()
+    assert svc.take_scene_update().state==w.STATE_BATTLE
+    assert svc.take_scene_update() is None
+
+def test_ali_transition_miss_stays_nonblocking_and_does_not_reuse_cached_state(monkeypatch):
+    img = picture("black")
+    full = Mock(side_effect=AssertionError("pending transition must not block main loop"))
+    monkeypatch.setattr(w.lineups,"ali_mode",True)
+    monkeypatch.setattr(w.ali_observation,"maple_choices",lambda _:())
+    monkeypatch.setattr(w,"_read_scene",full)
+    monkeypatch.setattr(w,"_ali_current_board_reader",Mock(return_value=None))
+    monkeypatch.setattr(w,"_take_live_frame",lambda *a:NS(view=img,stamp=100.))
+    monkeypatch.setattr(w.wa,"note_frame_view",Mock())
+    monkeypatch.setattr(w.wa,"note_frame_geometry",Mock())
+    monkeypatch.setattr(w.wa,"adopt_queued_capture",Mock())
+    monkeypatch.setattr(w.wa,"monotonic_shared",lambda:100.)
+    heart=NS(observe=lambda *a:("hold",None),take_scene_update=lambda:None)
+    f=w.Frame(True,heartbeat=heart)
+    assert f.scene_hold and f.state==w.scene_bridge.SCENE_WAIT and f.round is None
+    full.assert_not_called()
+
+
+def test_ali_transition_can_accept_current_proof_before_the_background(monkeypatch):
+    img=picture("black")
+    proof=known()
+    full=Mock(side_effect=AssertionError("current proof must bypass full classification"))
+    monkeypatch.setattr(w.lineups,"ali_mode",True)
+    monkeypatch.setattr(w.ali_observation,"maple_choices",lambda _:())
+    monkeypatch.setattr(w,"_read_scene",full)
+    monkeypatch.setattr(w,"_ali_current_board_reader",Mock(return_value=proof))
+    monkeypatch.setattr(w,"_take_live_frame",lambda *a:NS(view=img,stamp=100.))
+    monkeypatch.setattr(w.wa,"note_frame_view",Mock())
+    monkeypatch.setattr(w.wa,"note_frame_geometry",Mock())
+    monkeypatch.setattr(w.wa,"adopt_queued_capture",Mock())
+    monkeypatch.setattr(w.wa,"monotonic_shared",lambda:100.)
+    monkeypatch.setattr(w.action_regions,"publish_scene",Mock())
+    heart=NS(observe=lambda *a:("hold",None),take_scene_update=lambda:None,accept_current=Mock())
+    f=w.Frame(True,heartbeat=heart)
+    assert not f.scene_hold and f.state==w.STATE_PREP and f.round==8
+    heart.accept_current.assert_called_once_with(img,100.,proof)
+    full.assert_not_called()
+
+
+def test_scene_change_wakes_ali_background_before_periodic_tick():
+    entered = Event()
+    def classify(_):
+        entered.set()
+        return known()
+    img=picture("black")
+    svc=SceneHeartbeat(classify,w._heartbeat_board,interval=60.,wake_on_change=True,log=Mock())
+    try:
+        svc.seed(img,svc._clock(),known())
+        assert svc.observe(picture("white"),svc._clock())[0]=="hold"
+        assert entered.wait(1.)
+    finally:
+        svc.close()

@@ -37,6 +37,12 @@ GROUPS["hero_inspect_prep"] = {'follow': (67, 317, 157, 343), 'card_bottom': (26
 
 GROUPS["hero_inspect_battle"] = {'follow': (67, 317, 157, 343), 'card_bottom': (26, 185, 165, 205), 'bars': (30, 213, 129, 235), 'rank_strip': (28, 229, 161, 252)}
 
+# Selected Adaptive Armor shows the same title on the talent and its reward,
+# not two clickable choices. Match both titles plus the reward-card badge.
+GROUPS["adaptive_armor_preview"] = {"left_title":(184,218,251,235),
+                                    "right_title":(340,215,410,233),
+                                    "reward_badge":(313,118,331,138)}
+
 @lru_cache(maxsize=len(GROUPS))
 def templates(group):
     boxes = GROUPS[group]
@@ -101,6 +107,10 @@ def live_foreground(view,previous=None):
     work=gray_scene(view)
     if auction_curtain(view,work):
         return "auction_curtain",None
+    reward,_ = _score(view,"adaptive_armor_preview",work)
+    if all(reward.get(name,0)>=floor for name,floor in
+           (("left_title",.86),("right_title",.86),("reward_badge",.79))):
+        return "talent_reward_detail", LocatedPoint((.512,.106), DETAIL_DISMISS)
     # 实跑路径：开局/载入后先拟合阵容，局内先拟合人口详情。若不命中则照常
     # 核对另一层。两者均保留原本三个独立裁切的硬性证据。
     lineup=("lineup",lineup_close_point)
@@ -143,14 +153,181 @@ def live_foreground(view,previous=None):
 
 PROTECTION_CANCEL_BOX = (203, 274, 351, 300)
 
+# Match the exact question, close symbol and Cancel glyphs as separate anchors.
+# The button fill is deliberately not an input: both light and dark fills exist.
+_PROTECTION_TEXT_LAYOUTS = {
+    "wide": ({"body":(207,198,509,225),"x":(507,115,532,137),
+              "cancel":(262,283,291,302)}, (203,279,351,310)),
+    "narrow": ({"body":(207,196,509,225),"x":(499,122,535,151),
+                "cancel":(263,278,292,295)}, PROTECTION_CANCEL_BOX),
+}
+
+
+@lru_cache(maxsize=2)
+def _protection_text_templates(profile):
+    regions,_ = _PROTECTION_TEXT_LAYOUTS[profile]
+    return {name:cv2.imread(str(ROOT/f"protection_text_{profile}_{name}.png"),cv2.IMREAD_GRAYSCALE)
+            for name in regions}
+
+
+def _protection_text_cancel(view):
+    # Shape and text are measured on normalized current-window pixels only.
+    work = cv2.Laplacian(gray_scene(view),cv2.CV_32F)
+    close_fallback = None
+    for profile,(regions,cancel_box) in _PROTECTION_TEXT_LAYOUTS.items():
+        locations={}
+        scores={}
+        template_set = _protection_text_templates(profile)
+        for key,threshold in (("body",.80),("x",.74),("cancel",.78)):
+            template=template_set[key]
+            if template is None:
+                break
+            x,y,X,Y=regions[key]
+            l,t=max(0,x-25),max(0,y-22)
+            chip=work[t:Y+22,l:X+25]
+            match=cv2.matchTemplate(chip,cv2.Laplacian(template,cv2.CV_32F),cv2.TM_CCOEFF_NORMED)
+            _,score,_,(a,b)=cv2.minMaxLoc(match)
+            # The dim narrow dialog can blend into the background. Relax only
+            # the Cancel glyph when its exact question and close mark are strong.
+            if (key == "cancel" and profile == "narrow"
+                    and scores.get("body", 0) >= .94 and scores.get("x", 0) >= .93):
+                threshold = .67
+            if score < threshold:
+                break
+            scores[key]=score
+            locations[key]=(l+a-x,t+b-y)
+        # If Cancel is unclear, close only a positively identified dialog.
+        if (close_fallback is None and scores.get("body", 0) >= .92
+                and scores.get("x", 0) >= .91):
+            ox,oy=locations["body"]
+            dx,dy=locations["x"]
+            l,t,r,b=regions["x"]
+            cx,cy=(l+r+2*dx)/1440,(t+b+2*dy)/900
+            if (max(abs(dx-ox),abs(dy-oy)) <= 8
+                    and .68 <= cx <= .77 and .24 <= cy <= .36):
+                close_fallback = _matched_control(
+                    (cx,cy), ((l+r)//2-8,(t+b)//2-8,(l+r)//2+8,(t+b)//2+8)
+                )
+        if len(locations)!=3:
+            continue
+        ox,oy=locations["body"]
+        if any(max(abs(dx-ox),abs(dy-oy))>10 for dx,dy in locations.values()):
+            continue
+        dx,dy=locations["cancel"]
+        x,y,X,Y=cancel_box
+        # No evidence from the right confirmation button may generate a target.
+        if X+dx >= 360:
+            continue
+        return _matched_control(((x+X+2*dx)/1440,(y+Y+2*dy)/900),cancel_box)
+    return close_fallback
+
+
 def protection_cancel_point(view):
-    scores,points=_score(view,"protection")
+    if view.width < 320 or view.height < 180 or not 1.5 <= view.width/view.height <= 1.85:
+        return None
+    if (target:=_protection_cancel_legacy(view)) is not None:
+        return target
+    if (target:=_protection_text_cancel(view)) is not None:
+        return target
+    if (target:=_protection_direct_cancel(view)) is not None:
+        return target
+    return _protection_ocr_close(view)
+
+
+def _protection_direct_cancel(view):
+    # Direct route before generic scene conflict: prompt shape + close icon +
+    # a co-located blue left pill and white right pill. Return only the left core.
+    work=gray_scene(view)
+    scores,points=_score(view,"protection",work)
+    if scores.get("body",0)<.55 or scores.get("x",0)<.92:
+        return None
+    x,y=points["x"]
+    if not (.69<=x<=.75 and .27<=y<=.34):
+        return None
+    rgb=cv2.resize(np.asarray(view.convert("RGB")),(720,450),interpolation=cv2.INTER_AREA)
+    left=rgb[265:319,222:335].astype(np.int16)
+    right=rgb[265:319,386:496].astype(np.int16)
+    blue=((left[:,:,2]-left[:,:,0]>31)&(left[:,:,2]-left[:,:,1]>13)&(left[:,:,2]>113))
+    white=(right.min(axis=2)>160)&(np.ptp(right,axis=2)<62)
+    rows=np.flatnonzero((blue.mean(axis=1)>.73)&(white.mean(axis=1)>.77))
+    if not rows.size:
+        return None
+    runs=np.split(rows,np.flatnonzero(np.diff(rows)>1)+1)
+    band=max(runs,key=len)
+    if not 15<=len(band)<=34:
+        return None
+    cy=(265+(float(band[0])+float(band[-1]))/2)/450
+    if not .62<=cy<=.67:
+        return None
+    return _matched_control((.385,cy),(252,280,302,296))
+
+
+@lru_cache(maxsize=32)
+def _protection_prompt_text(size, pixels):
+    from PIL import Image
+    from wanxiangqi_reader import ocr_region
+
+    patch = Image.frombytes("L",size,pixels)
+    return ocr_region(patch,{"xywh":(0,0,1,1)},psm=7,scale=3)
+
+
+def _protection_ocr_close(view):
+    # Only OCR a small title crop after the layout and close mark pass.
+    # This path never clicks either bottom button.
+    work=gray_scene(view)
+    scores,points=_score(view,"protection",work)
+    if (scores.get("body",0)<.55 or scores.get("x",0)<.90
+            or scores.get("buttons",0)<.58):
+        return None
+    x,y=points["x"]
+    if not (.69 <= x <= .75 and .27 <= y <= .34):
+        return None
+    patch=np.ascontiguousarray(work[197:229,204:518])
+    try:
+        text=_protection_prompt_text((patch.shape[1],patch.shape[0]),patch.tobytes())
+    except (OSError,RuntimeError):
+        return None
+    plain="".join(c for c in text if c.isalnum())
+    if "检测到您有未使用的积分保护卡是否使用" not in plain:
+        return None
+    return _matched_control((x,y),(509,128,525,144))
+
+
+def _protection_cancel_legacy(view):
+    if view.width<320 or view.height<180 or not 1.5<=view.width/view.height<=1.72:
+        return None
+    work=gray_scene(view)
+    scores,points=_score(view,"protection",work)
     if (scores.get("body",0)>=.77 and scores.get("x",0)>=.79
             and scores.get("buttons",0)>=.72):
-        # 双按钮模板确认布局后，用其位移定位左侧取消按钮。
-        l,t,r,b = PROTECTION_CANCEL_BOX
-        left,top,right,bottom = PROTECTION_BOXES["buttons"]
-        x,y = points["buttons"]
-        center = (x + (l+r-left-right)/1440, y + (t+b-top-bottom)/900)
-        return _matched_control(center, PROTECTION_CANCEL_BOX)
-    return None
+        l,t,r,b=PROTECTION_CANCEL_BOX
+        left,top,right,bottom=PROTECTION_BOXES["buttons"]
+        x,y=points["buttons"]
+        return _matched_control((x+(l+r-left-right)/1440,y+(t+b-top-bottom)/900),
+                                PROTECTION_CANCEL_BOX)
+    # The right confirmation button can change appearance independently.
+    # Match the prompt, the close X, and the LEFT cancel button; never use
+    # a center derived from the confirmation button for the fallback.
+    group=templates("protection")
+    if any(group.get(n) is None for n in ("body","x","buttons")):
+        return None
+    bx,by,_,_=PROTECTION_BOXES["buttons"]
+    l,t,r,b=PROTECTION_CANCEL_BOX
+    left_button=group["buttons"][t-by:b-by,l-bx:r-bx]
+    if not left_button.size:
+        return None
+    def locate(templ,box,pad):
+        x,y,X,Y=box
+        u,v=max(0,x-pad),max(0,y-pad)
+        response=cv2.matchTemplate(work[v:Y+pad,u:X+pad],templ,cv2.TM_CCOEFF_NORMED)
+        _,score,_,(a,b)=cv2.minMaxLoc(response)
+        return score,(u+a-x,v+b-y)
+    body,offset=locate(group["body"],PROTECTION_BOXES["body"],24)
+    if body<.81:
+        return None
+    close,co=locate(group["x"],PROTECTION_BOXES["x"],28)
+    cancel,ca=locate(left_button,PROTECTION_CANCEL_BOX,28)
+    if (close<.80 or cancel<.71 or any(max(abs(x-a),abs(y-b))>13
+                                         for x,y in (co,ca) for a,b in (offset,))):
+        return None
+    return _matched_control(((l+r+2*ca[0])/1440,(t+b+2*ca[1])/900),PROTECTION_CANCEL_BOX)

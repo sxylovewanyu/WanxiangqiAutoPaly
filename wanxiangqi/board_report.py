@@ -32,7 +32,12 @@ def format_board_state(state: dict[str, Any]) -> list[str]:
     title = "棋盘状态"
     if isinstance(round_number, int) and round_number > 0:
         title += f"（第{round_number}回合）"
-    title += f"：{len(heroes)}名英雄"
+    if "画面人口" in state:
+        population = state.get("画面人口")
+        visual = f"{population[0]}/{population[1]}" if isinstance(population, (tuple, list)) and len(population) == 2 else "未知"
+        title += f"：画面人口 {visual}，已记名 {len(heroes)} 人"
+    else:
+        title += f"：{len(heroes)}名英雄"
     lines = [title]
     # 状态机的经济部分：剩余能量和商店锁定/解锁。老状态文件没有这两项，
     # 不显示；有但读不出来时明确写“未知”，不要假装是 0/未锁定。
@@ -82,7 +87,9 @@ def format_board_state(state: dict[str, Any]) -> list[str]:
         if parts:
             lines.append("  场上识别：" + "、".join(parts))
     if not heroes:
-        lines.append("  场上暂无英雄")
+        population = state.get("画面人口")
+        known_empty = isinstance(population, (tuple, list)) and len(population) == 2 and population[0] == 0
+        lines.append("  场上英雄身份未核实" if "画面人口" in state and not known_empty else "  场上暂无英雄")
         return lines
 
     rows: list[tuple[str, ...]] = [

@@ -34,6 +34,7 @@ import tempfile
 import threading
 import time
 from collections import OrderedDict
+from contextlib import contextmanager
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -757,6 +758,19 @@ def _tesseract_text(crop: Image.Image) -> list[str]:
 _OCR_LOCK = threading.Lock()
 _OCR_CACHE: "OrderedDict[tuple, list[tuple[str, float, float]]]" = OrderedDict()
 _OCR_CACHE_MAX = 64
+_OCR_CACHE_GENERATION = 0
+_OCR_CONTEXT = threading.local()
+
+
+@contextmanager
+def independent_scene_ocr():
+    """Use a bounded separate OCR invocation; never queue behind live actions."""
+    old = getattr(_OCR_CONTEXT, "independent", False)
+    _OCR_CONTEXT.independent = True
+    try:
+        yield
+    finally:
+        _OCR_CONTEXT.independent = old
 
 
 class _VisionServer:
@@ -856,7 +870,10 @@ def clear_caches() -> None:
     缓存只涨不落；每局结束让它退场，下一局第一次 OCR 会重新启动一个。
     结果缓存本来只有 64 条，一起清掉，免得上一局的读数带进下一局。
     """
-    _OCR_CACHE.clear()
+    global _OCR_CACHE_GENERATION
+    with _OCR_LOCK:
+        _OCR_CACHE.clear()
+        _OCR_CACHE_GENERATION += 1
     stop_vision_server()
 
 
@@ -886,6 +903,10 @@ def _vision_readings(paths: list[Path]) -> dict[str, str] | None:
     """
     if not paths:
         return {}
+    if getattr(_OCR_CONTEXT, "independent", False):
+        # Never compile or reset a shared helper from the scene worker.
+        helper = VISION_BINARY if VISION_BINARY.is_file() else None
+        return _vision_once(helper, paths, timeout=1.5)
     servers = _vision_servers(min(max(1, len(paths)), _VISION_POOL_SIZE))
     if servers:
         results: dict[str, str] = {}
@@ -913,7 +934,10 @@ def _vision_readings(paths: list[Path]) -> dict[str, str] | None:
         if not errors:
             return results
     # The persistent helper is gone: try a one-shot run before giving up.
-    helper = _vision_helper()
+    return _vision_once(_vision_helper(), paths, timeout=300)
+
+
+def _vision_once(helper: Path | None, paths: list[Path], *, timeout: float) -> dict[str, str] | None:
     if helper is None:
         return None
     try:
@@ -921,7 +945,7 @@ def _vision_readings(paths: list[Path]) -> dict[str, str] | None:
             [str(helper), *[str(path) for path in paths]],
             capture_output=True,
             text=True,
-            timeout=300,
+            timeout=timeout,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -940,18 +964,22 @@ def _crop_key(
 
 
 def _cache_get(key: tuple[Any, ...]) -> list[tuple[str, float, float]] | None:
-    found = _OCR_CACHE.get(key)
-    if found is None:
-        return None
-    _OCR_CACHE.move_to_end(key)
-    return found
+    with _OCR_LOCK:
+        found = _OCR_CACHE.get(key)
+        if found is None:
+            return None
+        _OCR_CACHE.move_to_end(key)
+        return found
 
 
-def _cache_put(key: tuple[Any, ...], readings: list[tuple[str, float, float]]) -> None:
-    _OCR_CACHE[key] = readings
-    _OCR_CACHE.move_to_end(key)
-    while len(_OCR_CACHE) > _OCR_CACHE_MAX:
-        _OCR_CACHE.popitem(last=False)
+def _cache_put(key: tuple[Any, ...], readings: list[tuple[str, float, float]], *, generation=None) -> None:
+    with _OCR_LOCK:
+        if generation is not None and generation != _OCR_CACHE_GENERATION:
+            return  # An OCR request started in a previous match.
+        _OCR_CACHE[key] = readings
+        _OCR_CACHE.move_to_end(key)
+        while len(_OCR_CACHE) > _OCR_CACHE_MAX:
+            _OCR_CACHE.popitem(last=False)
 
 
 def read_visible_texts(
@@ -979,10 +1007,13 @@ def read_visible_texts(
         else:
             missing[key] = crop
     if missing:
+        with _OCR_LOCK:
+            generation = _OCR_CACHE_GENERATION
         results.update(_read_crops(missing, cjk_only=cjk_only, dedupe=dedupe))
         for key in missing:
-            # 存一份副本：调用方偶尔会改动返回的列表，别让它污染缓存。
-            _cache_put(keys[key], list(results[key]))
+            # Do not cache background timeouts/empty results for live recognition.
+            if results[key] or not getattr(_OCR_CONTEXT, "independent", False):
+                _cache_put(keys[key], list(results[key]), generation=generation)
     return {key: results[key] for key in crops}
 
 
@@ -1018,8 +1049,8 @@ def _read_crops(
                     ):
                         found.append((text, left, width))
                 results[key] = found
-    if readings is None:
-        # Vision is not available at all; Tesseract is the only engine left.
+    if readings is None and not getattr(_OCR_CONTEXT, "independent", False):
+        # The foreground can fall back to Tesseract; the heartbeat skips this tick.
         for key, found in results.items():
             if not found:
                 results[key] = [(text, 0.0, 0.0) for text in _tesseract_text(crops[key])]

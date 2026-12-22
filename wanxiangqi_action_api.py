@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import time
 from functools import wraps
+from inspect import signature
 from typing import Any, Sequence
 
 import numpy as np
@@ -40,7 +41,7 @@ from wanxiangqi.text import normalize
 import wanxiangqi_actions as wa
 import wanxiangqi_frame_guard as frame_guard
 import wanxiangqi_action_regions as action_regions
-from wanxiangqi_timing import log_timing
+from wanxiangqi_timing import log_timing, trace_action, trace_stage
 
 
 def _measure_action_api(function):
@@ -52,7 +53,8 @@ def _measure_action_api(function):
         "lock_shop": "锁定商店", "unlock_shop": "解锁商店",
         "upgrade_level": "升级", "deploy_bench_card": "上阵备战席卡牌",
         "sell_to_zone": "出售备战席卡牌", "select_option": "选择卡牌",
-        "select_talent": "选择天赋", "use_card_with_selection": "使用锦囊并选择",
+        "select_talent": "选择天赋", "talent_choice": "识别并选择天赋",
+        "select_effect_option": "选择效果卡", "use_card_with_selection": "使用锦囊并选择",
         "open_equipment_fan": "展开装备扇形", "choose_equipment": "选择成装",
         "equip_component": "穿戴装备", "select_auction_card": "选择拍卖卡",
         "place_bid": "拍卖出价", "run_auction": "拍卖流程",
@@ -61,17 +63,29 @@ def _measure_action_api(function):
         "click_text_button": "按文字点击", "click_screen_button": "点击页面按钮",
     }
 
+    name = function.__name__
+    fallback_label = labels.get(name, name)
+    target = {
+        "use_card_with_selection": wa.selection_action,
+        "talent_choice": wa.talent_action,
+        "run_auction": wa.auction_action,
+    }.get(name, function)
+    positional = tuple(p.name for p in signature(target).parameters.values()
+                       if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD))
+
     @wraps(function)
     def wrapped(*args, **kwargs):
-        started = time.perf_counter()
-        try:
-            return function(*args, **kwargs)
-        finally:
-            label = labels.get(function.__name__, function.__name__)
-            log_timing(
-                f"动作接口耗时:{label} "
-                f"{time.perf_counter() - started:.3f}秒",
-            )
+        positional_values = dict(zip(positional, args))
+        label = (kwargs.get("label") or positional_values.get("label")
+                 or kwargs.get("name") or positional_values.get("name") or fallback_label)
+        execute = bool(kwargs.get("execute", positional_values.get("execute", False)))
+        frame = kwargs.get("frame", positional_values.get("frame"))
+        with trace_action(label, execute=execute, frame=frame, kind=f"接口/{fallback_label}") as trace:
+            started = time.perf_counter()
+            try:
+                return trace.result(function(*args, **kwargs))
+            finally:
+                log_timing(f"动作接口耗时:{fallback_label} {time.perf_counter() - started:.3f}秒")
     return wrapped
 
 # 结算/下一步按钮的文字定位范围：画面下半部。
@@ -93,6 +107,9 @@ def click(
     frame: Any = None,
     target_bbox=None,
     context_boxes=(),
+    archive_label: str | None = None,
+    exact_center: bool = False,
+    verify_shop_name: bool = True,
 ) -> bool:
     """点击游戏画面上的一个归一化坐标。
 
@@ -107,12 +124,14 @@ def click(
         target_bbox=action_regions.button(frame,point,label,{})
     if frame is not None and target_bbox is not None:
         action_regions.register_dispatch(frame,label,point,target_bbox)
-    shop = frame is not None and action_regions.is_shop_purchase(frame,label,target_bbox)
+    shop = frame is not None and action_regions.is_shop_purchase(
+        frame,label,target_bbox,require_title=verify_shop_name)
     if execute and label.startswith("购买 ") and not shop:
         raise frame_guard.ActionCancelled("帧验证取消：没有本帧已识别的牌名裁片")
     scope = (frame_guard.bind(source,(target_bbox,),(point,),geometry=rect,
-                             context_boxes=context_boxes,
-                             shop_purchase=label.removeprefix("购买 ") if shop else None)
+                             context_boxes=context_boxes, archive_label=archive_label, exact_center=exact_center,
+                             shop_purchase=label.removeprefix("购买 ") if shop else None,
+                             verify_shop_name=verify_shop_name)
              if frame is not None else frame_guard.bind(None,(),()))
     with scope:
         wa.click_action(rect, point, label, execute, owner, detail=detail, wait=wait)
@@ -161,13 +180,15 @@ def drag(
     “拖拽: drag (x,y) → drop (x,y)”。拖拽时长默认 ``wa.DRAG_SECONDS``。
     """
     # 拖动窗口后仍按当前窗口位置换算，避免拖到旧坐标。
-    rect = wa.rect_now(rect)
-    start_point = normalized_point(rect, *start)
-    end_point = normalized_point(rect, *end)
+    with trace_stage("拖拽/窗口几何与坐标"):
+        rect = wa.rect_now(rect)
+        start_point = normalized_point(rect, *start)
+        end_point = normalized_point(rect, *end)
     if execute:
         # 起点/终点都在同一个游戏视口里,只查一次窗口归属就够了;
         # 每查一次要起一个 macOS 助手进程（约 60ms）。
-        wa._require_on_game(start_point, owner, label)
+        with trace_stage("拖拽/窗口归属检查"):
+            wa._require_on_game(start_point, owner, label)
     wa._report(
         label,
         start_point,
@@ -187,7 +208,7 @@ def drag(
             action_regions.register_dispatch(frame,f"{label}.{role}",p,box)
     scope = frame_guard.bind(getattr(frame,"view",None), target_boxes or (),
                              (start,end), geometry=rect,board_exit=board_exit) if frame is not None else frame_guard.bind(None,(),())
-    with scope:
+    with scope, trace_stage("拖拽/帧核验与原生输入"):
         wa._mouse(
             "drag",
             round(start_point[0]),
@@ -400,6 +421,7 @@ def select_option(
     owner: str | None,
     detail: str = "",
     target_bbox=None,
+    archive_label: str | None = None,
 ) -> bool:
     """点击锦囊/效果牌弹出的候选卡（选择英雄或选择锦囊）。"""
     return click(
@@ -409,7 +431,7 @@ def select_option(
         execute=execute,
         owner=owner,
         detail=detail,
-        frame=frame, target_bbox=target_bbox,
+        frame=frame, target_bbox=target_bbox, archive_label=archive_label,
     )
 
 
@@ -441,8 +463,11 @@ def select_effect_option(
              float(option.get("click_y", wa.selection_click_y(config))))
     if execute and (box is None or not frame_guard.contains(box, point)):
         raise frame_guard.ActionCancelled("锦囊选择取消：没有单张候选牌的完整边界")
+    card_name = (option.get("match_name") or option.get("name")
+                 or ((option.get("match") or {}).get("item") or {}).get("name") or option.get("text"))
     return select_option(frame, point, "选择卡牌", execute=execute, owner=owner,
-                         detail=detail, target_bbox=box)
+                         detail=detail, target_bbox=box,
+                         archive_label=f"选择卡牌 {card_name}" if card_name else None)
 
 
 def select_talent(
@@ -769,7 +794,7 @@ for _action_api_name in (
     "click", "press", "drag", "open_shop", "close_shop", "refresh_shop",
     "buy_shop_card", "lock_shop", "unlock_shop", "upgrade_level",
     "deploy_bench_card", "sell_to_zone", "select_option", "select_effect_option", "select_talent",
-    "use_card_with_selection", "open_equipment_fan", "choose_equipment",
+    "use_card_with_selection", "talent_choice", "open_equipment_fan", "choose_equipment",
     "equip_component", "select_auction_card", "place_bid", "run_auction",
     "ready_for_battle", "show_round_info", "hide_round_info", "close_popup",
     "click_text_button", "click_screen_button",

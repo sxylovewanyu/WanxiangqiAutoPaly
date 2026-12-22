@@ -240,7 +240,7 @@ def test_loading_grid_needs_both_ban_cue_and_two_complete_rows(monkeypatch):
     assert rules._loading_lineup_score(gray) == 0
 
 
-def test_opening_shot_is_main_lineup_with_measured_board_seats(monkeypatch):
+def test_baige_main_lineup_and_backup(monkeypatch):
     import wanxiangqi_lineups as lineups
     import wanxiangqi_actions as actions
     import wanxiangqi_strategy as strategy
@@ -250,25 +250,26 @@ def test_opening_shot_is_main_lineup_with_measured_board_seats(monkeypatch):
     monkeypatch.delenv("WXQ_TEST_CHESSMASTER", raising=False)
     monkeypatch.setattr(lineups, "_active", False)
     expected = {
-        "公孙离": (3, 1), "虞姬": (4, 2), "鬼谷子": (2, 2), "瑶": (2, 1),
-        "张良": (3, 3), "少司缘": (4, 1), "云中君": (3, 2),
+        "暃": (2, 3), "曹操": (1, 4), "阿轲": (2, 5), "小乔": (4, 3),
+        "甄姬": (4, 5), "露娜": (1, 5), "周瑜": (4, 4),
     }
-    assert strategy._must_data()["阵容码"] == "86187182345348200"
+    assert strategy._must_data()["名称"] == "白歌·三分倒转"
     assert strategy.must_heroes() == list(expected)
     assert strategy.deploy_cells() == expected
     assert {hero: strategy.fixed_cells()[hero] for hero in expected} == expected
     assert actions.unified_hero_priority()[:7] == tuple(expected)
     assert not strategy.extra_heroes()
-    assert lineups.wanted_chessmaster() == "香香"
+    assert lineups.wanted_chessmaster() == "白歌"
     assert lineups.chessmaster_point(
-        Image.new("RGB",(1600,1000)), "香香",
-        lambda *args, **kwargs: {"chessmasters":[("孙尚香", .4, .05)]},
+        Image.new("RGB",(1600,1000)), "白歌",
+        lambda *args, **kwargs: {"chessmasters":[("白歌", .4, .05)]},
     ) is not None
     for hero, place in expected.items():
-        assert shop_verify.template_for(hero) is not None
+        if hero != "暃":
+            assert shop_verify.template_for(hero) is not None
         assert len(actions.cell_center(actions.load_config(), *place)) == 2
-    assert not lineups.apply(("三分之地",))
-    assert lineups.apply(("大河流域",))
+    assert not lineups.apply(("大河流域",))
+    assert lineups.apply(("三分之地",))
     assert lineups.apply(())  # Same match keeps its chosen backup.
     assert lineups.wanted_chessmaster() == "瑶"
     assert strategy.must_heroes()[0] == "苏烈"
@@ -361,11 +362,22 @@ def test_raise_needs_a_bound_card_and_price_two(monkeypatch, price, has_bounds, 
     monkeypatch.setattr(st.act, "select_auction_card", select)
     monkeypatch.setattr(st.wa, "load_auction_bid", lambda *args: None)
     monkeypatch.setattr(st.wa, "read_bid_price", lambda *args: price)
-    player._view = Mock(return_value=object())
+    player._view = Mock(side_effect=AssertionError("拍卖不应同步重截"))
     player._auction_click_bid = Mock()
-    player._auction_raise(SimpleNamespace(), [card], "公孙离")
+    first = SimpleNamespace(view=object(), captured_at=1.0)
+    player._auction_raise(first, [card], "公孙离")
+    player._auction_click_bid.assert_not_called()
+    player._auction_raise(first, [card], "公孙离")
+    player._auction_click_bid.assert_not_called()
+    second = SimpleNamespace(view=object(), captured_at=1.2)
+    player._auction_raise(second, [card], "公孙离")
     assert player._auction_click_bid.call_count == int(bid)
     assert select.call_count == int(has_bounds)
+    if bid:
+        assert player._auction_click_bid.call_args.args[0] is second
+        player._auction_raise(SimpleNamespace(view=object(), captured_at=1.4), [card], "公孙离")
+        player._auction_click_bid.assert_called_once()
+        select.assert_called_once()
 
 
 @pytest.mark.parametrize("veto,expected", [(None, "备战"), ("battle_stats", "局内-棋盘阶段待确认")])

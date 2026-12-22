@@ -1,0 +1,246 @@
+[
+  {
+    "mode": "training",
+    "phase": "prep",
+    "chessmaster": "镜",
+    "match_id": "test",
+    "round": 8,
+    "frame_id": 1,
+    "seconds_left": 30,
+    "board": [
+      {
+        "id": "a",
+        "name": "曹操",
+        "awake": false,
+        "copies_to_awake": 2
+      },
+      {
+        "id": "b",
+        "name": "小乔",
+        "awake": false,
+        "copies_to_awake": 1
+      },
+      {
+        "id": "c",
+        "name": "甄姬",
+        "awake": false,
+        "copies_to_awake": 2
+      }
+    ],
+    "hand": [
+      {
+        "id": "z",
+        "name": "甄姬",
+        "type": "hero",
+        "cost_to_play": 0,
+        "playable": true
+      },
+      {
+        "id": "x",
+        "name": "小乔",
+        "type": "hero",
+        "cost_to_play": 0,
+        "playable": true
+      },
+      {
+        "id": "m",
+        "name": "镜像",
+        "type": "mirror",
+        "cost_to_play": 0,
+        "playable": true
+      }
+    ],
+    "board_capacity": 6,
+    "hand_free_slots": 4,
+    "popup": null,
+    "mirror_progress": 3,
+    "energy": 15,
+    "reserve_energy": 4,
+    "shop_open": true,
+    "shop_locked": false,
+    "shop_tier": 4,
+    "shop": [],
+    "refresh_cost": 1,
+    "confirmed_pending_deploy": 1
+  },
+  {
+    "mode": "training",
+    "phase": "prep",
+    "chessmaster": "镜",
+    "match_id": "test",
+    "round": 8,
+    "frame_id": 2,
+    "seconds_left": 30,
+    "board": [
+      {
+        "id": "a",
+        "name": "曹操",
+        "awake": false,
+        "copies_to_awake": 2
+      },
+      {
+        "id": "b",
+        "name": "小乔",
+        "awake": false,
+        "copies_to_awake": 1
+      },
+      {
+        "id": "c",
+        "name": "甄姬",
+        "awake": false,
+        "copies_to_awake": 2
+      }
+    ],
+    "hand": [
+      {
+        "id": "m",
+        "name": "镜像",
+        "type": "mirror",
+        "cost_to_play": 0,
+        "playable": true
+      }
+    ],
+    "board_capacity": 6,
+    "hand_free_slots": 4,
+    "popup": null,
+    "mirror_progress": 3,
+    "energy": 15,
+    "reserve_energy": 4,
+    "shop_open": true,
+    "shop_locked": false,
+    "shop_tier": 4,
+    "shop": [],
+    "refresh_cost": 1,
+    "confirmed_pending_deploy": 1,
+    "last_hero_played": "甄姬",
+    "verified_event": {
+      "action_id": "test:8:1:play_original",
+      "ok": true,
+      "hero_played": "甄姬"
+    }
+  },
+  {
+    "mode": "training",
+    "phase": "prep",
+    "chessmaster": "镜",
+    "match_id": "test",
+    "round": 8,
+    "frame_id": 3,
+    "seconds_left": 30,
+    "board": [
+      {
+        "id": "a",
+        "name": "曹操",
+        "awake": false,
+        "copies_to_awake": 2
+      },
+      {
+        "id": "b",
+        "name": "小乔",
+        "awake": false,
+        "copies_to_awake": 1
+      },
+      {
+        "id": "c",
+        "name": "甄姬",
+        "awake": false,
+        "copies_to_awake": 2
+      },
+      {
+        "id": "d",
+        "name": "阿轲"
+      }
+    ],
+    "hand": [
+      {
+        "id": "w",
+        "name": "万镜",
+        "type": "wanjing",
+        "cost_to_play": 0,
+        "playable": true
+      }
+    ],
+    "board_capacity": 6,
+    "hand_free_slots": 4,
+    "popup": null,
+    "mirror_progress": 0,
+    "energy": 15,
+    "reserve_energy": 4,
+    "shop_open": true,
+    "shop_locked": false,
+    "shop_tier": 4,
+    "shop": [],
+    "refresh_cost": 1,
+    "confirmed_pending_deploy": 1,
+    "verified_event": {
+      "action_id": "test:8:2:play_mirror",
+      "ok": true,
+      "mirror_result": "resolved",
+      "copied_hero": "甄姬"
+    }
+  },
+  {
+    "mode": "training",
+    "phase": "battle",
+    "chessmaster": "镜",
+    "match_id": "test",
+    "round": 8,
+    "frame_id": 4,
+    "seconds_left": 30,
+    "board": [
+      {
+        "id": "a",
+        "name": "曹操",
+        "awake": false,
+        "copies_to_awake": 2
+      },
+      {
+        "id": "b",
+        "name": "小乔",
+        "awake": false,
+        "copies_to_awake": 1
+      },
+      {
+        "id": "c",
+        "name": "甄姬",
+        "awake": false,
+        "copies_to_awake": 2
+      }
+    ],
+    "hand": [
+      {
+        "id": "z",
+        "name": "甄姬",
+        "type": "hero",
+        "cost_to_play": 0,
+        "playable": true
+      },
+      {
+        "id": "x",
+        "name": "小乔",
+        "type": "hero",
+        "cost_to_play": 0,
+        "playable": true
+      },
+      {
+        "id": "m",
+        "name": "镜像",
+        "type": "mirror",
+        "cost_to_play": 0,
+        "playable": true
+      }
+    ],
+    "board_capacity": 6,
+    "hand_free_slots": 4,
+    "popup": null,
+    "mirror_progress": 3,
+    "energy": 15,
+    "reserve_energy": 4,
+    "shop_open": true,
+    "shop_locked": false,
+    "shop_tier": 4,
+    "shop": [],
+    "refresh_cost": 1,
+    "confirmed_pending_deploy": 1
+  }
+]

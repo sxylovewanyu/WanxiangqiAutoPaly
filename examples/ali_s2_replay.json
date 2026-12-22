@@ -1,0 +1,183 @@
+[
+  {
+    "round": 1,
+    "phase": "prep",
+    "tier": 1,
+    "board": [],
+    "bench": [
+      "桑启",
+      "李元芳"
+    ],
+    "free_slots": 2
+  },
+  {
+    "round": 4,
+    "phase": "prep",
+    "tier": 2,
+    "board": [
+      {
+        "name": "李元芳",
+        "equipment_count": 1,
+        "awakened": false
+      },
+      {
+        "name": "桑启",
+        "equipment_count": 0,
+        "awakened": false
+      }
+    ],
+    "bench": [],
+    "shop_open": true,
+    "energy": 3,
+    "shop": [
+      {
+        "name": "真假女帝·武则天",
+        "cost": 3
+      }
+    ]
+  },
+  {
+    "round": 8,
+    "phase": "prep",
+    "tier": 2,
+    "board": [
+      {
+        "name": "公孙离",
+        "equipment_count": 3,
+        "awakened": true
+      },
+      {
+        "name": "真假女帝·武则天",
+        "equipment_count": 1,
+        "awakened": true
+      },
+      {
+        "name": "李元芳",
+        "equipment_count": 1,
+        "awakened": true
+      }
+    ],
+    "bench": [],
+    "hand": [
+      "精致古币"
+    ],
+    "yuanfang_target": "真假女帝·武则天",
+    "umbrella": "bound_carry"
+  },
+  {
+    "round": 8,
+    "phase": "prep",
+    "tier": 2,
+    "board": [
+      {
+        "name": "公孙离",
+        "equipment_count": 3,
+        "awakened": true
+      },
+      {
+        "name": "真假女帝·武则天",
+        "equipment_count": 1,
+        "awakened": true
+      },
+      {
+        "name": "李元芳",
+        "equipment_count": 1,
+        "awakened": true
+      }
+    ],
+    "bench": [],
+    "hand": [
+      "精致古币"
+    ],
+    "yuanfang_target": "真假女帝·武则天",
+    "umbrella": "bound_carry",
+    "coin_verification": {
+      "round": 8,
+      "card": "精致古币",
+      "equipment_count": 3,
+      "before_level": 20
+    }
+  },
+  {
+    "round": 8,
+    "phase": "prep",
+    "tier": 2,
+    "board": [
+      {
+        "name": "公孙离",
+        "equipment_count": 3,
+        "awakened": true
+      },
+      {
+        "name": "真假女帝·武则天",
+        "equipment_count": 1,
+        "awakened": true
+      },
+      {
+        "name": "李元芳",
+        "equipment_count": 1,
+        "awakened": true
+      }
+    ],
+    "bench": [],
+    "hand": [
+      "精致古币"
+    ],
+    "yuanfang_target": "真假女帝·武则天",
+    "umbrella": "bound_carry",
+    "coin_verification": {
+      "round": 8,
+      "card": "精致古币",
+      "equipment_count": 3,
+      "before_level": 20,
+      "after_level": 22
+    }
+  },
+  {
+    "round": 9,
+    "phase": "prep",
+    "tier": 2,
+    "board": [],
+    "bench": [],
+    "energy": 3,
+    "shop_open": true,
+    "frontline_falls_early": true,
+    "shop": [
+      {
+        "name": "公孙离",
+        "cost": 3
+      },
+      {
+        "name": "盾山",
+        "cost": 3
+      }
+    ]
+  },
+  {
+    "round": 12,
+    "phase": "prep",
+    "tier": 2,
+    "board": [
+      {
+        "name": "公孙离",
+        "equipment_count": 3,
+        "awakened": true
+      },
+      {
+        "name": "真假女帝·武则天",
+        "equipment_count": 1,
+        "awakened": true
+      },
+      {
+        "name": "李元芳",
+        "equipment_count": 1,
+        "awakened": true
+      }
+    ],
+    "bench": [],
+    "hand": [],
+    "yuanfang_target": "真假女帝·武则天",
+    "umbrella": "bound_carry",
+    "carry_needs_survival": true
+  }
+]

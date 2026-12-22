@@ -49,3 +49,13 @@ tools/mouse
 tools/vision_ocr
 
 !tests/test_talent_space.py
+!tests/test_ali_strategy.py
+!tests/test_ali_image_replay.py
+!tests/test_ali_opening.py
+!tests/test_ali_battle_reward.py
+!tests/test_ali_progression.py
+!tests/test_mirror_strategy.py
+!tests/test_ali_observation.py
+
+!tests/test_action_latency_trace.py
+!tests/test_shop_sift_cache.py

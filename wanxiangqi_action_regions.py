@@ -9,6 +9,7 @@ import numpy as np
 from PIL import Image
 
 import wanxiangqi_frame_guard as fg
+from wanxiangqi_scene_bridge import ali_prep_action_phase
 from wanxiangqi_shop_verify import NAME_BOX, PRICE_BOX, subbox
 
 
@@ -35,12 +36,13 @@ def publish(frame, target_id, bbox, *, label="", point=None, actionable=True):
     return entry
 
 
-def is_shop_purchase(frame, label, bbox):
+def is_shop_purchase(frame, label, bbox, *, require_title=True):
     box = fg.xyxy(bbox)
     if not label.startswith("购买 ") or box is None:
         return False
     matches = [item for key,item in targets(frame).items()
-               if key.startswith("shop.") and item.get("shop_profile")
+               if key.startswith("shop.") and (item.get("shop_profile") if require_title
+                                                  else item.get("recognized_shop_slot"))
                and item["actionable"] and item["bbox"] == box
                and item["label"] == label.removeprefix("购买 ")]
     return len(matches) == 1
@@ -76,6 +78,7 @@ def publish_cards(frame, group, cards):
                          actionable=bool(name) and not card.get("target_stale")
                          and card.get("kind") != "牌背")
         if group == "shop" and target and target["actionable"]:
+            target["recognized_shop_slot"] = type(key) is int and 1 <= key <= 4
             label_box = fg.xyxy(card.get("name_bbox_xyxy_normalized"))
             calibrated = subbox(box, NAME_BOX)
             if label_box and all(abs(x-y) < .001 for x,y in zip(label_box, calibrated)):
@@ -220,13 +223,23 @@ def target_center(box):
     return fg.LocatedPoint(((l + r) / 2, (t + b) / 2), box)
 
 
-def shop_toggle_target(frame, config, *, opened):
+def shop_toggle_target(frame, config, *, opened, ali_mode=False):
     """Return the toggle published for this exact frame and visible state."""
     if getattr(frame, "screen", None) or getattr(frame, "state", None) not in {"备战", "战斗"}:
         return None
-    vote = getattr(frame, "visual_vote", {}) or {}
-    if not (vote.get("board_context", {}).get("confirmed") or vote.get("prep_controls_verified")):
+    if getattr(frame, "scene_hold", False) or getattr(getattr(frame, "rule", None), "selection_kind", None):
         return None
+    vote = getattr(frame, "visual_vote", {}) or {}
+    context = vote.get("board_context") or {}
+    legacy = context.get("confirmed") or vote.get("prep_controls_verified")
+    if not legacy:
+        # Ali prep is sufficient for the phase, but not for guessing a button.
+        # Require evidence of the energy control on this frame separately.
+        if (not ali_mode or not ali_prep_action_phase(frame)
+                or not ("board_energy" in (context.get("matched") or ())
+                        or "board_energy" in (vote.get("matched") or ())
+                        or type(getattr(frame, "_board_energy", None)) is int)):
+            return None
     key = "shop.collapse" if opened else "shop.expand"
     found = targets(frame).get(key)
     if found is None:

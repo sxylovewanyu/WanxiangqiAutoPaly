@@ -1,9 +1,11 @@
-"""Optional local evidence for successfully dispatched, frame-guarded game input."""
+"""Local evidence for planned and successfully dispatched frame-guarded input."""
 from __future__ import annotations
 
 import atexit
 from datetime import datetime
+from functools import lru_cache
 import json
+import re
 import logging
 import os
 from pathlib import Path
@@ -16,6 +18,7 @@ from PIL import Image, ImageDraw
 
 
 SWITCH = "WXQ_LOG_ACTION_ROI"
+PIC_SWITCH = "WXQ_PIC_SAVE_FLAG"
 ROOT = PROJECT_ROOT / "日志" / "裁片调试"
 _log = logging.getLogger(__name__)
 _lock = Lock()
@@ -25,6 +28,20 @@ _STOP = object()
 
 def enabled():
     return os.environ.get(SWITCH,"1").strip().lower() not in {"0","false","no","off"}
+
+
+@lru_cache(maxsize=1)
+def _configured_pic_flag():
+    try:
+        with (PROJECT_ROOT / "config" / "coordinates.json").open(encoding="utf-8") as handle:
+            return json.load(handle).get("pic_save_flag", 1)
+    except (OSError, ValueError, AttributeError):
+        return 1
+
+
+def planned_enabled():
+    raw = os.environ.get(PIC_SWITCH)
+    return str(_configured_pic_flag() if raw is None else raw).strip() != "0"
 
 
 class Archive:
@@ -39,6 +56,9 @@ class Archive:
     def submit(self, record, before, latest):
         self.queue.put((record,before,latest))
 
+    def submit_planned(self, label, regions):
+        self.queue.put(("planned", label, regions, None))
+
     def close(self):
         if self.worker.is_alive():
             self.queue.put(_STOP)
@@ -47,16 +67,29 @@ class Archive:
                 _log.warning("动作裁片留档尚未全部写完：%s",self.directory)
 
     def _run(self):
-        seq=0
+        seq=planned_seq=0
         while True:
             item=self.queue.get()
             if item is _STOP:
                 return
-            seq+=1
             try:
+                if len(item) == 4:
+                    planned_seq += 1
+                    self._write_planned(planned_seq, item[1], item[2])
+                    continue
+                seq += 1
                 self._write(seq,*item)
             except (OSError,ValueError,TypeError) as exc:
                 _log.warning("动作裁片留档失败（%s／%s）：%s",self.directory,seq,exc)
+
+    def _write_planned(self, seq, label, regions):
+        folder = self.directory / "准备执行"
+        folder.mkdir(parents=True, exist_ok=True)
+        slug = re.sub(r"[\s/\\:*?\"<>|\x00-\x1f]+", "_", label).strip("._")[:48] or "未命名动作"
+        for role, size, raw in regions:
+            suffix = f"_{role}" if len(regions) > 1 else ""
+            path = folder / f"{slug}_{seq:06d}{suffix}.png"
+            Image.frombytes("RGB", size, raw).save(path, compress_level=1)
 
     def _write(self, seq, record, before, latest):
         folder=self.directory/f"{seq:06d}"
@@ -110,15 +143,26 @@ def _crop_input_point(record,index,bbox):
     return x,y
 
 
+def _get_writer():
+    global _writer
+    with _lock:
+        if _writer is None:
+            _writer=Archive(ROOT)
+            atexit.register(_writer.close)
+        return _writer
+
+
+def save_planned(label, regions):
+    """Queue original target crops before verification or input."""
+    try:
+        _get_writer().submit_planned(label, regions)
+    except (RuntimeError, OSError) as exc:
+        _log.warning("未能提交准备执行裁片：%s", exc)
+
+
 def save_success(record, before, latest):
     """Enqueue existing RGB buffers only. PNG and log writes happen off the input path."""
-    global _writer
     try:
-        with _lock:
-            if _writer is None:
-                _writer=Archive(ROOT)
-                atexit.register(_writer.close)
-            writer=_writer
-        writer.submit(record,before,latest)
+        _get_writer().submit(record,before,latest)
     except (RuntimeError, OSError) as exc:
         _log.warning("动作已发送，但未能提交裁片留档：%s",exc)
