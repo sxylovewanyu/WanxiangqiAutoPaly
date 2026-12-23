@@ -331,6 +331,9 @@ class OcrTask:
 
 
 def _run_tesseract(task: OcrTask) -> tuple[str, str]:
+    from wanxiangqi_lineups import ali_mode
+    if ali_mode:
+        return task.key, ""
     buffer = BytesIO()
     task.image.save(buffer, format="PNG")
     command = [
@@ -361,6 +364,9 @@ def _run_tesseract(task: OcrTask) -> tuple[str, str]:
 
 def ocr_tasks(tasks: Sequence[OcrTask], *, workers: int | None = None) -> dict[str, str]:
     """Run independent OCR jobs concurrently; tesseract is a subprocess per job."""
+    from wanxiangqi_lineups import ali_mode
+    if ali_mode:
+        return {task.key: "" for task in tasks}
     unique: dict[str, OcrTask] = {}
     for task in tasks:
         unique.setdefault(task.key, task)
@@ -592,6 +598,9 @@ def ocr_region(
     grayscale_before_resize: bool = False,
 ) -> str:
     """Compatibility helper: preprocess one region and OCR it in one call."""
+    from wanxiangqi_lineups import ali_mode
+    if ali_mode:
+        return ""
     box = crop_box(image, region)
     cropped = image.crop(box).convert("L" if grayscale_before_resize else "RGB")
     resize_options = {"resample": resample} if resample is not None else {}

@@ -413,7 +413,7 @@ _TOP_THREE_ANCHORS = ("top_three_lights", "top_three_exit", "top_three_watch", "
                       "third_medal_dual", "third_exit_blue", "third_watch_white",
                       "third_medal_border", "third_exit_border", "third_watch_border",
                       "third_exit_text", "third_watch_text", "third_exit_text_old", "third_watch_text_old",
-                      "third_exit_text_border", "third_watch_text_border")
+                      "third_exit_text_border", "third_watch_text_border", "third_exit_single_glyph")
 _SETTLEMENT_LABEL = "局外-结算选择"
 ROUND_CONFIRMATION = "当前回合确认"
 REVIEW_WAIT_STATES = frozenset(("局内-卡牌详情", "局内-过渡", "局内-棋盘", "局内-三选一待确认"))
@@ -465,6 +465,7 @@ def _load_scene_anchors() -> dict[str, tuple[np.ndarray, tuple[int, int, int, in
                     "reward_limit_title", "reward_limit_next", "reward_limit_air_title", "reward_limit_air_next",
                     _MATCH_START_BUTTON, _MATCH_START_ALT, _MATCH_ROOM_TITLE_ALT, _MATCH_WAIT_TEXT, *_MATCH_CONFIRM_BUTTONS,
                     *(f"talent_back_{v}_{i}" for v in ("large", "small") for i in range(3)),
+                    *("outside_room_title", "outside_ranking_title", "outside_rank_score_title", "outside_rank_gold_medal", "outside_rank_next_glyph", "outside_ace_third_badge", "outside_ace_next_glyph", "outside_match_success_wait_title", "outside_match_success_wait_button"),
                     *_SETTLEMENT_KEYS, *_TOP_THREE_ANCHORS, *_SHOW_TIME_ANCHORS, *_POPUP_ANCHORS, "loading_bans", "home_controls", "home_start", *_RANKED_START_ANCHORS, *_ROUND_ANCHORS, *_PREP_CONFIRM_ANCHORS, *_SHOP_CARD_LOCKS, *_JINN_EFFECT_ANCHORS, *_JINN_TYPE_ANCHORS, *_HERO_FOOTERS, *(f"{key}_silver" for key in _HERO_FOOTERS), *_HERO_FOUR_FOOTERS, *_EFFECT_FOOTERS_ALT, *_EQUIPMENT_DETAILS, *_EQUIPMENT_FOOTERS, *(f"{key}_alt" for key in (*_EQUIPMENT_FOOTERS, *_HERO_FOOTERS)),
                 )
                 if key in data and f"{key}_box" in data
@@ -998,6 +999,15 @@ def _third_place_settlement(view: Image.Image) -> StateRuleResult | None:
         return StateRuleResult(label=TOP_THREE_SETTLEMENT,
                                score=round(100 * min(rank_score, score), 1),
                                settlement_confirmed=True, rank="第3名", exit_point=point)
+    # Animated blue single-button border differs from earlier full button samples.
+    # Require the independently matched rank-3 medal and only the actual exit glyph.
+    if rank_score >= .90:
+        glyph = _match_button(gray, "third_exit_single_glyph", .86, pad_y=6, pad_x=6)
+        if glyph is not None:
+            score, point = glyph
+            return StateRuleResult(label=TOP_THREE_SETTLEMENT,
+                                   score=round(100 * min(rank_score, score), 1),
+                                   settlement_confirmed=True, rank="第3名", exit_point=point)
     # Left exit / right watch; both controls must agree on the same row.
     for exit_key, watch_key in (("third_exit_blue", "third_watch_white"),
                                 ("third_exit_border", "third_watch_border"),
@@ -1038,13 +1048,116 @@ def paired_settlement(view: Image.Image) -> StateRuleResult | None:
                            exit_point=exit_point, watch_point=watch_point)
 
 
+def _fixed_outside_point(key):
+    """已校准的固定按钮范围；Air/Mini 使用归一化坐标。"""
+    anchor = _load_scene_anchors().get(key)
+    if anchor is None:
+        return None
+    return LocatedPoint.from_pixels((MATCH_W, MATCH_H), anchor[1])
+
+
+# Only highly distinctive screen features with a uniquely placed action.
+# The room title alone cannot distinguish Start from Waiting; a rank medal
+# alone cannot distinguish the single/dual exit layout. Keep those checks.
+_FIXED_OUTSIDE_SCENES = (
+    ("outside_ranking_title", _RANKING_LABEL, "ranking_again", "replay_point"),
+    ("outside_rank_score_title", _RANK_SCORE_LABEL, "outside_rank_next_glyph", "reward_next_point"),
+    ("outside_rank_gold_medal", _RANK_SCORE_LABEL, "outside_rank_next_glyph", "reward_next_point"),
+    ("outside_ace_third_badge", "局外-结算-王牌展示", "outside_ace_next_glyph", "reward_next_point"),
+    ("reward_limit_air_title", "局外-翻奖励卡", "reward_limit_air_next", "reward_next_point"),
+    ("reward_limit_title", "局外-翻奖励卡", "reward_limit_next", "reward_next_point"),
+)
+
+
+def local_outside_rule(view: Image.Image, *, infer_fixed: bool = False) -> StateRuleResult | None:
+    """Identify actionable outside screens from local buttons and independent anchors."""
+    if view.width < 320 or view.height < 180:
+        return None
+    gray = np.asarray(view.convert("L").resize((MATCH_W,MATCH_H), Image.BOX),dtype=np.int16)
+    scores = {}
+    def anchor_score(key):
+        if key not in scores:
+            scores[key] = _settlement_anchor(gray, key)[0]
+        return scores[key]
+    # Exact popup title plus close button; no generic X alone.
+    popup = _popup_result(gray)
+    if popup is not None:
+        return popup
+    if infer_fixed:
+        # Return immediately from a strongly recognized unique screen. No
+        # second button match or full-scene pass is needed for these layouts.
+        for marker, label, button, field in _FIXED_OUTSIDE_SCENES:
+            score = anchor_score(marker)
+            if score >= .93:
+                point = _fixed_outside_point(button)
+                if point is not None:
+                    return StateRuleResult(label=label, score=round(100*score,1),
+                                           **{field:point})
+    if (anchor_score("outside_match_success_wait_title") >= .84
+            and _match_button(gray,"outside_match_success_wait_button",.82,pad_y=7,pad_x=7)):
+        return StateRuleResult(label="局外-匹配成功-等待其他人")
+    match = _match_success_result(gray)
+    if match is not None:
+        return match
+    if max(anchor_score(key) for key in ("outside_room_title",_MATCH_ROOM_TITLE_ALT)) >= .80:
+        if _match_button(gray,_MATCH_WAIT_TEXT,.84):
+            return StateRuleResult(label="局外-匹配中")
+        match = (_match_button(gray,_MATCH_START_BUTTON,.82) or
+                 _match_button(gray,_MATCH_START_ALT,.84))
+        if match:
+            return StateRuleResult(label="局外-开始匹配",score=round(100*match[0],1),
+                                   match_start_point=match[1])
+    if anchor_score("outside_ranking_title") >= .80:
+        match = (_match_button(gray,"ranking_again",.80) or
+                 _match_button(gray,"ranking_again_mini",.83))
+        if match:
+            return StateRuleResult(label=_RANKING_LABEL,score=round(100*match[0],1),replay_point=match[1])
+    for title,button in (("reward_limit_title","reward_limit_next"),("reward_limit_air_title","reward_limit_air_next"),("reward_choose_title","reward_next_button")):
+        if anchor_score(title) >= .80:
+            match=_match_button(gray,button,.80)
+            if match:
+                return StateRuleResult(label="局外-翻奖励卡",score=round(100*match[0],1),reward_next_point=match[1])
+    # Same "下一步" text, but independent rank-score title or ACE medal
+    # separates these from reward flips.
+    for marker,label,key in (("outside_ace_third_badge","局外-结算-王牌展示","outside_ace_next_glyph"),
+                             ("outside_rank_score_title",_RANK_SCORE_LABEL,"outside_rank_next_glyph")):
+        if anchor_score(marker)>=.83:
+            match=_match_button(gray,key,.85,pad_y=6,pad_x=6)
+            if match:
+                return StateRuleResult(label=label,score=round(100*match[0],1),reward_next_point=match[1])
+    home = _home_result(gray)
+    if home is not None:
+        return home
+    ranked = _ranked_start_result(view,gray)
+    if ranked is not None:
+        return ranked
+    entry = login.locate(gray)
+    if entry is not None:
+        score, bounds = entry
+        return StateRuleResult(label=login.LABEL, score=round(score*100,1),
+                               start_point=LocatedPoint.from_pixels((MATCH_W,MATCH_H),bounds))
+    client = _client_start_button_point(gray)
+    if client is not None and client[0] >= CLIENT_START_BUTTON_THRESHOLD:
+        return StateRuleResult(label="局外-启动客户端",score=round(client[0]*100,1),start_point=client[1])
+    return None
+
+
 def judge(view: Image.Image, *, settlement_checked: bool = False,
-          prefer_bank: str | None = None) -> StateRuleResult:
+          prefer_bank: str | None = None, outside_checked: bool = False) -> StateRuleResult:
     if not settlement_checked:
         pair = paired_settlement(view)
         if pair is not None:
             return pair
+    if not outside_checked and (outside := local_outside_rule(view)) is not None:
+        return outside
     result = _judge(view, prefer_bank=prefer_bank) if prefer_bank is not None else _judge(view)
+    if result.label == _RANK_SCORE_LABEL and result.reward_next_point is None:
+        gray=np.asarray(view.convert("L").resize((MATCH_W,MATCH_H),Image.BOX),dtype=np.int16)
+        for key in ("rank_next","rank_next_alt","outside_rank_next_glyph"):
+            match=_match_button(gray,key,.82)
+            if match is not None:
+                result.reward_next_point=match[1]
+                break
     if result.label == "局外-翻奖励卡" and result.reward_next_point is None:
         gray = np.asarray(view.convert("L").resize((MATCH_W, MATCH_H), Image.BOX), dtype=np.int16)
         for key in ("reward_next_button", "reward_next_alt_1", "reward_next_alt_2"):

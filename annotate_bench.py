@@ -996,6 +996,9 @@ def read_visible_texts(
     off when the same name can appear on several cards (a selection dialog
     may offer two copies of one hero).
     """
+    from wanxiangqi_lineups import ali_mode
+    if ali_mode:
+        return {key: [] for key in crops}
     results: dict[str, list[tuple[str, float, float]]] = {}
     missing: dict[str, Image.Image] = {}
     keys: dict[str, tuple[Any, ...]] = {}

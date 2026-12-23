@@ -8,6 +8,7 @@ import wanxiangqi_strategy as strategy
 
 @pytest.mark.parametrize("name,expected_x", [
     ("settlement_third_air.png", .5),
+    ("settlement_third_single_glyph_air.png", .5),
     ("settlement_third_holdout.png", .5),
     ("settlement_third_wide.png", .385),
     ("settlement_third_dual_air.png", .386),

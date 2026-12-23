@@ -187,6 +187,45 @@ def ali_current_board(view, engine, *, direct=False, last_round=None):
                     heartbeat_shop_icon=rules.heartbeat_shop_icon_visible(view),
                     fast_scene={"round_score":score,"round_margin":margin})
         return ws.Scene(round_no,ws.STATE_BATTLE,None,rule,vote)
+    if direct:
+        # Ownership was transferred by an already-confirmed in-game scene.
+        # The current player's HP plus absence of a clover is preparation;
+        # a missing ready button, ring, or shop control is not a phase veto.
+        # Only positively identified foreground screens leave the board route.
+        if (rules.paired_settlement(view) is not None
+                or blocked(view,ws.live_foreground,ws.protection_cancel_point)
+                or ws.ali_observation.maple_choices(view)
+                or rules.talent_back_result(view) is not None
+                or ws.scene_bridge.positive_nonprep_warning(view)):
+            return None
+        from wanxiangqi_action_regions import choice_card_layout
+        opened = _prep_shop_state(view,rules)
+        layout = choice_card_layout(view)
+        if layout is not None and layout[0] in (3, 5) and opened is not True:
+            return None
+        # Face-up central talent cards have a distinct dark description area.
+        # Work on a compact frame rather than re-running the old board gate.
+        import numpy as np
+        import cv2
+        from PIL import Image
+        hsv = cv2.cvtColor(np.asarray(view.convert("RGB").resize((552,345), Image.Resampling.BOX)),
+                           cv2.COLOR_RGB2HSV)
+        if ws._talent_columns(hsv):
+            return None
+        if rules._has_single_talent_preview(view):
+            return None
+        round_no,score,margin = rank_round(view)
+        if round_no is None:
+            round_no=last_round
+        rule=rules._board_result("备战-商店展开" if opened is True else "备战-商店折叠",
+                                 round(score*100,1),{},False)
+        if opened is None:
+            rule.shop_open=None
+        vote = dict(ali_hud_verified=True,prep_phase_fallback=True,direct_hud_phase=True,
+                    heartbeat_shop_icon=opened,
+                    battle_stats_verified=False,
+                    fast_scene={"round_score":score,"round_margin":margin})
+        return ws.Scene(round_no,ws.STATE_PREP,None,rule,vote)
     scene = fast_scene(view,engine,allow_board_fallback=True,preparation_only=True,allow_ali=True)
     if scene is None or scene.rule.shop_open is None:
         return None

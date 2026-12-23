@@ -1,0 +1,1160 @@
+{
+  "reward_rules": {
+    "bbox": [
+      0.18116,
+      0.24348,
+      0.79348,
+      0.5942
+    ],
+    "size_px_552x345": [
+      338,
+      121
+    ],
+    "center": [
+      0.48732,
+      0.41884
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "ranking_again": {
+    "bbox": [
+      0.77174,
+      0.90145,
+      0.9837,
+      0.97681
+    ],
+    "size_px_552x345": [
+      117,
+      26
+    ],
+    "center": [
+      0.87772,
+      0.93913
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "rank_next": {
+    "bbox": [
+      0.82971,
+      0.88696,
+      0.97464,
+      0.95362
+    ],
+    "size_px_552x345": [
+      80,
+      23
+    ],
+    "center": [
+      0.90217,
+      0.92029
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "rank_next_alt": {
+    "bbox": [
+      0.82971,
+      0.88696,
+      0.97464,
+      0.95362
+    ],
+    "size_px_552x345": [
+      80,
+      23
+    ],
+    "center": [
+      0.90217,
+      0.92029
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "settle_exit": {
+    "bbox": [
+      0.2971,
+      0.78841,
+      0.4837,
+      0.84638
+    ],
+    "size_px_552x345": [
+      103,
+      20
+    ],
+    "center": [
+      0.3904,
+      0.81739
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "settle_now": {
+    "bbox": [
+      0.2971,
+      0.78841,
+      0.4837,
+      0.84638
+    ],
+    "size_px_552x345": [
+      103,
+      20
+    ],
+    "center": [
+      0.3904,
+      0.81739
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "settle_watch": {
+    "bbox": [
+      0.5163,
+      0.78841,
+      0.71558,
+      0.84638
+    ],
+    "size_px_552x345": [
+      110,
+      20
+    ],
+    "center": [
+      0.61594,
+      0.81739
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "settle_exit_dim": {
+    "bbox": [
+      0.2971,
+      0.78841,
+      0.4837,
+      0.84638
+    ],
+    "size_px_552x345": [
+      103,
+      20
+    ],
+    "center": [
+      0.3904,
+      0.81739
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "top_three_lights": {
+    "bbox": [
+      0.05616,
+      0.15072,
+      0.33877,
+      0.73913
+    ],
+    "size_px_552x345": [
+      156,
+      203
+    ],
+    "center": [
+      0.19746,
+      0.44493
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "top_three_exit": {
+    "bbox": [
+      0.31522,
+      0.7913,
+      0.44928,
+      0.84638
+    ],
+    "size_px_552x345": [
+      74,
+      19
+    ],
+    "center": [
+      0.38225,
+      0.81884
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "top_three_watch": {
+    "bbox": [
+      0.5471,
+      0.7913,
+      0.67754,
+      0.84638
+    ],
+    "size_px_552x345": [
+      72,
+      19
+    ],
+    "center": [
+      0.61232,
+      0.81884
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "event_page": {
+    "bbox": [
+      0.09964,
+      0.81159,
+      0.18841,
+      0.84348
+    ],
+    "size_px_552x345": [
+      49,
+      11
+    ],
+    "center": [
+      0.14402,
+      0.82754
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "event_close": {
+    "bbox": [
+      0.87681,
+      0.23188,
+      0.89855,
+      0.26377
+    ],
+    "size_px_552x345": [
+      12,
+      11
+    ],
+    "center": [
+      0.88768,
+      0.24783
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "notice_page": {
+    "bbox": [
+      0.04891,
+      0.02609,
+      0.11413,
+      0.07536
+    ],
+    "size_px_552x345": [
+      36,
+      17
+    ],
+    "center": [
+      0.08152,
+      0.05072
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "notice_close": {
+    "bbox": [
+      0.91667,
+      0.04348,
+      0.93841,
+      0.07826
+    ],
+    "size_px_552x345": [
+      12,
+      12
+    ],
+    "center": [
+      0.92754,
+      0.06087
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "settings_page": {
+    "bbox": [
+      0.25906,
+      0.01739,
+      0.72464,
+      0.04928
+    ],
+    "size_px_552x345": [
+      257,
+      11
+    ],
+    "center": [
+      0.49185,
+      0.03333
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "settings_close": {
+    "bbox": [
+      0.05072,
+      0.02029,
+      0.06884,
+      0.05217
+    ],
+    "size_px_552x345": [
+      10,
+      11
+    ],
+    "center": [
+      0.05978,
+      0.03623
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "home_controls": {
+    "bbox": [
+      0.81884,
+      0.76522,
+      0.98188,
+      0.85507
+    ],
+    "size_px_552x345": [
+      90,
+      31
+    ],
+    "center": [
+      0.90036,
+      0.81014
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "home_start": {
+    "bbox": [
+      0.78804,
+      0.87536,
+      0.96558,
+      0.95942
+    ],
+    "size_px_552x345": [
+      98,
+      29
+    ],
+    "center": [
+      0.87681,
+      0.91739
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "ranked_tab": {
+    "bbox": [
+      0.03986,
+      0.25217,
+      0.13043,
+      0.31014
+    ],
+    "size_px_552x345": [
+      50,
+      20
+    ],
+    "center": [
+      0.08514,
+      0.28116
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "ranked_start": {
+    "bbox": [
+      0.78804,
+      0.86377,
+      0.96558,
+      0.94203
+    ],
+    "size_px_552x345": [
+      98,
+      27
+    ],
+    "center": [
+      0.87681,
+      0.9029
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "ranked_gold_v": {
+    "bbox": [
+      0.71377,
+      0.61159,
+      0.7971,
+      0.64348
+    ],
+    "size_px_552x345": [
+      46,
+      11
+    ],
+    "center": [
+      0.75543,
+      0.62754
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "match_start_button": {
+    "bbox": [
+      0.78623,
+      0.86957,
+      0.96196,
+      0.94203
+    ],
+    "size_px_552x345": [
+      97,
+      25
+    ],
+    "center": [
+      0.87409,
+      0.9058
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "match_wait_text": {
+    "bbox": [
+      0.78623,
+      0.86957,
+      0.96196,
+      0.94203
+    ],
+    "size_px_552x345": [
+      97,
+      25
+    ],
+    "center": [
+      0.87409,
+      0.9058
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "match_confirm_button": {
+    "bbox": [
+      0.47101,
+      0.67826,
+      0.52899,
+      0.71884
+    ],
+    "size_px_552x345": [
+      32,
+      14
+    ],
+    "center": [
+      0.5,
+      0.69855
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "match_confirm_button_large": {
+    "bbox": [
+      0.46558,
+      0.67536,
+      0.53442,
+      0.72174
+    ],
+    "size_px_552x345": [
+      38,
+      16
+    ],
+    "center": [
+      0.5,
+      0.69855
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "top_three_exit_single": {
+    "bbox": [
+      0.38768,
+      0.78841,
+      0.61232,
+      0.85507
+    ],
+    "size_px_552x345": [
+      124,
+      23
+    ],
+    "center": [
+      0.5,
+      0.82174
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "reward_choose_title": {
+    "bbox": [
+      0.41123,
+      0.05217,
+      0.58333,
+      0.09855
+    ],
+    "size_px_552x345": [
+      95,
+      16
+    ],
+    "center": [
+      0.49728,
+      0.07536
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "reward_next_button": {
+    "bbox": [
+      0.82971,
+      0.88406,
+      0.97283,
+      0.94783
+    ],
+    "size_px_552x345": [
+      79,
+      22
+    ],
+    "center": [
+      0.90127,
+      0.91594
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "pregame_choice_title": {
+    "bbox": [
+      0.45471,
+      0.0,
+      0.51087,
+      0.02609
+    ],
+    "size_px_552x345": [
+      31,
+      9
+    ],
+    "center": [
+      0.48279,
+      0.01304
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "pregame_choice_icon": {
+    "bbox": [
+      0.02717,
+      0.85797,
+      0.09964,
+      0.97101
+    ],
+    "size_px_552x345": [
+      40,
+      39
+    ],
+    "center": [
+      0.06341,
+      0.91449
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "pregame_choice_cancel": {
+    "bbox": [
+      0.8279,
+      0.87826,
+      0.97464,
+      0.95072
+    ],
+    "size_px_552x345": [
+      81,
+      25
+    ],
+    "center": [
+      0.90127,
+      0.91449
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "reward_next_alt_1": {
+    "bbox": [
+      0.83333,
+      0.88406,
+      0.97283,
+      0.95362
+    ],
+    "size_px_552x345": [
+      77,
+      24
+    ],
+    "center": [
+      0.90308,
+      0.91884
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "reward_next_alt_2": {
+    "bbox": [
+      0.83333,
+      0.88406,
+      0.97283,
+      0.95362
+    ],
+    "size_px_552x345": [
+      77,
+      24
+    ],
+    "center": [
+      0.90308,
+      0.91884
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "reward_limit_title": {
+    "bbox": [
+      0.38406,
+      0.05797,
+      0.58877,
+      0.10725
+    ],
+    "size_px_552x345": [
+      113,
+      17
+    ],
+    "center": [
+      0.48641,
+      0.08261
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "reward_limit_next": {
+    "bbox": [
+      0.82065,
+      0.87826,
+      0.97101,
+      0.94783
+    ],
+    "size_px_552x345": [
+      83,
+      24
+    ],
+    "center": [
+      0.89583,
+      0.91304
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "match_room_title_mini": {
+    "bbox": [
+      0.43841,
+      0.01739,
+      0.55978,
+      0.06087
+    ],
+    "size_px_552x345": [
+      67,
+      15
+    ],
+    "center": [
+      0.49909,
+      0.03913
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "match_start_button_mini": {
+    "bbox": [
+      0.77355,
+      0.85797,
+      0.95833,
+      0.93913
+    ],
+    "size_px_552x345": [
+      102,
+      28
+    ],
+    "center": [
+      0.86594,
+      0.89855
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "ranking_again_mini": {
+    "bbox": [
+      0.75906,
+      0.90435,
+      0.97826,
+      0.97101
+    ],
+    "size_px_552x345": [
+      121,
+      23
+    ],
+    "center": [
+      0.86866,
+      0.93768
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "ranking_home_mini": {
+    "bbox": [
+      0.69746,
+      0.91304,
+      0.7337,
+      0.96232
+    ],
+    "size_px_552x345": [
+      20,
+      17
+    ],
+    "center": [
+      0.71558,
+      0.93768
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "reward_limit_air_title": {
+    "bbox": [
+      0.3587,
+      0.04928,
+      0.60688,
+      0.09855
+    ],
+    "size_px_552x345": [
+      137,
+      17
+    ],
+    "center": [
+      0.48279,
+      0.07391
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "reward_limit_air_next": {
+    "bbox": [
+      0.82971,
+      0.88986,
+      0.97283,
+      0.95362
+    ],
+    "size_px_552x345": [
+      79,
+      22
+    ],
+    "center": [
+      0.90127,
+      0.92174
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "third_medal_air": {
+    "bbox": [
+      0.45109,
+      0.35942,
+      0.55616,
+      0.6087
+    ],
+    "size_px_552x345": [
+      58,
+      86
+    ],
+    "center": [
+      0.50362,
+      0.48406
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "third_medal_wide": {
+    "bbox": [
+      0.4529,
+      0.34493,
+      0.55616,
+      0.6029
+    ],
+    "size_px_552x345": [
+      57,
+      89
+    ],
+    "center": [
+      0.50453,
+      0.47391
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "third_exit_wide": {
+    "bbox": [
+      0.28442,
+      0.81739,
+      0.49275,
+      0.88696
+    ],
+    "size_px_552x345": [
+      115,
+      24
+    ],
+    "center": [
+      0.38859,
+      0.85217
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "third_watch_wide": {
+    "bbox": [
+      0.50906,
+      0.81739,
+      0.71739,
+      0.88696
+    ],
+    "size_px_552x345": [
+      115,
+      24
+    ],
+    "center": [
+      0.61322,
+      0.85217
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "third_exit_blue": {
+    "bbox": [
+      0.28261,
+      0.7942,
+      0.48913,
+      0.85507
+    ],
+    "size_px_552x345": [
+      114,
+      21
+    ],
+    "center": [
+      0.38587,
+      0.82464
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "third_watch_white": {
+    "bbox": [
+      0.50725,
+      0.7942,
+      0.71558,
+      0.85507
+    ],
+    "size_px_552x345": [
+      115,
+      21
+    ],
+    "center": [
+      0.61141,
+      0.82464
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "third_medal_dual": {
+    "bbox": [
+      0.45109,
+      0.35942,
+      0.55616,
+      0.6087
+    ],
+    "size_px_552x345": [
+      58,
+      86
+    ],
+    "center": [
+      0.50362,
+      0.48406
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "third_exit_border": {
+    "bbox": [
+      0.27355,
+      0.7942,
+      0.47464,
+      0.85507
+    ],
+    "size_px_552x345": [
+      111,
+      21
+    ],
+    "center": [
+      0.37409,
+      0.82464
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "third_watch_border": {
+    "bbox": [
+      0.49275,
+      0.7942,
+      0.69384,
+      0.85507
+    ],
+    "size_px_552x345": [
+      111,
+      21
+    ],
+    "center": [
+      0.5933,
+      0.82464
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "third_medal_border": {
+    "bbox": [
+      0.44022,
+      0.38261,
+      0.54167,
+      0.62029
+    ],
+    "size_px_552x345": [
+      56,
+      82
+    ],
+    "center": [
+      0.49094,
+      0.50145
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "third_exit_text": {
+    "bbox": [
+      0.34964,
+      0.8,
+      0.4221,
+      0.83478
+    ],
+    "size_px_552x345": [
+      40,
+      12
+    ],
+    "center": [
+      0.38587,
+      0.81739
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "third_watch_text": {
+    "bbox": [
+      0.57609,
+      0.8,
+      0.64674,
+      0.83478
+    ],
+    "size_px_552x345": [
+      39,
+      12
+    ],
+    "center": [
+      0.61141,
+      0.81739
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "third_exit_text_old": {
+    "bbox": [
+      0.34964,
+      0.8058,
+      0.4221,
+      0.84058
+    ],
+    "size_px_552x345": [
+      40,
+      12
+    ],
+    "center": [
+      0.38587,
+      0.82319
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "third_watch_text_old": {
+    "bbox": [
+      0.57609,
+      0.8058,
+      0.64674,
+      0.84058
+    ],
+    "size_px_552x345": [
+      39,
+      12
+    ],
+    "center": [
+      0.61141,
+      0.82319
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "third_exit_text_border": {
+    "bbox": [
+      0.33696,
+      0.8058,
+      0.40761,
+      0.84058
+    ],
+    "size_px_552x345": [
+      39,
+      12
+    ],
+    "center": [
+      0.37228,
+      0.82319
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "third_watch_text_border": {
+    "bbox": [
+      0.55797,
+      0.8058,
+      0.62862,
+      0.84058
+    ],
+    "size_px_552x345": [
+      39,
+      12
+    ],
+    "center": [
+      0.5933,
+      0.82319
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "third_exit_single_glyph": {
+    "bbox": [
+      0.45652,
+      0.8029,
+      0.54348,
+      0.83768
+    ],
+    "size_px_552x345": [
+      48,
+      12
+    ],
+    "center": [
+      0.5,
+      0.82029
+    ],
+    "source": "existing reviewed anchors"
+  },
+  "outside_room_title": {
+    "bbox": [
+      0.44203,
+      0.02029,
+      0.55435,
+      0.05217
+    ],
+    "size_px_552x345": [
+      62,
+      11
+    ],
+    "center": [
+      0.49819,
+      0.03623
+    ],
+    "source": "日志/动作截图/2026-12-23/134115_1655_前_点击-开始匹配-1147-741.jpg"
+  },
+  "outside_ranking_title": {
+    "bbox": [
+      0.01812,
+      0.02609,
+      0.16123,
+      0.06957
+    ],
+    "size_px_552x345": [
+      79,
+      15
+    ],
+    "center": [
+      0.08967,
+      0.04783
+    ],
+    "source": "日志/动作截图/2026-12-23/134106_1653_前_点击-再来一局-1151-764.jpg"
+  },
+  "outside_rank_score_title": {
+    "bbox": [
+      0.45471,
+      0.85507,
+      0.51268,
+      0.88986
+    ],
+    "size_px_552x345": [
+      32,
+      12
+    ],
+    "center": [
+      0.4837,
+      0.87246
+    ],
+    "source": "日志/动作截图/2026-12-23/134103_1649_前_点击-下一步-1178-748-段位得分页的-下一步-不点-使用积分保护卡.jpg"
+  },
+  "outside_rank_next_glyph": {
+    "bbox": [
+      0.875,
+      0.90435,
+      0.92754,
+      0.93333
+    ],
+    "size_px_552x345": [
+      29,
+      10
+    ],
+    "center": [
+      0.90127,
+      0.91884
+    ],
+    "source": "日志/动作截图/2026-12-23/134103_1649_前_点击-下一步-1178-748-段位得分页的-下一步-不点-使用积分保护卡.jpg"
+  },
+  "outside_ace_third_badge": {
+    "bbox": [
+      0.03442,
+      0.83478,
+      0.125,
+      0.96522
+    ],
+    "size_px_552x345": [
+      50,
+      45
+    ],
+    "center": [
+      0.07971,
+      0.9
+    ],
+    "source": "新画面/2026-12-23/154310_0028_未识别画面.jpg"
+  },
+  "outside_ace_next_glyph": {
+    "bbox": [
+      0.875,
+      0.90435,
+      0.92754,
+      0.93333
+    ],
+    "size_px_552x345": [
+      29,
+      10
+    ],
+    "center": [
+      0.90127,
+      0.91884
+    ],
+    "source": "新画面/2026-12-23/154310_0028_未识别画面.jpg"
+  },
+  "outside_match_success_wait_title": {
+    "bbox": [
+      0.45471,
+      0.18261,
+      0.54348,
+      0.22029
+    ],
+    "size_px_552x345": [
+      49,
+      13
+    ],
+    "center": [
+      0.49909,
+      0.20145
+    ],
+    "source": "新画面/2026-12-23/154527_0016_未识别画面.jpg",
+    "actionable": false
+  },
+  "outside_match_success_wait_button": {
+    "bbox": [
+      0.4529,
+      0.49565,
+      0.54348,
+      0.53043
+    ],
+    "size_px_552x345": [
+      50,
+      12
+    ],
+    "center": [
+      0.49819,
+      0.51304
+    ],
+    "source": "新画面/2026-12-23/154527_0016_未识别画面.jpg",
+    "actionable": false
+  },
+  "outside_rank_gold_medal": {
+    "bbox": [
+      0.35507,
+      0.18261,
+      0.63587,
+      0.62609
+    ],
+    "size_px_552x345": [
+      155,
+      153
+    ],
+    "center": [
+      0.49547,
+      0.40435
+    ],
+    "source": "日志/动作截图/2026-12-23/154516_0003_前_点击-下一步-1178-748-段位得分页的-下一步-不点-使用积分保护卡.jpg"
+  }
+}

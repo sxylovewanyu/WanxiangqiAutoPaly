@@ -90,3 +90,46 @@ def test_ali_combat_fast_path_requires_dual_cues_round_and_no_overlay(monkeypatc
     foreground.blocked.return_value=False
     assert ali_current_board(view,engine) is None
     fast.fast_scene.assert_not_called()
+
+
+
+def test_direct_hud_prep_does_not_require_legacy_gate_or_known_shop(monkeypatch):
+    import sys
+    from types import SimpleNamespace as NS
+    from unittest.mock import Mock
+    from PIL import Image
+    import wanxiangqi_strategy as w
+    from wanxiangqi.ali_image_replay import ali_current_board
+    import wanxiangqi_state_rules as rules
+    import wanxiangqi_action_regions as regions
+    view=Image.new("RGB",(2210,1384),(150,150,150))
+    hud=NS(health=30,clover=False)
+    engine=NS(ws=w,player_hud=lambda _:hud)
+    fast=NS(_native_board_size=lambda _:True,_prep_shop_state=lambda *_:None,
+            fast_scene=Mock(side_effect=AssertionError("legacy board gate")),
+            rank_round=Mock(return_value=(None,.70,.03)))
+    foreground=NS(blocked=Mock(return_value=False))
+    monkeypatch.setitem(sys.modules,"fast_scene",fast)
+    monkeypatch.setitem(sys.modules,"fast_foreground",foreground)
+    for name,value in {"four_choice_foreground":False,"battle_stats_visible":False,
+                       "paired_settlement":None,"talent_back_result":None,
+                       "_has_single_talent_preview":False}.items():
+        monkeypatch.setattr(rules,name,Mock(return_value=value))
+    monkeypatch.setattr(w.ali_observation,"maple_choices",Mock(return_value=None))
+    monkeypatch.setattr(w.scene_bridge,"positive_nonprep_warning",Mock(return_value=False))
+    monkeypatch.setattr(regions,"choice_card_layout",Mock(return_value=None))
+    scene=ali_current_board(view,engine,direct=True,last_round=6)
+    assert scene.state==w.STATE_PREP and scene.round==6 and scene.rule.shop_open is None
+    assert scene.vote["direct_hud_phase"] and w._heartbeat_board(scene)
+    frame=NS(view=view,rule=scene.rule,rule_shop_open=None,rule_state=scene.state,state=scene.state,
+             visual_vote=scene.vote,screen=None)
+    monkeypatch.setattr(w,"_shop_page_visible",Mock(side_effect=AssertionError("legacy OCR")))
+    assert w.shop_open(frame) is None
+    assert regions.shop_toggle_target(frame,{},opened=False,ali_mode=True) is None
+    fast.fast_scene.assert_not_called()
+    # Explicit warning or foreground: do not treat combat / modal as prep.
+    w.scene_bridge.positive_nonprep_warning.return_value=True
+    assert ali_current_board(view,engine,direct=True,last_round=6) is None
+    w.scene_bridge.positive_nonprep_warning.return_value=False
+    foreground.blocked.return_value=True
+    assert ali_current_board(view,engine,direct=True,last_round=6) is None

@@ -133,12 +133,14 @@ class SceneVotes:
             if templates:
                 self.bank[key] = (box, mode, tuple(templates), feature.get("search_pad_xy"))
 
-    def score(self, image):
+    def score(self, image, *, keys=None):
         if not self.bank:
             return {}
         work = canonical_frame(image)
         scores = {}
         for key,(box,mode,templates,pad) in self.bank.items():
+            if keys is not None and key not in keys:
+                continue
             x,y,X,Y = bounds(box)
             d = 3 if mode == "white" else 5
             dy = 18 if key in {"a_crown","a_rail","a_banner","a_stage_discs","a_triangle","a_seats","a_platform_mark","a_floor","a_dais_left"} else d

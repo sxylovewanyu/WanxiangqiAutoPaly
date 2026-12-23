@@ -230,6 +230,9 @@ def shop_toggle_target(frame, config, *, opened, ali_mode=False):
     if getattr(frame, "scene_hold", False) or getattr(getattr(frame, "rule", None), "selection_kind", None):
         return None
     vote = getattr(frame, "visual_vote", {}) or {}
+    if (vote.get("direct_hud_phase") is True
+            and getattr(getattr(frame,"rule",None),"shop_open",None) is not opened):
+        return None  # unknown is not permission to toggle a possibly open shop
     context = vote.get("board_context") or {}
     legacy = context.get("confirmed") or vote.get("prep_controls_verified")
     if not legacy:

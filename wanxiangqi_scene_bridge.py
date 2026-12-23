@@ -34,6 +34,14 @@ def read_votes(view):
     return result
 
 
+def positive_nonprep_warning(view):
+    """Only positive warning/observer evidence, never the old board quorum."""
+    from scene_votes_shared import THRESHOLDS
+    image = cv2.cvtColor(np.asarray(view.convert("RGB")), cv2.COLOR_RGB2BGR)
+    scores = _detector().score(image, keys={"battle_warning","spectator","wait"})
+    return any(value >= THRESHOLDS[key] for key,value in scores.items())
+
+
 def preferred_template_bank(previous, vote):
     """Previous verified family permits optimization only if this frame agrees."""
     if previous in {"备战","战斗","拍卖","强化选择"}:

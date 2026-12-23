@@ -2293,6 +2293,12 @@ def read_round(view: Image.Image) -> int | None:
     "第N回合"本身切掉),任一裁剪读到就用,实测把读不到的帧降到 2/24。
     逐级放大只做兜底。结果按裁剪像素缓存。
     """
+    if lineups.ali_mode:
+        try:
+            from fast_scene import rank_round
+            return rank_round(view)[0]
+        except (ImportError, ValueError):
+            return None
     width, height = view.size
     x, y, w, h = ROUND_BAND
     for fraction in ROUND_CROP_FRACTIONS:
@@ -2624,7 +2630,7 @@ def _shop_title_key(text):
 
 def _shop_ocr_recovery_enabled() -> bool:
     """Temporary opt-in for store name OCR; other OCR paths are unchanged."""
-    return os.environ.get("WXQ_SHOP_OCR_RECOVERY", "0") == "1"
+    return not lineups.ali_mode and os.environ.get("WXQ_SHOP_OCR_RECOVERY", "0") == "1"
 
 
 def _recover_shop_titles(pending, results, *, allow_ocr=True):
@@ -3776,6 +3782,8 @@ def _outside_readings(
     没认出来(真拍卖/备战、或者按钮在别处)才把剩下的几条读完--认出来的
     页面(大厅、结算、翻牌、对局准备)都在这三条里。
     """
+    if lineups.ali_mode:
+        return None, {}
     crops = _outside_crops(view)
     readings = wa.read_visible_texts(
         {band: crops[band] for band in OUTSIDE_FIRST_BANDS},
@@ -3814,6 +3822,8 @@ def _flip_screen_from_text(view: Image.Image) -> dict[str, Any] | None:
     模板只覆盖“翻奖励卡”大页；2.0.2 的“翻牌奖励已达上限”模板对不上时，
     标题文字是稳定判据——读到“已达上限”就直接点右下「下一步」。
     """
+    if lineups.ali_mode:
+        return None
     try:
         matched, readings = _outside_readings(view)
     except Exception:
@@ -3895,6 +3905,7 @@ RULE_WAIT_SCREENS = {
     "局外-成就达成": ("局外", "局外·成就达成"),
     "局外-翻牌-自动获奖规则": ("局外", "局外·自动获奖规则"),
     "局外-匹配中": ("局外", "局外·正在匹配"),
+    "局外-匹配成功-等待其他人": ("局外", "局外·匹配成功等待其他人"),
     "局外-结算-加载中": ("局外", "局外·结算加载中"),
     "局外-选英雄前-特殊效果": ("对局准备", "对局准备·特殊效果"),
 }
@@ -4013,6 +4024,8 @@ def detect_state(
         if settlement_button is None and getattr(rule,"exit_point",None) is None:
             return "战斗", None
     if label == "未识别":
+        if lineups.ali_mode:
+            return "未识别", None
         # 2026-12-06 用户要求：模板对不上就是未识别，不再退回旧文字判定。
         # 唯一例外：翻牌页的标题文字是稳定判据（2.0.2“翻牌奖励已达上限”
         # 没有模板，但必须直接点右下「下一步」，不能再等/点灰牌）。
@@ -4049,6 +4062,10 @@ def detect_state(
                 if screen["name"] == screen_name:
                     return str(screen["state"]), {**screen, "button_match":found}
         return "未识别", None
+    if label in ("局外-结算-王牌展示", "局外-结算-段位得分") and getattr(rule,"reward_next_point",None) is not None:
+        point=rule.reward_next_point
+        return STATE_LOBBY, {"name":"局外·王牌展示" if label.endswith("王牌展示") else "局外·段位得分",
+                             "state":STATE_LOBBY,"click":point,"label":"下一步","action_bbox":point.bbox}
     if label == "局外-翻奖励卡":
         if getattr(rule, "reward_next_point", None) is not None:
             return STATE_LOBBY, {
@@ -4083,6 +4100,13 @@ def detect_state(
                 elif label == "局外-结算-名次一览" and getattr(rule, "replay_point", None) is not None:
                     screen = {**screen, "click": rule.replay_point, "label": "再来一局"}
                     screen.pop("text_click", None)
+                if lineups.ali_mode and screen.get("click") is not None:
+                    # A whole-scene label is not current-screen button evidence.
+                    # Never use a legacy fixed click to act on a missing button.
+                    proven = any(getattr(rule,field,None) is not None for field in
+                        ("start_point","match_start_point","match_confirm_point","exit_point","replay_point","reward_next_point","close_point"))
+                    if not proven:
+                        screen={**screen,"click":None,"label":"等待目标按钮识别"}
                 return str(screen["state"]), screen
     if rule.state:
         # 没有专用页面动作的状态才走局内/选择流程。
@@ -4336,11 +4360,17 @@ def _read_scene(view, previous=None):
     except Exception:
         pass
     rule = settlement
+    if settlement is None and not foreground_hint[0] and lineups.ali_mode:
+        local = state_rules.local_outside_rule(view, infer_fixed=True)
+        if local is not None:
+            _, state, screen = read_frame_state(view,local,vote={},foreground_hint=(None,None))
+            if screen is not None:
+                return Scene(None,state,screen,local,{"local_outside_button": True})
     if settlement is None and not foreground_hint[0]:
         vote = scene_bridge.read_votes(view)
         preference = scene_bridge.preferred_template_bank(previous, vote)
         try:
-            rule = state_rules.judge(view, settlement_checked=True, **(
+            rule = state_rules.judge(view, settlement_checked=True, **({"outside_checked":True} if lineups.ali_mode else {}), **(
                 {"prefer_bank": preference} if preference is not None else {}))
         except Exception:
             rule = None
@@ -4364,7 +4394,8 @@ _ali_current_board_reader = None
 def _heartbeat_board(scene):
     return (scene.state in (STATE_PREP, STATE_BATTLE) and scene.screen is None
             and scene.round is not None
-            and getattr(scene.rule, "shop_open", None) is not None
+            and (getattr(scene.rule, "shop_open", None) is not None
+                 or (scene.state == STATE_PREP and scene.vote.get("direct_hud_phase") is True))
             and (scene.vote.get("board_context", {}).get("confirmed")
                  or scene.vote.get("prep_controls_verified")
                  or scene.vote.get("ali_hud_verified")))
@@ -5437,7 +5468,7 @@ def blocking_overlay_visible(frame: Frame, config: dict[str, Any]) -> bool:
     return skill_hits >= 3
 
 
-def shop_open(frame: Frame) -> bool:
+def shop_open(frame: Frame) -> bool | None:
     """商店是否展开。2026-11-30 用户规则:看**右侧中部圆形刷新按钮**--
     展开时存在、折叠时不存在,这是最可靠的判据。"""
     cached = getattr(frame, "shop_is_open", None)
@@ -5455,6 +5486,10 @@ def shop_open(frame: Frame) -> bool:
         STATE_BATTLE,
     ):
         return publish(rule_shop)
+    if getattr(frame,"visual_vote",{}).get("direct_hud_phase") is True:
+        # The direct HUD reader owns the phase. Unknown shop is a missing field,
+        # not a closed shop and not a trigger for legacy OCR.
+        return None
     # 主判据:右侧中部刷新按钮的"免费刷新"字(用户 2026-11-30 规则:
     # 展开时刷新按钮在、折叠时不在;文字比找圆稳)。
     if _shop_page_visible(frame.view):
@@ -5563,7 +5598,7 @@ class BoardFrameData:
     round_number: int | None
     bench_cards: tuple[dict[str, Any], ...]
     bench_readable: bool
-    shop_open: bool
+    shop_open: bool | None
     shop_cards: tuple[dict[str, Any], ...]
     shop_locked: bool | None
     energy: int | None
@@ -5647,7 +5682,7 @@ def _log_ali_board_frame(frame, observed):
             refresh = {"kind":"count_only","remaining":count}
     observed_dict = {
         "state":{"phase":observed.phase,"round":observed.round_number},
-        "shop":{"state":"open" if observed.shop_open else "closed","refresh":refresh,"slots":[
+        "shop":{"state":"open" if observed.shop_open is True else "closed" if observed.shop_open is False else "unconfirmed","refresh":refresh,"slots":[
                     {"slot":r.get("slot"),"state":"card_back" if r.get("kind") == "牌背" else None,
                      "name":r.get("match_name") or r.get("name")} for r in observed.shop_cards]},
         "bench":{"slot_count":len(raw_bench) if observed.bench_readable else None,"slots":[
@@ -8916,7 +8951,7 @@ class Player:
         energy = frame_energy(frame, self.config)
         is_open = shop_open(frame)
         # 2026-11-30 用户要求:商店展开/折叠作为一个状态分量(备战/战斗都记)。
-        shop_fold = "展开" if is_open else "折叠"
+        shop_fold = "展开" if is_open is True else "折叠" if is_open is False else "未知"
         # 商店折叠时锁定按钮不显示,那边只是一块青色背景,读出来会像"已
         # 锁定";只在商店展开时读锁定状态。
         locked = (
@@ -9004,6 +9039,8 @@ class Player:
         if self._shop_ready_round == self.rounds:
             return False
         opened = shop_open(frame)
+        if opened is None:
+            return False  # no identified toggle; other recognized fields remain usable
         if lineups.ali_mode:
             if self._ali_wait_shop_open(frame, opened):
                 return True
@@ -9047,7 +9084,8 @@ class Player:
 
         备战/战斗中都记录它:备战时商店展开会遮挡战场,战斗时通常折叠。
         """
-        return "展开" if shop_open(frame) else "折叠"
+        opened=shop_open(frame)
+        return "展开" if opened is True else "折叠" if opened is False else "未知"
 
     def safe_selection_step(self, frame: Frame) -> bool:
         """Recover from a bad frame or canceled choice without leaving the match loop."""

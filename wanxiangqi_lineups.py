@@ -59,6 +59,26 @@ def chessmaster_point(view, name, ocr):
     """只认底部头像下的精确棋手名，禁止用相似字或默认位置代替。"""
     if not name:
         return None
+    if ali_mode:
+        if name != "阿离":
+            return None
+        import cv2
+        import numpy as np
+        from PIL import Image
+        path = PROJECT_ROOT / "config/state_templates/ali_chessmaster_portrait.png"
+        try:
+            with Image.open(path) as image:
+                ref = np.asarray(image.convert("RGB"))
+        except OSError:
+            return None
+        work = np.asarray(view.convert("RGB").resize((1105,692), Image.Resampling.BOX))
+        left, top, right, bottom = 185, 584, 862, 660
+        scores = cv2.matchTemplate(work[top:bottom,left:right],ref,cv2.TM_CCOEFF_NORMED)
+        _, score, _, (x,y) = cv2.minMaxLoc(scores)
+        if score < .84:
+            return None
+        cx = (left+x+ref.shape[1]/2)/1105
+        return LocatedPoint((cx,.887),(max(.0,cx-.038),.822,min(1.,cx+.038),.995))
     w, h = view.size
     x, y, right, bottom = .17, .940, .78, .993
     crop = view.crop((int(x*w), int(y*h), int(right*w), int(bottom*h)))
@@ -97,6 +117,8 @@ def parse_banner(rows):
 
 def read_bans(view, ocr, *, board=False):
     """选棋手优先读右上禁用条，兼容旧版左上与顶部横幅。"""
+    if ali_mode:
+        return ()  # 阿离阵容固定，不再使用 OCR 读取禁用条。
     w,h = view.size
     if not board:
         right_bands = {"right_full": ((.675, .005, .94, .115), (586, 152)),

@@ -272,6 +272,9 @@ def _protection_prompt_text(size, pixels):
 
 
 def _protection_ocr_close(view):
+    from wanxiangqi_lineups import ali_mode
+    if ali_mode:
+        return None
     # Only OCR a small title crop after the layout and close mark pass.
     # This path never clicks either bottom button.
     work=gray_scene(view)
