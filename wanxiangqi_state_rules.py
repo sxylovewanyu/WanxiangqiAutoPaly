@@ -408,7 +408,12 @@ MATCH_START = "对局准备-对局开始"
 _POPUP_LABELS = {"event": "局外-活动画面", "notice": "局外-公告画面", "settings": "系统设置画面"}
 _POPUP_ANCHORS = ("event_page", "event_close", "notice_page", "notice_close", "settings_page", "settings_close")
 _SHOW_TIME_ANCHORS = ("show_time_left", "show_time_right")
-_TOP_THREE_ANCHORS = ("top_three_lights", "top_three_exit", "top_three_watch", "top_three_exit_single")
+_TOP_THREE_ANCHORS = ("top_three_lights", "top_three_exit", "top_three_watch", "top_three_exit_single",
+                      "third_medal_air", "third_medal_wide", "third_exit_wide", "third_watch_wide",
+                      "third_medal_dual", "third_exit_blue", "third_watch_white",
+                      "third_medal_border", "third_exit_border", "third_watch_border",
+                      "third_exit_text", "third_watch_text", "third_exit_text_old", "third_watch_text_old",
+                      "third_exit_text_border", "third_watch_text_border")
 _SETTLEMENT_LABEL = "局外-结算选择"
 ROUND_CONFIRMATION = "当前回合确认"
 REVIEW_WAIT_STATES = frozenset(("局内-卡牌详情", "局内-过渡", "局内-棋盘", "局内-三选一待确认"))
@@ -457,7 +462,7 @@ def _load_scene_anchors() -> dict[str, tuple[np.ndarray, tuple[int, int, int, in
                 for key in (
                     *(name for name, _ in _SCENE_ANCHORS.values()),
                     "pregame_choice_title", "pregame_choice_icon", "pregame_choice_cancel", "choice_hero_1_foil", "choice_hero_2_foil", *_EQUIPMENT_TALENT_ANCHORS, *_RANK_BUTTON_KEYS, "ranking_home_mini", "reward_choose_title", "reward_next_button", "reward_next_alt_1", "reward_next_alt_2",
-                    "reward_limit_title", "reward_limit_next",
+                    "reward_limit_title", "reward_limit_next", "reward_limit_air_title", "reward_limit_air_next",
                     _MATCH_START_BUTTON, _MATCH_START_ALT, _MATCH_ROOM_TITLE_ALT, _MATCH_WAIT_TEXT, *_MATCH_CONFIRM_BUTTONS,
                     *(f"talent_back_{v}_{i}" for v in ("large", "small") for i in range(3)),
                     *_SETTLEMENT_KEYS, *_TOP_THREE_ANCHORS, *_SHOW_TIME_ANCHORS, *_POPUP_ANCHORS, "loading_bans", "home_controls", "home_start", *_RANKED_START_ANCHORS, *_ROUND_ANCHORS, *_PREP_CONFIRM_ANCHORS, *_SHOP_CARD_LOCKS, *_JINN_EFFECT_ANCHORS, *_JINN_TYPE_ANCHORS, *_HERO_FOOTERS, *(f"{key}_silver" for key in _HERO_FOOTERS), *_HERO_FOUR_FOOTERS, *_EFFECT_FOOTERS_ALT, *_EQUIPMENT_DETAILS, *_EQUIPMENT_FOOTERS, *(f"{key}_alt" for key in (*_EQUIPMENT_FOOTERS, *_HERO_FOOTERS)),
@@ -977,8 +982,55 @@ def _paired_settlement_controls(view):
     return None,None
 
 
+def _third_place_settlement(view: Image.Image) -> StateRuleResult | None:
+    # Rank 3 and reward-flip share the light wall. Do not use the light wall
+    # as a prerequisite; the distinctive bronze 3 plus live exit is enough.
+    gray = np.asarray(view.convert("L").resize((MATCH_W, MATCH_H), Image.BOX), dtype=np.int16)
+    rank_score = max(_settlement_anchor(gray, key)[0]
+                     for key in ("third_medal_air", "third_medal_wide",
+                                 "third_medal_dual", "third_medal_border"))
+    if rank_score < .80:
+        return None
+    # Single centered exit when spectating is no longer available.
+    direct = _match_button(gray, "top_three_exit_single", .82, pad_y=20)
+    if direct is not None:
+        score, point = direct
+        return StateRuleResult(label=TOP_THREE_SETTLEMENT,
+                               score=round(100 * min(rank_score, score), 1),
+                               settlement_confirmed=True, rank="第3名", exit_point=point)
+    # Left exit / right watch; both controls must agree on the same row.
+    for exit_key, watch_key in (("third_exit_blue", "third_watch_white"),
+                                ("third_exit_border", "third_watch_border"),
+                                ("third_exit_wide", "third_watch_wide"),
+                                ("top_three_exit", "top_three_watch")):
+        leave = _match_button(gray, exit_key, .78, pad_y=20)
+        watch = _match_button(gray, watch_key, .80, pad_y=20)
+        if leave and watch and leave[1][0] < watch[1][0] and abs(leave[1][1] - watch[1][1]) < .025:
+            return StateRuleResult(label=TOP_THREE_SETTLEMENT,
+                                   score=round(100 * min(rank_score, leave[0], watch[0]), 1),
+                                   settlement_confirmed=True, rank="第3名",
+                                   exit_point=leave[1], watch_point=watch[1])
+    # Stage-light animation changes the button's edge/background correlation.
+    # Match the two actual text labels on a tightly bounded row, independently
+    # from the animated borders; require strong rank-3 badge evidence as well.
+    if rank_score >= .90:
+        for exit_key, watch_key in (("third_exit_text", "third_watch_text"),
+                                    ("third_exit_text_old", "third_watch_text_old"),
+                                    ("third_exit_text_border", "third_watch_text_border")):
+            leave = _match_button(gray, exit_key, .72, pad_y=8)
+            watch = _match_button(gray, watch_key, .72, pad_y=8)
+            if leave and watch and leave[1][0] < watch[1][0] and abs(leave[1][1] - watch[1][1]) < .012:
+                return StateRuleResult(label=TOP_THREE_SETTLEMENT,
+                                       score=round(100 * min(rank_score, leave[0], watch[0]), 1),
+                                       settlement_confirmed=True, rank="第3名",
+                                       exit_point=leave[1], watch_point=watch[1])
+    return None
+
+
 def paired_settlement(view: Image.Image) -> StateRuleResult | None:
-    """Two independently matched controls outrank the board behind them."""
+    """Independently matched foreground controls outrank the background."""
+    if (third := _third_place_settlement(view)) is not None:
+        return third
     exit_point, watch_point = _paired_settlement_controls(view)
     if exit_point is None:
         return None
@@ -1281,16 +1333,21 @@ def _judge_non_loading(view, normalized, gray, rules, modal_score, *, prefer_ban
                 score=round(100 * min(lights, 0.82), 1),
                 settlement_confirmed=True,
             )
-    # S2: the monthly limit page has three disabled cards. Require both its
-    # distinctive title and its live Next button; never try to flip a grey card.
-    limit_title, _ = _settlement_anchor(gray, "reward_limit_title")
-    if limit_title >= 0.80:
-        limit_next = _match_button(gray, "reward_limit_next", 0.80)
-        if limit_next is not None:
-            score, point = limit_next
-            return StateRuleResult(label="局外-翻奖励卡",
-                                   score=round(100 * min(limit_title, score), 1),
-                                   reward_next_point=point)
+    # Monthly cap has both an older three-card layout and an empty-stage Air
+    # layout. Match the title with its own live Next control, not the cards or
+    # scene background; both pieces of evidence must be present.
+    for title_key, button_key in (
+        ("reward_limit_title", "reward_limit_next"),
+        ("reward_limit_air_title", "reward_limit_air_next"),
+    ):
+        limit_title, _ = _settlement_anchor(gray, title_key)
+        if limit_title >= 0.80:
+            limit_next = _match_button(gray, button_key, 0.80)
+            if limit_next is not None:
+                score, point = limit_next
+                return StateRuleResult(label="局外-翻奖励卡",
+                                       score=round(100 * min(limit_title, score), 1),
+                                       reward_next_point=point)
     if _settlement_anchor(gray, "reward_choose_title")[0] >= 0.78:
         next_point = _scene_button_point(gray, "reward_next_button", 0.78)
         if next_point is not None:

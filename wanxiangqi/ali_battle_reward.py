@@ -50,6 +50,7 @@ class AfterBattle:
     buy_name: str = "李元芳"
     free_before: int | None = None
     shop_before: tuple | None = None
+    combat_pending: int = 0
 
     def refresh_sent(self, count, row, stamp):
         self.stage, self.sent_stamp = "refresh_wait", stamp

@@ -4191,10 +4191,16 @@ def read_frame_state(
         }
     if (getattr(rule, "settlement_confirmed", False)
             and (exit_point := getattr(rule, "exit_point", None)) is not None
-            and getattr(rule, "watch_point", None) is not None
+            and (getattr(rule, "watch_point", None) is not None
+                 or getattr(rule, "label", None) == state_rules.TOP_THREE_SETTLEMENT
+                 and getattr(rule, "rank", None) == "第3名")
             and (box := frame_guard.xyxy(getattr(exit_point, "bbox", None))) is not None):
         state, screen = detect_state(view, rule=rule)
         if screen is not None and screen.get("name") == "局外·结算选择":
+            # The preceding "尚未结束" confirmation and the medal page both
+            # use the exit label, but are distinct actions.
+            if getattr(rule, "rank", None) == "第3名":
+                return None, state, dict(screen, name="局外·第三名结算", action_bbox=box, rank="第3名")
             return None, state, dict(screen, action_bbox=box)
     # Face-down cards are a real selection overlay, not the battlefield
     # behind them. Never dismiss or click a hidden candidate as a preview.
@@ -6600,6 +6606,8 @@ class Player:
         name = str(screen.get("name") or frame.state)
         if self.outside_last is not None and self.outside_last[0] != name:
             self.outside_last = None
+        if name != "局外·匹配中":
+            self._match_start_stamp = None
         if self._wait_for_queue_preheat(screen):
             return
         if name in {"对局准备·角色选择", "对局准备·等待开局"}:
@@ -6611,6 +6619,15 @@ class Player:
         click = screen.get("click")
         bbox = screen.get("action_bbox")
         if click is None and not screen.get("text_click"):
+            if name == "局外·翻牌" and not self._blocked("翻牌无按钮留图"):
+                # A recognized but non-actionable reward screen used to wait
+                # silently for hours without saving the frame that failed.
+                self._block("翻牌无按钮留图", 60.0)
+                self.talk("翻牌页未定位下一步：保留原图，下帧继续识别")
+                try:
+                    wa.save_new_screen(frame.view, "翻牌无按钮")
+                except OSError:
+                    pass
             return  # 加载、等待匹配等纯等待页没有动作目标。
         bbox = frame_guard.xyxy(bbox)
         if click is None or not bbox or not frame_guard.contains(bbox, click):
@@ -6641,15 +6658,45 @@ class Player:
         elif name not in {"局外·名次一览","局外·结算加载中"}:
             self._outside_replay_attempts=0
             self._outside_replay_stamp=0.0
+        # Ranking recognition is not proof that the game's click was accepted.
+        # Retry only while another freshly confirmed rank-3 exit is visible.
+        third_exit = (name == "局外·第三名结算" and label == "现在退出"
+                      and screen.get("rank") == "第3名")
+        if third_exit:
+            third_attempts = getattr(self, "_third_exit_attempts", 0)
+            if third_attempts and time.monotonic()-getattr(self, "_third_exit_stamp", 0.0)<2.5:
+                return
+            if third_attempts >= 3:
+                if not self._blocked("第三名退出三次未切换"):
+                    self._block("第三名退出三次未切换", 15.0)
+                    self.talk("第三名结算仍未切换：已尝试三次，等待游戏恢复")
+                return
+            if third_attempts:
+                self.talk(f"第三名结算仍可见：重新点击现在退出（第{third_attempts+1}次）")
+        else:
+            self._third_exit_attempts=0
+            self._third_exit_stamp=0.0
+        # A sent click does not establish that matchmaking actually started.
+        # Fresh, positively matched Start text permits a throttled retry; the
+        # distinct Waiting screen has no action and must never be clicked.
+        start_match = (name == "局外·匹配中" and label == "开始匹配"
+                       and getattr(getattr(frame, "rule", None), "label", None) == "局外-开始匹配"
+                       and getattr(getattr(frame, "rule", None), "match_start_point", None) is not None)
+        if start_match:
+            stamp = getattr(self, "_match_start_stamp", None)
+            if stamp is not None and time.monotonic() - stamp < 2.5:
+                return
+            if stamp is not None:
+                self.talk("仍识别到开始匹配：重新点击（尚未进入正在匹配）")
         pixels = frame_guard.pixel_box(frame.view.size, bbox)
         patch = np.asarray(frame.view.crop(pixels).convert("L").resize((32, 16)), dtype=np.int16)
         # 只对真正发过、视觉上仍是同一个按钮的连续帧去重。
         if self.outside_last is not None:
             old_name, old_label, old_patch = self.outside_last
-            if not replay and (old_name, old_label) == (name, label) and np.abs(old_patch - patch).mean() <= 4:
+            if not replay and not third_exit and not start_match and (old_name, old_label) == (name, label) and np.abs(old_patch - patch).mean() <= 4:
                 return
-        if screen.get("record_ranking"):
-            ranking = read_ranking(frame.view)
+        if screen.get("record_ranking") and not (third_exit and third_attempts):
+            ranking = screen.get("rank") or read_ranking(frame.view)
             # "RANKING(没读出名次)"只是认出了这一屏,不是名次,不写进记录。
             known = ranking if (ranking or "").startswith("第") else "名次未读出"
             self.talk(f"结算画面:{known}")
@@ -6674,9 +6721,14 @@ class Player:
             raise
         if sent:
             self.outside_last = (name, label, patch)
+            if start_match:
+                self._match_start_stamp=time.monotonic()
             if replay:
                 self._outside_replay_attempts=attempts+1
                 self._outside_replay_stamp=time.monotonic()
+            if third_exit:
+                self._third_exit_attempts=third_attempts+1
+                self._third_exit_stamp=time.monotonic()
 
     # -- 棋盘状态 ---------------------------------------------------------
     def hero_info(self, name: str) -> tuple[int, str]:
@@ -8397,6 +8449,7 @@ class Player:
     def _note_ali_purchase(self, pending):
         if not lineups.ali_mode:
             return
+        pending["_ali_confirmed"] = True
         hero = ali.name(pending.get("name"))
         if hero == ali.OPENER:
             self._ali_opener_bought = True
@@ -8744,8 +8797,9 @@ class Player:
                 and int(energy) < int(price)
                 and frame is not None
             ):
-                self.hold_shop(frame, name, int(price), int(energy))
-                return True
+                if getattr(frame,"state",None) != STATE_BATTLE:
+                    self.hold_shop(frame, name, int(price), int(energy))
+                    return True
             self._block(f"购买{name}", 30.0)
             self.talk(f"购买 {name} 连试 2 次都没生效,本回合先放弃")
         return acted
@@ -9981,6 +10035,14 @@ class Player:
         if (task.baseline is not None or task.stage != "detect"
                 or frame.capture_stamp - task.start > 2.5 or self.pending_buys or self.watch_deploy):
             return
+        observed = getattr(frame,"board_data",None)
+        if observed is not None:
+            from collections import Counter
+            cards = list(observed.bench_cards)
+            counts = (Counter(n for c in cards if (n:=self._ali_seen_hero(c)))
+                      if observed.bench_readable and self._ali_ready_bench_clear(frame,cards) else None)
+            task.sample(counts,frame.capture_stamp)
+            return
         data = getattr(frame,"_ali_worker_battle",None)
         if data is None:
             data = self.ali_battlefield_reader(frame.view,scene,include_shop=False)
@@ -10442,6 +10504,10 @@ class Player:
         task = getattr(self,"_ali_after_battle",None)
         if task is None or task.stage not in {"detect","deploy"}:
             return None
+        if task.combat_pending:
+            # Purchases not proven in combat cannot be distinguished from an award.
+            task.stage = "end"
+            return None
         if self.rounds != task.battle_round+1:
             if self.rounds > task.battle_round+1:
                 task.stage = "end"
@@ -10456,6 +10522,117 @@ class Player:
                 task.baseline = canonical
             task.identify(counts,getattr(frame,"capture_stamp",0.))
         return task.candidate if task.stage == "deploy" else None
+
+    def _ali_combat_shop(self, frame):
+        """Only shop actions in a freshly verified combat frame; never prep actions."""
+        from collections import Counter
+        vote = getattr(frame,"visual_vote",{}) or {}
+        observed = getattr(frame,"board_data",None)
+        if (frame.state != STATE_BATTLE or frame.screen is not None
+                or not vote.get("combat_shop_verified") or not vote.get("ali_hud_verified")
+                or observed is None or observed.phase != STATE_BATTLE
+                or type(observed.shop_open) is not bool or getattr(frame,"round",None) is None
+                or observed.round_number != frame.round
+                or getattr(frame.view,"_wxq_consumed_frame",False)):
+            return False
+        if (frame.capture_stamp < max(wa.capture_deadline(),wa.last_input_stamp())
+                or wa.monotonic_shared()-frame.capture_stamp > ALI_DIRECT_MAX_AGE):
+            return False
+        self.rounds = frame.round
+        self._shop_ready_round = None
+        frame._ali_direct_shop = True
+        if not self.fixed_level and observed.level is not None:
+            self.level = observed.level
+        cards = list(observed.bench_cards)
+        shop = list(observed.shop_cards) if observed.shop_open else []
+        frame.shop_cards = shop if observed.shop_open else None
+        shop_ready = self.shop_settled(frame) if observed.shop_open else False
+        task = getattr(self,"_ali_after_battle",None)
+        pending_before = list(self.pending_buys)
+        if pending_before:
+            self.settle_pending_buy(cards, shop if shop_ready else None, frame)
+            if task is not None and task.battle_round == frame.round and task.combat_pending:
+                counts = (Counter(n for c in cards if (n:=self._ali_seen_hero(c)))
+                          if observed.bench_readable and self._ali_ready_bench_clear(frame,cards) else None)
+                if task.baseline is not None:
+                    canonical = Counter()
+                    for n,c in task.baseline.items():
+                        canonical[ali.name(n)] += c
+                    task.baseline = canonical
+                for receipt in pending_before:
+                    if receipt in self.pending_buys or not receipt.get("combat_purchase"):
+                        continue
+                    name = ali.name(receipt.get("name"))
+                    # Add only the exact proved copy, never the entire current hand
+                    # (a late battle frame might already contain the reward).
+                    if (receipt.get("_ali_confirmed") and task.baseline is not None
+                            and counts is not None and counts[name] > task.baseline[name]):
+                        task.baseline[name] += 1
+                    else:
+                        task.stage = "end"
+                    task.combat_pending = max(0,task.combat_pending-1)
+        if self._ali_wait_shop_open(frame,observed.shop_open):
+            return True
+        energy = self._limit_purchase_energy(observed.energy)
+        if type(energy) is not int or self.pending_buys:
+            return False
+        if not observed.bench_readable or len(getattr(frame,"_board_bench_cards",cards)) >= 12:
+            return False
+        if not observed.shop_open:
+            return self.expand_shop(frame)
+        if not shop_ready:
+            return False
+        tier = self.level
+        stage_hunt = tier in ali.SHOP_LEVEL_GOALS
+        goal_met = stage_hunt and self._ali_book_goal_met(tier)
+        hunt = (() if goal_met else tuple(n for n in ali.SHOP_LEVEL_GOALS[tier]
+                                         if self._ali_shop_allowed(n,cards))) if stage_hunt else None
+        prices = getattr(frame,"_ali_seen_shop_prices",{})
+        offers = [dict(row,price=prices.get(row.get("slot"))) for row in shop
+                  if row.get("kind")=="英雄" and row.get("name")
+                  and row["name"]==row.get("match_name")
+                  and float(row.get("score") or 0)>=ali.SHOP_ACCEPT_SCORE
+                  and action_regions.card_bounds(row) is not None]
+        offer = self._ali_pick_shop(offers,energy,cards=cards,priority=hunt)
+        if offer is not None:
+            frame._buy_bench_cards = cards
+            # With one free bench slot allow just one purchase; a full bench
+            # cannot be cleared until the next preparation phase.
+            if len(getattr(frame,"_board_bench_cards",cards)) >= 11:
+                sent = self.buy(frame,offer["slot"],offer["name"],offer["price"],energy)
+            else:
+                sent = self._ali_purchase_pair(frame,offer,offers,energy,cards,hunt)
+            for receipt in self.pending_buys:
+                if receipt not in pending_before:
+                    receipt["combat_purchase"] = True
+                    if task is not None and task.battle_round == frame.round:
+                        task.combat_pending += 1
+            return sent
+        if (tier >= 6 or goal_met or self._ali_upgrade_sent is not None
+                or observed.shop_locked is not False or self._blocked("刷新验帧退避")
+                or (tier==2 and energy<4) or (tier==1 and self._ali_book_goal_met(1))):
+            return False
+        wanted = {ali.name(n) for n in (must_heroes() if hunt is None else hunt)
+                  if self._ali_shop_allowed(n,cards)}
+        shown = {ali.name(r["name"]) for r in offers}
+        if not wanted or (wanted | {ali.CARRY}) & shown:
+            return False  # keep known mandatory cards, including unaffordable ones
+        ref = frame_refresh_template(frame)
+        kind,count = (ref.kind,ref.count) if ref is not None else (None,None)
+        free = kind in {"free","temporary"} and type(count) is int and count>0
+        paid = kind=="paid" and type(count) is int and count>0 and energy-count>=3
+        if not (free or paid):
+            return False
+        frame._ali_refresh_eligible = True
+        self.begin_refresh(frame)
+        if self.click(frame,wa.refresh_center(self.config),"刷新商店",verify=False):
+            if paid and self.execute:
+                self._ali_refresh_balance = (self.rounds,energy-count)
+            self.talk("阿离：战斗中刷新找必选英雄")
+            return True
+        self.refresh_pending = False
+        self.refresh_before = self.refresh_prev = None
+        return False
 
     def _ali_prep(self, frame, observed, cards):
         decision_started = time.perf_counter()
@@ -12830,20 +13007,18 @@ def _ali_worker_recognize(frame, config, slots, reader, want_upgrade, price_for,
     """All coordinates and recognized fields belong to this exact screenshot."""
     frame._ali_worker_owned=True
     start=time.perf_counter()
-    if frame.state==STATE_BATTLE:
-        scene=Scene(frame.round,frame.state,frame.screen,frame.rule,frame.visual_vote)
-        frame._ali_worker_battle=reader(frame.view,scene,include_shop=False)
-    else:
-        data=read_board_frame(frame,config,slots,stabilize_bench=False,
-                              fast_level=getattr(reader,"fast_level",None),
-                              fast_upgrade=getattr(reader,"fast_upgrade",None) if want_upgrade else None,
-                              fast_energy=getattr(reader,"fast_energy",None),resolve_bench=special_cards_for)
-        frame._ali_seen_shop_prices = {
-            row["slot"]: price_for(frame,row) for row in data.shop_cards
-            if row.get("slot") and row.get("name") and row["name"]==row.get("match_name")
-            and float(row.get("score") or 0)>=ali.SHOP_ACCEPT_SCORE
-            and action_regions.card_bounds(row) is not None
-        }
+    combat = frame.state==STATE_BATTLE
+    data=read_board_frame(frame,config,slots,stabilize_bench=False,
+                          fast_level=getattr(reader,"fast_level",None),
+                          fast_upgrade=getattr(reader,"fast_upgrade",None) if want_upgrade and not combat else None,
+                          fast_energy=getattr(reader,"fast_energy",None),
+                          resolve_bench=None if combat else special_cards_for)
+    frame._ali_seen_shop_prices = {
+        row["slot"]: price_for(frame,row) for row in data.shop_cards
+        if row.get("slot") and row.get("name") and row["name"]==row.get("match_name")
+        and float(row.get("score") or 0)>=ali.SHOP_ACCEPT_SCORE
+        and action_regions.card_bounds(row) is not None
+    }
     log_timing(f"耗时[战场识别线程]:{time.perf_counter()-start:.3f}秒；"
                f"截图至发布 {wa.monotonic_shared()-frame.capture_stamp:.3f}秒")
     return frame
@@ -12853,8 +13028,8 @@ def _ali_scan_owned(player, reader, tracker, config, slots, stop, *, initial_bat
     """Battlefield owns capture + classification + board data until a result or handback.
 
     The caller waits on the scanner condition and is not capturing concurrently.
-    No actions are sent here. Repeated combat frames only sample the reward
-    baseline, so the main strategy sleeps until the next phase/unknown screen.
+    No actions are sent here. Combat publishes the current shop snapshot too;
+    the main strategy is limited to the verified shop-only branch.
     """
     last_battle = player.battle_round if initial_battle else None
     while not stop.is_set():
@@ -12879,9 +13054,9 @@ def _ali_scan_owned(player, reader, tracker, config, slots, stop, *, initial_bat
         frame.apply_scene(scene)
         _ali_worker_stabilize_round(frame, tracker)
         if frame.state == STATE_BATTLE:
-            if last_battle == frame.round:
-                # Do not read a shop in combat; sample only if the reward
-                # baseline still needs a readable bench. No main-loop wake.
+            if last_battle == frame.round and not frame.visual_vote.get("combat_shop_verified"):
+                # A legacy reader without explicit shop evidence is still
+                # observation-only. Never infer its shop from prior results.
                 player._ali_observe_battle(frame)
                 continue
             _ali_worker_recognize(frame,config,slots,reader,False,
@@ -12941,7 +13116,10 @@ def _dispatch_current_scene(player, frame):
     if frame.state == STATE_PREP:
         player.prep_step(frame)
     elif frame.state == STATE_BATTLE:
-        player.prep_step(frame, allow_deploy=False)
+        if reader is not None and lineups.ali_mode:
+            player._ali_combat_shop(frame)
+        else:
+            player.prep_step(frame, allow_deploy=False)
     elif frame.state == STATE_TALENT:
         player.talent_step(frame)
     elif frame.state == STATE_AUCTION:

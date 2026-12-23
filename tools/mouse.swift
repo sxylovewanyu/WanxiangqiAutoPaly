@@ -62,18 +62,18 @@ func moveTo(_ location: CGPoint) {
 
 func click(_ location: CGPoint) {
     moveTo(location)
-    usleep(40_000)
+    usleep(10_000)
     post(.leftMouseDown, location)
-    usleep(60_000)
+    usleep(25_000)
     post(.leftMouseUp, location)
 }
 
 func drag(from start: CGPoint, to end: CGPoint, seconds: Double) {
     moveTo(start)
-    usleep(60_000)
+    usleep(15_000)
     post(.leftMouseDown, start)
     // A short hold after pressing tells the game this is a drag, not a tap.
-    usleep(40_000)
+    usleep(20_000)
     // Step at ~120 Hz so the game sees a smooth path even for a short drag;
     // 60 Hz made a 0.28 s drag only 17 events, which reads as stutter.
     let steps = max(10, Int(seconds * 120))
@@ -92,7 +92,7 @@ func drag(from start: CGPoint, to end: CGPoint, seconds: Double) {
     }
     // Hover over the drop target before releasing, so the game's own
     // drop-target highlight has a frame to settle.
-    usleep(90_000)
+    usleep(25_000)
     post(.leftMouseUp, end)
 }
 
@@ -157,7 +157,6 @@ func pressKey(_ keycode: CGKeyCode) {
           let up = CGEvent(keyboardEventSource: nil, virtualKey: keycode, keyDown: false)
     else { fail("无法创建键盘事件") }
     down.post(tap: .cghidEventTap)
-    usleep(50_000)
     up.post(tap: .cghidEventTap)
 }
 
@@ -314,14 +313,12 @@ case "key":
     guard let keyStr = arguments.dropFirst().first else { fail("缺少按键码") }
     guard let keycode = UInt16(keyStr) else { fail("按键码应为数字: \(keyStr)") }
     pressKey(CGKeyCode(keycode))
-    usleep(50_000)
 case "keychar":
     guard let charStr = arguments.dropFirst().first else { fail("缺少按键字符") }
     guard let char = charStr.first, let keycode = keyCode(for: char) else {
         fail("未知按键: \(charStr)")
     }
     pressKey(keycode)
-    usleep(50_000)
 default:
     fail("未知命令: \(command)")
 }

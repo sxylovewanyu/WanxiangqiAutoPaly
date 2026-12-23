@@ -177,12 +177,13 @@ def ali_current_board(view, engine, *, direct=False, last_round=None):
         if (round_no is None or rules.paired_settlement(view) is not None
                 or blocked(view,ws.live_foreground,ws.protection_cancel_point)):
             return None
-        opened = False if direct else _prep_shop_state(view,rules)
+        opened = _prep_shop_state(view,rules)
         if opened is None:
             return None
         rule = rules._board_result("备战-商店展开" if opened else "备战-商店折叠",
                                    round(score*100,1),{},True)
         vote = dict(ali_hud_verified=True,battle_stats_verified=bool(stats),
+                    combat_shop_verified=True,
                     heartbeat_shop_icon=rules.heartbeat_shop_icon_visible(view),
                     fast_scene={"round_score":score,"round_margin":margin})
         return ws.Scene(round_no,ws.STATE_BATTLE,None,rule,vote)

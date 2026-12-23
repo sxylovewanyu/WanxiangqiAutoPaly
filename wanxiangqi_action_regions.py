@@ -235,7 +235,11 @@ def shop_toggle_target(frame, config, *, opened, ali_mode=False):
     if not legacy:
         # Ali prep is sufficient for the phase, but not for guessing a button.
         # Require evidence of the energy control on this frame separately.
-        if (not ali_mode or not ali_prep_action_phase(frame)
+        combat_shop = (getattr(frame,"state",None)=="战斗"
+                       and vote.get("combat_shop_verified") is True
+                       and vote.get("ali_hud_verified") is True
+                       and getattr(getattr(frame,"rule",None),"shop_open",None) is opened)
+        if (not ali_mode or not (ali_prep_action_phase(frame) or combat_shop)
                 or not ("board_energy" in (context.get("matched") or ())
                         or "board_energy" in (vote.get("matched") or ())
                         or type(getattr(frame, "_board_energy", None)) is int)):
